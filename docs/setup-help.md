@@ -22,7 +22,7 @@ type SetupGuide interface {
 - **Behaviour**: hover or keyboard focus opens the popover (pure CSS, works
   without JavaScript); `static/help.js` adds tap/click to pin it, Esc and
   outside click to close, `aria-expanded`, and keeps it inside the viewport. The
-  button has `aria-describedby` pointing at the popover. On narrow screens it
+  button has `aria-controls` pointing at the popover (a `region` labelled by its title). On narrow screens it
   becomes a bottom sheet.
 - **Text**: plain text only; `**label**` renders bold for exact button and
   field names. Everything is HTML-escaped.

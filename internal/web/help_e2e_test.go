@@ -14,6 +14,7 @@ import (
 	"github.com/bitskyai/chatkeeper/internal/plugins/slack/slacktest"
 	"github.com/bitskyai/chatkeeper/internal/web"
 	"github.com/chromedp/cdproto/input"
+	"github.com/chromedp/cdproto/page"
 	"github.com/chromedp/chromedp"
 	"github.com/chromedp/chromedp/kb"
 	"github.com/zalando/go-keyring"
@@ -103,7 +104,7 @@ func TestBrowserHelpPopovers(t *testing.T) {
 		}
 		// Show the whole popover (it normally scrolls) for the artifact.
 		var b []byte
-		run(chromedp.Evaluate(fmt.Sprintf(`document.querySelector('%s').style.maxHeight = 'none'`, pop), nil), chromedp.Screenshot(pop, &b, chromedp.ByQuery), chromedp.Evaluate(fmt.Sprintf(`document.querySelector('%s').style.removeProperty('max-height')`, pop), nil))
+		run(chromedp.Evaluate(fmt.Sprintf(`document.querySelector('%s .help-card').style.maxHeight = 'none'`, pop), nil), chromedp.Screenshot(pop, &b, chromedp.ByQuery), chromedp.Evaluate(fmt.Sprintf(`document.querySelector('%s .help-card').style.removeProperty('max-height')`, pop), nil))
 		if e := os.WriteFile(filepath.Join(artifacts, name+".png"), b, 0644); e != nil {
 			t.Fatal(e)
 		}
@@ -121,6 +122,12 @@ func TestBrowserHelpPopovers(t *testing.T) {
 		}
 		run(title(want))
 	}
+	// CSP: count securitypolicyviolation events on every page (sessionStorage
+	// survives navigations); the total must stay 0.
+	run(chromedp.ActionFunc(func(ctx context.Context) error {
+		_, e := page.AddScriptToEvaluateOnNewDocument(`document.addEventListener('securitypolicyviolation', () => sessionStorage.setItem('csp', String(+(sessionStorage.getItem('csp') || 0) + 1)))`).Do(ctx)
+		return e
+	}))
 	run(chromedp.Navigate(a.LaunchURL(server.URL)), title("What would you like to connect?"))
 	nav("form:has(input[value=slack]) button", "Create your Slack app")
 	run(chromedp.Poll(`document.querySelector('details.perms[open]') !== null`, nil))
@@ -144,17 +151,83 @@ func TestBrowserHelpPopovers(t *testing.T) {
 	away()
 	want(0, false, "mouse left")
 
-	// Keyboard focus opens; Esc closes and keeps focus on the "?".
+	// The pointer can cross from the "?" into the popover (over the gap)
+	// without closing it, even when the popover scrolls.
+	run(chromedp.MouseEvent(input.MouseMoved, x, y))
+	want(0, true, "hover before crossing")
+	var card []float64
+	run(chromedp.Evaluate(`(() => { const t = document.querySelector('[data-help] .help-toggle').getBoundingClientRect(); const c = document.querySelector('[data-help] .help-card').getBoundingClientRect(); return [t.bottom, c.top, c.x + c.width / 2, c.top + 20]; })()`, &card))
+	if card[1]-card[0] < 4 {
+		t.Fatalf("expected a gap between ? and popover, got %v", card)
+	}
+	for yy := y; yy <= card[3]; yy += 2 {
+		run(chromedp.MouseEvent(input.MouseMoved, x, yy))
+		want(0, true, fmt.Sprintf("crossing gap at y=%v", yy))
+	}
+	away()
+	want(0, false, "left popover")
+
+	// Keyboard: Enter and Space on the focused "?" toggle the disclosure;
+	// aria-controls points at a region; Esc closes and keeps focus on the "?".
 	run(chromedp.Focus(`[data-help] .help-toggle`, chromedp.ByQuery))
-	want(0, true, "focus")
+	want(0, false, "focus alone does not open")
+	run(chromedp.KeyEvent(kb.Enter))
+	want(0, true, "Enter")
+	run(chromedp.KeyEvent(kb.Enter))
+	want(0, false, "Enter again")
+	run(chromedp.KeyEvent(" "))
+	want(0, true, "Space")
+	var sem struct{ Role, Controls, Labelled string }
+	run(chromedp.Evaluate(`(() => { const h = document.querySelector('[data-help]'); const p = h.querySelector('.help-pop'); return {Role: p.getAttribute('role'), Controls: h.querySelector('.help-toggle').getAttribute('aria-controls') === p.id ? 'ok' : 'bad', Labelled: document.getElementById(p.getAttribute('aria-labelledby'))?.textContent ? 'ok' : 'bad'}; })()`, &sem))
+	if sem.Role != "region" || sem.Controls != "ok" || sem.Labelled != "ok" {
+		t.Fatalf("popover semantics: %+v", sem)
+	}
+	// Tab moves into the open popover (the "Open larger" link), Shift+Tab
+	// returns to the "?", and Tab past the end closes it.
+	focusOn := func() string {
+		var s string
+		run(chromedp.Evaluate(`(() => { const a = document.activeElement; return a.classList.contains('help-toggle') ? 'toggle' : a.tagName + ':' + a.textContent.trim(); })()`, &s))
+		return s
+	}
+	run(chromedp.KeyEvent(kb.Tab))
+	if got := focusOn(); got != "A:Open larger" {
+		t.Fatalf("Tab from open ? should reach the Open larger link, got %q", got)
+	}
+	var inPop bool
+	run(chromedp.Evaluate(`document.activeElement.closest('[data-help]') === document.querySelector('[data-help]')`, &inPop))
+	if !inPop {
+		t.Fatal("Tab must stay inside the open help")
+	}
+	want(0, true, "focus inside popover keeps it open")
+	run(chromedp.KeyEvent(kb.Tab, chromedp.KeyModifiers(input.ModifierShift)))
+	if got := focusOn(); got != "toggle" {
+		t.Fatalf("Shift+Tab should return to the ?, got %q", got)
+	}
+	run(chromedp.KeyEvent(kb.Tab))
 	run(chromedp.KeyEvent(kb.Escape))
-	want(0, false, "Esc after focus")
+	want(0, false, "Esc inside popover")
+	if got := focusOn(); got != "toggle" {
+		t.Fatalf("Esc must return focus to the ?, got %q", got)
+	}
+	// Tab off the "?" while closed never enters the hidden popover.
+	run(chromedp.KeyEvent(kb.Tab))
+	run(chromedp.Evaluate(`document.activeElement.closest('[data-help]') === document.querySelector('[data-help]')`, &inPop))
+	if inPop {
+		t.Fatal("hidden popover links must not be focusable")
+	}
+	want(0, false, "closed after tabbing away")
+	run(chromedp.Focus(`[data-help] .help-toggle`, chromedp.ByQuery))
+	run(chromedp.KeyEvent(kb.Enter))
+	want(0, true, "Enter reopen")
+	run(chromedp.KeyEvent(kb.Escape))
+	want(0, false, "Esc after Enter")
 	var focused bool
 	run(chromedp.Evaluate(`document.activeElement.classList.contains('help-toggle')`, &focused))
 	if !focused {
 		t.Fatal("Esc must return focus to the ? button")
 	}
 	run(chromedp.Evaluate(`document.activeElement.blur()`, nil))
+	away()
 
 	// Click/tap pins it open even after the pointer leaves; a second tap,
 	// Esc or a click elsewhere closes it.
@@ -222,6 +295,12 @@ func TestBrowserHelpPopovers(t *testing.T) {
 		t.Fatal("phone popover must fit the screen")
 	}
 	shoot(0, "help-phone-invite_bot")
+
+	var violations int
+	run(chromedp.Evaluate(`+(sessionStorage.getItem('csp') || 0)`, &violations))
+	if violations != 0 {
+		t.Fatalf("%d CSP violations reported", violations)
+	}
 }
 
 // nthToggle gives the n-th "?" button an id and returns it.

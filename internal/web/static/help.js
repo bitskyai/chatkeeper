@@ -1,7 +1,7 @@
-// "?" help popovers. CSS shows a popover on hover and keyboard focus, so the
-// help works without this script; it adds tap/click to pin a popover open,
-// Esc and outside click to close, aria-expanded, and keeps the popover inside
-// the viewport.
+// "?" help popovers, a disclosure pattern: the "?" button toggles its region
+// (click, Enter, Space) and carries aria-expanded/aria-controls. CSS also shows
+// it on hover. Esc closes and returns focus to the button; moving focus out of
+// the widget closes a pinned popover. The popover keeps inside the viewport.
 document.addEventListener("DOMContentLoaded", () => {
   const helps = [...document.querySelectorAll("[data-help]")];
   const shown = (h) => getComputedStyle(h.querySelector(".help-pop")).display !== "none";
@@ -49,11 +49,10 @@ document.addEventListener("DOMContentLoaded", () => {
       if (!h.contains(document.activeElement)) h.classList.remove("closed");
       sync();
     });
-    h.addEventListener("focusin", sync);
     h.addEventListener("focusout", (e) => {
-      if (!h.contains(e.relatedTarget)) {
+      if (e.relatedTarget && !h.contains(e.relatedTarget)) {
+        h.classList.remove("open");
         h.classList.remove("closed");
-        if (e.relatedTarget) h.classList.remove("open");
       }
       sync();
     });

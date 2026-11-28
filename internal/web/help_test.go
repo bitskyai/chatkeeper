@@ -37,7 +37,7 @@ func TestSetupHelpAndPermissions(t *testing.T) {
 	c.do("GET", "/login?token=synthetic-launch", nil)
 	c.do("POST", "/setup/start", url.Values{"platform": {"slack"}})
 	c.expect("Create your Slack app", "What ChatKeeper needs from Slack", "Archive threads", "Required", "Instant capture", "Delete other people's posts", "User Token Scopes", "connections:write", "emoji:read",
-		`data-help-key="create_app"`, `data-help-key="install_app"`, `data-help-key="copy_bot_token"`, `src="/help/slack/create_app.png"`, `aria-describedby="help-create_app-`, "Paste a manifest")
+		`data-help-key="create_app"`, `data-help-key="install_app"`, `data-help-key="copy_bot_token"`, `src="/help/slack/create_app.png"`, `aria-controls="help-create_app-`, "Paste a manifest")
 	if !strings.Contains(c.body, `<details class="panel perms" open>`) {
 		t.Fatal("permission summary must be open on the first step")
 	}

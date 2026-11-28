@@ -40,7 +40,7 @@ func TestHelpPopoverEscapes(t *testing.T) {
 			t.Fatalf("unescaped %q in %s", bad, out)
 		}
 	}
-	for _, want := range []string{`<b>Save &amp; &#34;Go&#34;</b>`, `&lt;img src=x onerror=alert(1)&gt;`, `<b>&lt;b&gt;raw&lt;/b&gt;</b>`, `src="/help/fixture/a.png"`, `aria-describedby="help-k-1"`, `id="help-k-1"`, `role="tooltip"`, "Illustration", "Common mistakes"} {
+	for _, want := range []string{`<b>Save &amp; &#34;Go&#34;</b>`, `&lt;img src=x onerror=alert(1)&gt;`, `<b>&lt;b&gt;raw&lt;/b&gt;</b>`, `src="/help/fixture/a.png"`, `aria-controls="help-k-1"`, `id="help-k-1"`, `role="region"`, `aria-labelledby="help-k-1-t"`, "Illustration", "Common mistakes"} {
 		if !strings.Contains(out, want) {
 			t.Fatalf("missing %q in %s", want, out)
 		}
