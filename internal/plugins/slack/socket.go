@@ -78,6 +78,10 @@ func (s *Session) listen(ctx context.Context, sink pluginapi.EventSink) error {
 		if json.Unmarshal(envelope["payload"], &payload) != nil || payload.TeamID != s.team {
 			continue
 		}
+		if str(payload.Event["type"]) == "function_executed" {
+			s.functionExecuted(ctx, payload.Event)
+			continue
+		}
 		event := Event(payload.Event)
 		if event.Kind == "reaction" && s.triggers[baseReaction(str(payload.Event["reaction"]))] {
 			event = s.reactionRoot(ctx, event)

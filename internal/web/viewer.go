@@ -9,6 +9,7 @@ import (
 	"embed"
 	"errors"
 	"github.com/bitskyai/chatkeeper/internal/core"
+	"github.com/bitskyai/chatkeeper/internal/export"
 	"github.com/bitskyai/chatkeeper/internal/storage"
 	"github.com/bitskyai/chatkeeper/pkg/pluginapi"
 	"html/template"
@@ -133,7 +134,7 @@ func (v *Viewer) serveHTTP(w http.ResponseWriter, r *http.Request, sources map[s
 		v.render(w, "index", rows)
 		return
 	}
-	if len(parts) != 4 && len(parts) != 6 {
+	if len(parts) < 4 || len(parts) > 6 {
 		http.NotFound(w, r)
 		return
 	}
@@ -149,6 +150,10 @@ func (v *Viewer) serveHTTP(w http.ResponseWriter, r *http.Request, sources map[s
 	}
 	if e = core.Guard(ctx, 10*time.Second, func(c context.Context) error { return source.Content.Validate(c, *snapshot) }); e != nil {
 		http.Error(w, "archive content failure", http.StatusServiceUnavailable)
+		return
+	}
+	if len(parts) == 5 {
+		v.serveExport(ctx, w, r, parts[1], source, snapshot, parts[4])
 		return
 	}
 	if len(parts) == 6 {
@@ -235,6 +240,38 @@ func (v *Viewer) serveHTTP(w http.ResponseWriter, r *http.Request, sources map[s
 	}
 	v.render(w, "thread", page)
 }
+
+// serveExport downloads the whole thread as export.json, export.md or export.txt.
+func (v *Viewer) serveExport(ctx context.Context, w http.ResponseWriter, r *http.Request, id string, source Source, snapshot *pluginapi.Snapshot, name string) {
+	render := map[string]func(export.Thread) string{"export.json": export.Thread.JSON, "export.md": export.Thread.Markdown, "export.txt": export.Thread.Text}[name]
+	kind := map[string]string{"export.json": "application/json", "export.md": "text/markdown; charset=utf-8", "export.txt": "text/plain; charset=utf-8"}[name]
+	if render == nil {
+		http.NotFound(w, r)
+		return
+	}
+	users := v.mentionUsers(ctx, id, source)
+	for uid, u := range snapshot.Users {
+		users[uid] = u
+	}
+	withUsers := *snapshot
+	withUsers.Users = users
+	scheme := "http"
+	if r.TLS != nil {
+		scheme = "https"
+	}
+	link := scheme + "://" + r.Host + strings.TrimSuffix(r.URL.EscapedPath(), "/"+name)
+	t, e := export.Build(ctx, id, &withUsers, source.Content, link, time.Now())
+	if e != nil {
+		http.Error(w, "archive content failure", http.StatusServiceUnavailable)
+		return
+	}
+	w.Header().Set("Content-Type", kind)
+	w.Header().Set("Content-Disposition", "attachment; filename=\"thread-"+fileSafe(snapshot.Manifest.RootTS)+strings.TrimPrefix(name, "export")+"\"")
+	if r.Method != "HEAD" {
+		_, _ = io.WriteString(w, render(t))
+	}
+}
+
 func (v *Viewer) render(w http.ResponseWriter, name string, data any) {
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	_ = pages.ExecuteTemplate(w, name, data)

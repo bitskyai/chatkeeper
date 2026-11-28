@@ -74,6 +74,8 @@ type SetupOptions struct {
 	Skip    map[string]bool
 	DryRun  bool
 	Replace bool
+	// WorkflowSteps turns on workflow steps for the saved workspace.
+	WorkflowSteps bool
 }
 
 // SetupCheck is a redacted connection check in the JSON result.
@@ -315,6 +317,9 @@ func RunSetup(ctx context.Context, o SetupOptions) SetupResult {
 	entry, e := BuildEntry(ctx, p, draft)
 	if e != nil {
 		return fail("", "workspace settings are invalid")
+	}
+	if o.WorkflowSteps {
+		entry["workflow_steps"] = true
 	}
 	if e := SaveEntry(o.Config, o.Secrets, p, draft, entry); e != nil {
 		return fail("", "could not save workspace: check configuration, folder permissions and the secret store")

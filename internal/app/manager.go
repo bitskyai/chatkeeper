@@ -47,6 +47,8 @@ type Manager struct {
 	apiToken   string
 	closed     bool
 	OnCapture  func(string, pluginapi.Key)
+	// Actions returns the dispatcher for a workspace that enables workflow steps.
+	Actions    func(workspace string) pluginapi.ActionDispatcher
 	Search     *search.Service
 	suspended  map[string]int
 	paused     map[string]bool
@@ -164,7 +166,11 @@ func (m *Manager) reload() (err error) {
 		if r.Suspended {
 			r.SuspensionReason = "cleanup running"
 		}
-		r.Runtime = core.New(entry.Workspace, entry.Plugin, pluginapi.Env{Credentials: entry.Credentials, HTTP: m.HTTP}, store)
+		env := pluginapi.Env{Credentials: entry.Credentials, HTTP: m.HTTP}
+		if entry.Workspace.WorkflowSteps && m.Actions != nil {
+			env.Actions = m.Actions(entry.Workspace.ID)
+		}
+		r.Runtime = core.New(entry.Workspace, entry.Plugin, env, store)
 		wid := entry.Workspace.ID
 		r.Runtime.OnArchive = func(k pluginapi.Key) {
 			if m.Search != nil {
@@ -432,4 +438,35 @@ func (m *Manager) CheckNow(ctx context.Context, id string) core.CheckReport {
 		return core.CheckReport{Workspace: id, Error: "This workspace is not running. Check Settings for errors."}
 	}
 	return r.Runtime.CheckNow(ctx)
+}
+
+// ArchiveNow captures one thread on request through the workspace's runtime.
+func (m *Manager) ArchiveNow(ctx context.Context, id string, k pluginapi.Key) (*pluginapi.Snapshot, error) {
+	m.reloadMu.Lock()
+	if m.suspended[id] > 0 {
+		m.reloadMu.Unlock()
+		return nil, errors.New("capture is paused while cleanup runs; try again when it finishes")
+	}
+	if m.paused[id] {
+		m.reloadMu.Unlock()
+		return nil, errors.New("capture is paused for this workspace; resume it in ChatKeeper")
+	}
+	m.mu.Lock()
+	r := m.running[id]
+	m.mu.Unlock()
+	m.reloadMu.Unlock()
+	if r == nil {
+		return nil, errors.New("this workspace is not running; check ChatKeeper Settings")
+	}
+	return r.Runtime.ArchiveNow(ctx, k)
+}
+
+// Entry returns the running configuration entry of a workspace.
+func (m *Manager) Entry(id string) (config.Entry, bool) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if r := m.running[id]; r != nil {
+		return r.Entry, true
+	}
+	return config.Entry{}, false
 }

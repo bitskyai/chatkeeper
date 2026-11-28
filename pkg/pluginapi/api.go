@@ -88,6 +88,10 @@ type Workspace struct {
 	Trigger               Trigger
 	PollInterval          time.Duration
 	Settings              Settings
+	// WorkflowSteps exposes Actions() to the platform's automation tool.
+	WorkflowSteps bool
+	// ExportDir is where workflow steps save thread files (default: app home/exports).
+	ExportDir string
 }
 type Env struct {
 	Credentials Credentials
@@ -95,6 +99,8 @@ type Env struct {
 	HTTP        *http.Client
 	StateDir    string
 	Now         func() time.Time
+	// Actions is set when the workspace enables workflow steps.
+	Actions ActionDispatcher
 }
 type Identity struct{ TeamID, UserID string }
 type Channel struct{ ID, Name string }

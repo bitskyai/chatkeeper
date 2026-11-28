@@ -35,6 +35,8 @@ Flags:
   --replace               Overwrite an existing workspace with the same name
   --skip STEP             Skip an optional step (repeatable)
   --print-manifest        Print the platform app manifest and exit
+  --workflow-steps        Turn on workflow steps; with --print-manifest, print
+                          the manifest that also declares the steps
   --print-agent-prompt    Print the coding-agent setup prompt and exit
   --config PATH           YAML configuration (default: app home/config.yaml)
   --mode desktop|server   Secret store and storage defaults (default: desktop)
@@ -85,6 +87,9 @@ func setupCommand(home string, args []string, out io.Writer) error {
 		case "print-manifest":
 			printManifest = true
 			continue
+		case "workflow-steps":
+			o.WorkflowSteps = true
+			continue
 		case "print-agent-prompt":
 			printPrompt = true
 			continue
@@ -129,7 +134,13 @@ func setupCommand(home string, args []string, out io.Writer) error {
 		if !ok {
 			return fmt.Errorf("setup: %s has no app manifest or agent prompt", args[0])
 		}
-		if printManifest {
+		if printManifest && o.WorkflowSteps {
+			steps, ok := p.(pluginapi.ActionSetup)
+			if !ok {
+				return fmt.Errorf("setup: %s has no workflow steps", args[0])
+			}
+			fmt.Fprint(out, steps.ActionSetup(pluginapi.Actions()).Manifest)
+		} else if printManifest {
 			fmt.Fprint(out, agent.SetupManifest())
 		} else {
 			fmt.Fprintln(out, agent.AgentPrompt())

@@ -333,6 +333,8 @@ type Session struct {
 	// to decide which realtime reaction events are worth a thread-root lookup.
 	triggers map[string]bool
 	roots    rootCache
+	// actions runs workflow steps; nil when the workspace has them turned off.
+	actions pluginapi.ActionDispatcher
 }
 
 // rootCache maps a reacted message to its thread root, bounded in size.

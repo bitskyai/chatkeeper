@@ -1,0 +1,135 @@
+# ChatKeeper steps in Slack Workflow Builder
+
+Status: implemented on `feat/slack-workflow-steps`. You opt in for each workspace: set `workflow_steps: true` and use the workflow manifest.
+
+ChatKeeper provides its actions as **custom steps**. You can chain them in
+Workflow Builder with any other app's steps. Each step has typed outputs, and
+later steps (Google Sheets, Send a message, Notion and so on) insert them as
+variables.
+
+## 1. Research (verified November 2026)
+
+| Question | Answer | Source |
+|---|---|---|
+| Can it run over Socket Mode with no public URL? | **Yes, in practice.** Slack's own Bolt tutorial sets `socket_mode_enabled: true`, `org_deploy_enabled: true` and `function_runtime: remote`, and subscribes to the bot event `function_executed`. No page says it outright. | https://docs.slack.dev/tools/bolt-js/tutorials/random-fact-generator, https://docs.slack.dev/workflows/workflow-steps |
+| Manifest | Use `function_runtime: remote` for self-hosted apps. `org_deploy_enabled` "Must be `true` if the manifest includes functions". A `callback_id` can be up to 100 characters, a title up to 255, and a manifest can declare up to 250 functions. | https://docs.slack.dev/reference/app-manifest |
+| Scopes | None are needed. `function_executed`, `functions.completeSuccess` and `functions.completeError` all say "No scopes required". | https://docs.slack.dev/reference/events/function_executed, https://docs.slack.dev/reference/methods/functions.completeSuccess |
+| Plan | You need a **paid plan**: "you cannot: Develop custom workflow steps using a Free plan". Workflows themselves are "available on paid plans". Slack doesn't say which paid tiers. On Enterprise Grid the app must be installed at org level. In a standalone workspace it installs there and is used there. | https://docs.slack.dev/workflows/workflow-steps, https://slack.com/help/articles/17542172840595 |
+| Event and completion | The event carries `function_execution_id` (`Fx…`), `inputs`, `bot_access_token` (`xwfp-`) and `workflow_execution_id`. `functions.completeSuccess` takes `function_execution_id` and `outputs`. `functions.completeError` takes `function_execution_id` and `error`; the error text is shown to the user. | https://docs.slack.dev/reference/events/function_executed, https://docs.slack.dev/reference/methods/functions.completeError |
+| Timeouts / offline | The envelope must be acked within about 3 s. Slack documents no deadline for remote steps, but the workflow token "expire[s] … 15 minutes after being issued", which effectively limits a step to 15 minutes. If ChatKeeper is offline, the step stays in progress and the workflow must be run again. | https://docs.slack.dev/authentication/tokens, https://docs.slack.dev/tools/bolt-js/concepts/custom-steps |
+| Parameter types | Available: `string`, `integer`, `number`, `boolean`, `array` (items can be `user_id`, `channel_id`, `string` and others), and the Slack types `channel_id`, `user_id`, `timestamp`, `message_ts`, `message_context`, `rich_text`, `file_id`, and more. **`object` is "not supported within Workflow Builder"**, so JSON travels as a string. Strings can set `enum`, `minLength` and `maxLength`. | https://docs.slack.dev/reference/types/array-type, https://docs.slack.dev/reference/types/object-type, https://docs.slack.dev/reference/types/string-type |
+| Output size | **Not documented** for step strings or the payload. Slack messages are truncated above 40,000 characters (`text`), so ChatKeeper caps each text output at **39,000 bytes**. That way any output fits in "Send a message". | https://docs.slack.dev/reference/methods/chat.postMessage |
+| Emoji trigger outputs | The Help Center does not list the no-code trigger's variables. The coded `reaction_added` trigger has `channel_id`, `message_ts`, `message_link`, `message_context`, `user_id` (the person who reacted), `item_user` and `parent_message_link`. Our inputs accept a message link, or a channel plus a message. | https://docs.slack.dev/tools/deno-slack-sdk/guides/creating-event-triggers |
+| Can the app create workflows or triggers? | **No.** "you cannot… Bring entire coded workflows into Workflow Builder—you can only bring in custom functions". `workflows.triggers.*` works only for coded (Deno) workflows. People build workflows by clicking through Workflow Builder. | https://docs.slack.dev/workflows/workflow-steps |
+| Google Sheets | Its steps are **Add / Select / Update / Delete a spreadsheet row**. Add row takes a spreadsheet, a sheet and a value per column, and string variables can go in any column. | https://slack.com/apps/A01AWGA48G6-google-sheets-for-workflow-builder, https://docs.slack.dev/tools/deno-slack-sdk/reference/connector-functions/google.sheets/add_spreadsheet_row |
+| Google Drive | **No Workflow Builder connector step creates a Drive file with content.** The connector catalogue has no Drive or Docs entry, and the Google Drive Slack app creates files from a slash command, not a step. | https://docs.slack.dev/tools/deno-slack-sdk/reference/connector-functions, https://slack.com/help/articles/205875058 |
+| Other storage | Notion `create_page` takes `page_title`, `parent_page_id` and `content` (rich_text). OneDrive `create_file` takes only a name and type, with no content. Dropbox and Box only copy, move or create folders. | https://docs.slack.dev/tools/deno-slack-sdk/reference/connector-functions |
+
+**Consequence for Google Drive:** there are two ways to get a thread into Drive:
+
+1. **Save thread file.** This step writes JSON, Markdown or text into ChatKeeper's export folder. Point that folder (Settings > Workflow steps > Export folder) at a Google Drive for desktop folder and Drive syncs it.
+2. **Export thread + a third-party step.** Pass the `thread_json` or `thread_markdown` string to a Zapier, Make or webhook step, or to Notion "Create a page". Slack doesn't document a size limit for those inputs, so our 39,000-byte cap applies.
+
+## 2. Architecture
+
+- **Core stays platform-neutral.** The architecture test enforces this.
+  - `pkg/pluginapi/actions.go` defines `ActionSpec` (typed inputs and outputs), `ActionRequest`, `ActionResult` and `ActionDispatcher`.
+  - `internal/export` builds the export document from a verified snapshot, renders it as JSON, Markdown or text, and fits it to a size limit.
+  - `internal/web/actions.go` runs the actions. It applies the archive and cleanup gates, writes files and logs to `cleanup_runs`.
+- **The Slack plugin maps each action to a manifest `function`.** The `callback_id` is the action id. Types map as follows:
+
+  | ChatKeeper type | Slack type |
+  |---|---|
+  | text | `string` (`enum` for choices) |
+  | link | `string` |
+  | channel | `channel_id` |
+  | message | `message_ts` |
+  | user | `user_id` |
+  | users | `array` of `user_id` |
+  | count | `integer` |
+  | flag | `boolean` |
+
+- **Runtime flow:**
+  1. Slack sends `function_executed` over Socket Mode.
+  2. The plugin parses the inputs, resolves a reply to its thread root, sets `OutputLimit = 39000` and dispatches the request.
+  3. The host runs the action on its own goroutine, with a 10-minute timeout that stays under the token's 15.
+  4. The host calls `functions.completeSuccess` or `functions.completeError` with the `xwfp-` token.
+  5. If steps are off, every step answers with an error ("turned off"). It never stays silent.
+
+## 3. Steps
+
+All thread steps take the same inputs:
+
+- **Message link**, or **Channel** + **Message**. A reply selects its whole thread.
+- **Person running the workflow**.
+
+Archive-type steps check the workspace's archive owners when trigger `who: owner` is set. They archive the thread now (the step is the trigger) and keep the channel boundary.
+
+| Step | Extra inputs | Outputs |
+|---|---|---|
+| **Export thread** | `format`: all, json, markdown or text | `thread_json` (schema `chatkeeper.thread.v1`), `thread_markdown`, `thread_text`, `title`, `file_name`, `message_count`, `participants` (user ids), `permalink`, `channel_id`, `root_ts`, `archive_link`, `export_link` (full JSON), `truncated` |
+| **Save thread file** | `format`: json, markdown or text; `folder` (optional subfolder) | `file_path`, `file_name`, `bytes`, `title`, `message_count`, `archive_link` |
+| **Archive thread** | — | `archive_link`, `archive_id`, `thread_link`, `thread_title`, `message_count`, `json_path` |
+| **Delete thread from Slack** | Person (required) | `status` (deleted or cleaned), `deleted_count`, `archive_link` |
+| **Search archive** | `query`, `limit` (1–20) | `results_text`, `results_json`, `result_count` |
+
+How the steps behave:
+
+- **Truncation.** When a rendering exceeds the limit, later messages are dropped (the root is always kept) and the renderer adds a "N more messages were left out" note. The JSON stays valid, with `truncated: true` and `omitted_messages`. A huge root has its text shortened. The full export is at `export_link`, which is `…/view/<ws>/<channel>/<root>/export.json` (also `export.md` and `export.txt`). It needs a signed-in ChatKeeper browser session, so it is for people, not for other apps.
+- **Delete gates.** Every cleanup gate still applies:
+  - cleanup is enabled;
+  - the step's Person is a cleanup owner;
+  - the thread is archived and complete;
+  - the owner's delete-approval reaction is on the archived root;
+  - capture is suspended during the delete;
+  - the delete is bound to the preview.
+
+  Setting a different Person in the step does not bypass the reaction check.
+- **Files.** Save thread file writes with mode `0600` and an atomic rename. The subfolder name is sanitised so it cannot escape the export folder.
+
+The JSON schema is in `docs/schemas/thread-export-v1.json`. Golden tests in `internal/export/testdata` pin the three renderings, and a test checks every emitted field against the schema.
+
+## 4. Example workflows (exact clicks)
+
+Do this once first:
+
+1. Open **Settings > Workflow steps**, check **Run workflow steps**, then **Save**.
+2. Open api.slack.com/apps > ChatKeeper > **App Manifest**, paste the manifest from that page, then **Save Changes**. If Slack asks, choose **Reinstall to Workspace**.
+3. Make sure Socket Mode is on (an app-level token is set).
+
+### (1) :tv: → Export thread (markdown) → Google Drive
+
+1. Slack **Tools > Workflows > New > Build Workflow > Choose an event > When an emoji reaction is used**. Pick the captured channel and **:tv:**, then **Save**.
+2. **Add steps** > search **ChatKeeper** > **Save thread file**. For **Message link**, choose **{} Insert a variable > Link to message**. For **Person running the workflow**, choose **Person who reacted**. Set **Format** = `markdown` and **Subfolder** = `slack`, then **Save**.
+3. In ChatKeeper, set **Export folder** to your Google Drive for desktop folder, for example `/Users/you/Google Drive/My Drive/ChatKeeper`. The `.md` file appears in Drive.
+4. Alternative without a sync folder: use **Export thread** with **Format** = `markdown`, then a Zapier, Make or Notion **Create a page** step whose content is **{} ChatKeeper > Thread Markdown** and whose title is **Title**.
+5. Optional: **Send a message to a channel** with "Saved {File name}: {Archive link}". Then **Publish**.
+
+### (2) :wastebasket: → Export thread (json) → save → Delete thread from Slack
+
+1. Trigger: **When an emoji reaction is used**, **:wastebasket:**. This is also your cleanup delete-approval reaction in ChatKeeper Settings > Cleanup.
+2. **ChatKeeper > Save thread file**: Message link = trigger's link, Person = person who reacted, **Format** = `json`. Alternatively, use **Export thread** with **Format** = `json` and pass **Thread JSON** to a storage step.
+3. **ChatKeeper > Delete thread from Slack**: same Message link and Person. It runs only after the earlier steps succeed, so a failed save stops the workflow before anything is deleted.
+4. Optional: **Send a message** to the person: "Deleted {Deleted messages} messages; archive: {Archive link}". Then **Publish**.
+
+### (3) → Google Sheets: add a row
+
+1. After any **Export thread** step, **Add steps > Google Sheets > Add a spreadsheet row**. Connect the Google account, then choose the spreadsheet and sheet.
+2. Map the columns to ChatKeeper variables: A = **Title**, B = **Thread link**, C = **Message count**, D = **Archive link**, E = **Truncated**. Then **Save** and **Publish**.
+
+## 5. "?" help keys (Slack side)
+
+These are text now. Annotated images are added once `feat/guided-slack-help` lands. They use the same shape: key → title, steps, image, alt.
+
+- `workflow.enable_steps`: add the steps to the app manifest and reinstall.
+- `workflow.new_workflow`: start a workflow from an emoji reaction.
+- `workflow.add_step`: add a ChatKeeper step and map the trigger variables.
+- `workflow.use_outputs`: insert ChatKeeper outputs into the next step.
+- `workflow.publish`: publish and read the workflow's activity.
+
+## 6. Limits and open points
+
+- Workflow Builder steps never run on the Free plan.
+- Output strings are capped by us at 39,000 bytes. Slack documents no limit for step strings.
+- Archive links point to the computer or server running ChatKeeper. A desktop link only opens on that machine.
+- The no-code trigger's exact variable names are undocumented. The test workspace should confirm them after the manifest change.

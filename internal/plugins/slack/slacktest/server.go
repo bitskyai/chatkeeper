@@ -16,6 +16,12 @@ import (
 )
 
 type request struct{ Method, Token string }
+
+// Completion is one functions.completeSuccess or functions.completeError call.
+type Completion struct {
+	Method, Token string
+	Body          map[string]any
+}
 type Server struct {
 	server         *httptest.Server
 	mu             sync.Mutex
@@ -31,6 +37,14 @@ type Server struct {
 	cancel         context.CancelFunc
 	Overrides      map[string]func(http.ResponseWriter, *http.Request)
 	thread         []map[string]any
+	completions    []Completion
+}
+
+// Completions returns the workflow step results reported so far.
+func (s *Server) Completions() []Completion {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return append([]Completion{}, s.completions...)
 }
 
 // SetThread replaces the synthetic thread: the first message is the root and
@@ -122,6 +136,9 @@ func (s *Server) AssertCredentials(t testing.TB) {
 		want := "Bearer xoxb-synthetic"
 		if r.Method == "apps.connections.open" {
 			want = "Bearer xapp-synthetic"
+		}
+		if strings.HasPrefix(r.Method, "functions.") {
+			want = "Bearer xwfp-synthetic"
 		}
 		if r.Token != want {
 			t.Errorf("wrong credential for %s", r.Method)
@@ -267,6 +284,16 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		doc["url"] = "wss://socket.slack.com/socket"
+	case "functions.completeSuccess", "functions.completeError":
+		var body map[string]any
+		if r.Method != "POST" || json.NewDecoder(r.Body).Decode(&body) != nil || body["function_execution_id"] == nil {
+			doc["ok"] = false
+			doc["error"] = "invalid_arguments"
+			break
+		}
+		s.mu.Lock()
+		s.completions = append(s.completions, Completion{Method: method, Token: strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer "), Body: body})
+		s.mu.Unlock()
 	case "download":
 		w.Header().Set("Content-Type", "application/octet-stream")
 		_, _ = w.Write([]byte("\x00test"))

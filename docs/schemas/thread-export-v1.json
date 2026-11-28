@@ -1,0 +1,55 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/bitskyai/chatkeeper/blob/main/docs/schemas/thread-export-v1.json",
+  "title": "ChatKeeper thread export (chatkeeper.thread.v1)",
+  "description": "One archived thread, as returned by the Export thread workflow step (output thread_json) and the archive viewer's export.json. Additive fields may appear in v1; a breaking change bumps the schema value.",
+  "type": "object",
+  "required": ["schema", "workspace", "channel", "root_ts", "title", "exported_at", "message_count", "participants", "messages", "files", "truncated"],
+  "properties": {
+    "schema": {"const": "chatkeeper.thread.v1"},
+    "platform": {"type": "string", "description": "Plugin that captured the thread"},
+    "workspace": {"type": "string", "description": "ChatKeeper workspace id"},
+    "team_id": {"type": "string"},
+    "channel": {"type": "string", "description": "Channel id"},
+    "root_ts": {"type": "string", "description": "Timestamp id of the thread's first message"},
+    "title": {"type": "string", "description": "First line of the first message (max 120 characters)"},
+    "permalink": {"type": "string", "format": "uri", "description": "Link to the thread in the chat"},
+    "archive_link": {"type": "string", "format": "uri", "description": "Link to the full thread in the ChatKeeper viewer"},
+    "exported_at": {"type": "string", "format": "date-time"},
+    "message_count": {"type": "integer", "minimum": 0, "description": "Messages in the archived thread, including any omitted below"},
+    "participants": {
+      "type": "array",
+      "description": "Authors in order of their first message",
+      "items": {"type": "object", "required": ["id", "name"], "properties": {"id": {"type": "string"}, "name": {"type": "string"}}}
+    },
+    "messages": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["ts", "root", "author", "text", "reactions"],
+        "properties": {
+          "ts": {"type": "string"},
+          "time": {"type": "string", "format": "date-time"},
+          "root": {"type": "boolean"},
+          "author_id": {"type": "string"},
+          "author": {"type": "string", "description": "Display name"},
+          "text": {"type": "string", "description": "Message text with mentions resolved to names"},
+          "reactions": {"type": "array", "items": {"type": "object", "required": ["name", "count"], "properties": {"name": {"type": "string"}, "count": {"type": "integer"}}}},
+          "source_deleted_at": {"type": "string", "description": "Set when the message was deleted from the chat after archiving"}
+        }
+      }
+    },
+    "files": {
+      "type": "array",
+      "description": "Attachment metadata; the bytes stay in the ChatKeeper archive",
+      "items": {
+        "type": "object",
+        "required": ["name", "size", "archive_path"],
+        "properties": {"id": {"type": "string"}, "name": {"type": "string"}, "size": {"type": "integer"}, "sha256": {"type": "string"}, "archive_path": {"type": "string"}}
+      }
+    },
+    "gaps": {"type": "array", "items": {"type": "string"}, "description": "Referenced items the capture could not store"},
+    "truncated": {"type": "boolean", "description": "True when messages were left out to fit a workflow output limit"},
+    "omitted_messages": {"type": "integer", "minimum": 0}
+  }
+}
