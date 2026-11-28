@@ -24,6 +24,9 @@ type cleanupSettingsPage struct {
 	Enabled, AllowOthers, Immediate, Automatic, Managed, Wizard, CredentialSet                                                             bool
 	Scope                                                                                                                                  string
 	Reaction, Owners                                                                                                                       field
+	Help                                                                                                                                   []*helpView
+	OAuthHelp                                                                                                                              *helpView
+	Perms                                                                                                                                  *permCard
 }
 
 func cleanupReference(id string) string {
@@ -99,6 +102,12 @@ func (a *App) cleanupSettings(w http.ResponseWriter, r *http.Request, csrf strin
 	}
 	setup, setupErr := provider.CleanupSetup(ctx, ws, env)
 	pg := cleanupSettingsPage{CSRF: csrf, Workspace: ws.ID, Title: setup.Title, WizardTitle: setup.WizardTitle, Instructions: setup.Instructions, Details: setup.Details, OAuthURL: setup.OAuthURL, Enabled: ws.Cleanup.Enabled, AllowOthers: ws.Cleanup.AllowOthers, Age: strconv.FormatFloat(ws.Cleanup.MinAge.Hours(), 'f', -1, 64), Scope: ws.Cleanup.Scope, Every: strconv.FormatFloat(ws.Cleanup.Every.Hours(), 'f', -1, 64), Automatic: ws.Cleanup.Every > 0, Immediate: ws.Cleanup.MinAge == 0, Managed: !config.Writable(a.opts.Config), Wizard: wizard, Action: "/settings/cleanup"}
+	help := newHelper(entry.Plugin)
+	pg.Help = help.views(setup.Help)
+	if setup.OAuthHelp != "" {
+		pg.OAuthHelp = help.view(setup.OAuthHelp)
+	}
+	pg.Perms = help.permissions(entry.Plugin)
 	if pg.Scope == "" {
 		pg.Scope = "thread"
 	}

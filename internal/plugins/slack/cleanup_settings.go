@@ -18,7 +18,7 @@ const cleanupInstructions = `1. Open OAuth & Permissions using the setup link be
 Details: A bot token (xoxb-) deletes only its own posts. For other people's posts, use an admin/owner User OAuth Token (xoxp-) and enable “Delete messages posted by others”. Under User Token Scopes add chat:write, users:read, channels:history and groups:history. For own bot posts, add these under Bot Token Scopes. History scopes compare complete live threads; users:read verifies identity. Reinstall after changing scopes. Workspace permissions still apply. Credentials stay in the credential store and are never displayed.`
 
 func (Plugin) CleanupSetup(ctx context.Context, w pluginapi.Workspace, env pluginapi.Env) (pluginapi.CleanupSetup, error) {
-	out := pluginapi.CleanupSetup{Title: "Delete from Slack after archiving", WizardTitle: "Clean up Slack (optional)", Instructions: strings.Split(cleanupInstructions, "\n\nDetails: ")[0], Details: strings.Split(cleanupInstructions, "\n\nDetails: ")[1]}
+	out := pluginapi.CleanupSetup{Title: "Delete from Slack after archiving", WizardTitle: "Clean up Slack (optional)", Instructions: strings.Split(cleanupInstructions, "\n\nDetails: ")[0], Details: strings.Split(cleanupInstructions, "\n\nDetails: ")[1], OAuthHelp: HelpUserScopes, Help: cleanupHelp}
 	var raw map[string]any
 	_ = json.Unmarshal(w.Settings, &raw)
 	c := NewClient(env.Credentials["bot_token"], env.HTTP)
@@ -100,7 +100,7 @@ func (Plugin) TestCleanupCredential(ctx context.Context, w pluginapi.Workspace, 
 	if strings.HasPrefix(token, "xoxb-") {
 		section = "Bot Token Scopes"
 	}
-	required := []string{"chat:write", "users:read", "channels:history", "groups:history"}
+	required := cleanupUserScopes
 	missing := []string{}
 	for _, s := range required {
 		if !scopes[s] {

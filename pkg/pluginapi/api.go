@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"log/slog"
 	"net/http"
 	"regexp"
@@ -58,6 +59,10 @@ func (w Workspace) CleanupApproval() Trigger {
 type CleanupSetup struct {
 	Title, WizardTitle, Instructions, Details, OAuthURL string
 	Members, Reactions                                  []Choice
+	// Help lists HelpTopic keys (see SetupGuide); OAuthHelp is the key shown
+	// next to the OAuthURL link.
+	Help      []string
+	OAuthHelp string
 }
 type CleanupConfigurator interface {
 	CleanupSetup(context.Context, Workspace, Env) (CleanupSetup, error)
@@ -248,7 +253,10 @@ type CleanupDriver interface {
 	Delete(context.Context, ArchiveManifest, Message) error
 	Pace(context.Context) error
 }
-type Link struct{ Label, URL string }
+
+// Link opens a page in the platform's own UI. Help optionally names a
+// HelpTopic key (see SetupGuide) shown as a "?" next to the link.
+type Link struct{ Label, URL, Help string }
 
 // CopyText is a value the user copies into the platform's own settings, such
 // as a permission name or a configuration document. Values containing a newline
@@ -313,6 +321,60 @@ type SetupStep struct {
 	Prepare               func(context.Context, SetupState, Env) (StepResult, error)
 	Test                  func(context.Context, SetupState, json.RawMessage, Env) (StepResult, error)
 	Skip, SkipNote        string
+	// Help lists HelpTopic keys shown with this step (see SetupGuide). A
+	// schema property can also carry "x-help": "<key>" for a "?" by its field.
+	Help []string
+}
+
+// HelpTopic is step-by-step guidance for one action the user performs in the
+// platform's own UI, shown in a "?" popover. Text wrapped in ** renders bold
+// (use it for exact button and field labels); nothing else is interpreted, so
+// content is always escaped plain text. Image names a file in HelpAssets
+// and Alt describes it; More adds further images shown in order.
+// Illustration marks drawn mocks instead of real screenshots.
+type HelpTopic struct {
+	Key, Title   string
+	Steps        []string
+	Mistakes     []string
+	Image, Alt   string
+	More         []HelpImage
+	Illustration bool
+}
+
+// HelpImage is an extra image of a HelpTopic.
+type HelpImage struct{ Image, Alt string }
+
+// Images lists every image of the topic, Image first.
+func (t HelpTopic) Images() []HelpImage {
+	if t.Image == "" {
+		return t.More
+	}
+	return append([]HelpImage{{Image: t.Image, Alt: t.Alt}}, t.More...)
+}
+
+// Permission is one grant the platform asks for. Where says where the user
+// adds it in the platform's settings; Why is a one-line plain-language reason.
+type Permission struct {
+	Name, Where, Why string
+}
+
+// PermissionGroup is the set of grants one feature needs. Help lists
+// HelpTopic keys explaining how to add them.
+type PermissionGroup struct {
+	Feature, Summary string
+	Required         bool
+	Permissions      []Permission
+	Help             []string
+}
+
+// SetupGuide is an optional Plugin extension: a "what this connection needs"
+// summary and "?" help for every action performed in the platform's own UI.
+// HelpAssets holds the images HelpTopic.Image refers to; the host serves them
+// itself, so they must be bundled with the plugin.
+type SetupGuide interface {
+	Permissions() []PermissionGroup
+	HelpTopics() []HelpTopic
+	HelpAssets() fs.FS
 }
 
 // AgentSetup is an optional Plugin extension that lets a coding agent run
@@ -394,7 +456,7 @@ func ValidateSchema(raw json.RawMessage) error {
 }
 func schema(n map[string]any, item bool) error {
 	allowed := map[string]bool{}
-	for _, k := range []string{"type", "properties", "items", "enum", "title", "description", "default", "examples", "pattern", "minimum", "maximum", "required", "x-secret", "x-env-default", "x-widget", "x-options-from"} {
+	for _, k := range []string{"type", "properties", "items", "enum", "title", "description", "default", "examples", "pattern", "minimum", "maximum", "required", "x-secret", "x-env-default", "x-widget", "x-options-from", "x-help"} {
 		allowed[k] = true
 	}
 	for k := range n {

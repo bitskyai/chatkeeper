@@ -1,0 +1,18 @@
+body{margin:0;font:15px/1.45 -apple-system,BlinkMacSystemFont,"Segoe UI",Lato,sans-serif;background:#fff;color:#1d1c1d}
+.win{display:flex;width:900px;height:430px;border:1px solid #ddd;overflow:hidden}
+.side{width:220px;background:#3f0e40;color:#cfc3cf;padding:12px 0}
+.ws{color:#fff;font-weight:800;font-size:17px;padding:4px 16px 12px;border-bottom:1px solid #5b2c5d}
+.side .h{padding:12px 16px 4px;font-size:13px}
+.side .c{padding:3px 24px;font-size:14px}.side .c.on{background:#1164a3;color:#fff}
+.main{flex:1;display:flex;flex-direction:column}
+.top{padding:12px 18px;border-bottom:1px solid #e5e5e5;font-weight:800;font-size:17px}
+.msgs{flex:1;padding:14px 18px;color:#616061}
+.msg{display:flex;gap:10px;margin:8px 0}.av{width:36px;height:36px;border-radius:6px;background:#c7c7c7}
+.msg b{color:#1d1c1d}
+.comp{margin:0 18px 18px;border:1px solid #868686;border-radius:8px;padding:10px 12px;font-size:15px;position:relative}
+.hl{outline:4px solid #e01e5a;outline-offset:3px;border-radius:6px}
+.pop{position:absolute;bottom:52px;left:0;width:420px;background:#fff;border:1px solid #ddd;border-radius:8px;box-shadow:0 6px 20px #0003;padding:6px 0}
+.pop div{padding:6px 14px;display:flex;gap:10px;align-items:center}.pop .sel{background:#1164a3;color:#fff}
+.badge{position:absolute;width:28px;height:28px;border-radius:50%;background:#e01e5a;color:#fff;font-weight:800;display:flex;align-items:center;justify-content:center}
+.tag{display:inline-block;font-size:12px;padding:1px 8px;border-radius:4px;background:#e8f5fa;color:#1264a3;font-weight:700;margin-left:6px}
+.cap{font-size:12px;color:#888;padding:6px 10px;width:900px}

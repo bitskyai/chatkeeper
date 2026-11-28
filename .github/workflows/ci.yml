@@ -90,7 +90,15 @@ jobs:
       - run: go test -race -count=1 ./internal/web -run TestBrowser -v
         env:
           CHATKEEPER_E2E: '1'
+          CHATKEEPER_E2E_ARTIFACTS: /tmp/help-popovers
           TMPDIR: /tmp
+      - name: Upload help popover screenshots
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: help-popovers
+          path: /tmp/help-popovers
+          if-no-files-found: warn
   packaging:
     runs-on: ubuntu-latest
     steps:
