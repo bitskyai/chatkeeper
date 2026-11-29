@@ -375,6 +375,13 @@ func TestCleanupCredentialStepsAndTokenErrors(t *testing.T) {
 	if !strings.Contains(w, "No new token pasted — tested the saved bot token (xoxb-).") || strings.Contains(w, "synthetic") {
 		t.Fatal("blank field error", w)
 	}
+	// A newly tested user token is labeled as the stored draft, not the
+	// previously saved bot token.
+	v.Set("cleanup_token", "xoxp-synthetic-user")
+	w = send("POST", "/settings/cleanup", v).Body.String()
+	if !strings.Contains(w, "Credential verified") || !strings.Contains(w, "Tested, not yet saved: user token (xoxp-)") || strings.Contains(w, "bot token (xoxb-) ·") || strings.Contains(w, "synthetic-user") {
+		t.Fatal("label after test", w)
+	}
 }
 
 func TestBrowserCleanupCredentialSteps(t *testing.T) {

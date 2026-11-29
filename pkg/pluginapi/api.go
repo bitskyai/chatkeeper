@@ -87,7 +87,7 @@ type CleanupConfigurator interface {
 }
 
 // CleanupCredentialDescriber is implemented by plugins that can name the kind
-// of a stored deletion credential (for example "bot token (xoxb-)"). It must
+// of a stored deletion credential (for example "bot token"). It must
 // never return the token itself.
 type CleanupCredentialDescriber interface {
 	DescribeCleanupCredential(ctx context.Context, w Workspace, env Env, token string) string

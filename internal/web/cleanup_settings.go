@@ -163,9 +163,15 @@ func (a *App) cleanupSettings(w http.ResponseWriter, r *http.Request, csrf strin
 		}
 	}
 	pg.CredentialSet = token != ""
-	if d, ok := provider.(pluginapi.CleanupCredentialDescriber); ok && token != "" {
-		pg.SavedLabel = d.DescribeCleanupCredential(ctx, ws, env, token)
+	// describe labels the credential that is stored right now; it is
+	// re-run after a test or save stores a different one.
+	describe := func(stored string) {
+		pg.SavedLabel = ""
+		if d, ok := provider.(pluginapi.CleanupCredentialDescriber); ok && stored != "" {
+			pg.SavedLabel = d.DescribeCleanupCredential(ctx, ws, env, stored)
+		}
 	}
+	describe(token)
 	if r.Method == "POST" {
 		if pg.Managed {
 			http.Error(w, "Configuration is managed; update your YAML", http.StatusConflict)
@@ -253,6 +259,7 @@ func (a *App) cleanupSettings(w http.ResponseWriter, r *http.Request, csrf strin
 				_ = a.Secrets.Prune(draftPrefix, ws.Cleanup.TokenEnv, draftRef)
 				pg.CredentialSet = true
 				pg.CredentialDraft = draftRef
+				describe(token)
 				pg.Notice = "Credential verified: workspace, identity, permissions and scopes. Save settings to persist changes."
 			}
 		} else if pg.Enabled && pg.Automatic && (r.FormValue("confirm") != ws.ID) {
