@@ -76,26 +76,26 @@ func TestBrowserWizard(t *testing.T) {
 			defer cancel()
 			ctx, cancel = context.WithTimeout(ctx, 150*time.Second)
 			defer cancel()
-			run := func(actions ...chromedp.Action) {
+			run := func(actions ...chromedp.Action[chromedp.Void]) {
 				t.Helper()
-				if e := chromedp.Run(ctx, actions...); e != nil {
+				if e := chromedp.Do(ctx, actions...); e != nil {
 					t.Fatal(e)
 				}
 			}
-			title := func(s string) chromedp.Action {
-				return chromedp.Poll(fmt.Sprintf("document.querySelector('h1')?.textContent === %q", s), nil)
+			title := func(s string) chromedp.Action[chromedp.Void] {
+				return chromedp.Poll[chromedp.Void](fmt.Sprintf("document.querySelector('h1')?.textContent === %q", s))
 			}
 			click := func(selector string) {
 				t.Helper()
-				if _, e := chromedp.RunResponse(ctx, chromedp.Click(selector, chromedp.ByQuery)); e != nil {
+				if _, e := chromedp.RunResponse(ctx, chromedp.Click(chromedp.CSS(selector))); e != nil {
 					t.Fatal(e)
 				}
 			}
 			// Continue is always the last action; Back and Test connection come first.
 			next := func(want string) { click("main .actions button[type=submit]:last-of-type"); run(title(want)) }
 			back := func(want string) { click(`main button[formaction="/setup/back"]`); run(title(want)) }
-			has := func(text string) chromedp.Action {
-				return chromedp.Poll(fmt.Sprintf("document.body.innerText.includes(%q)", text), nil)
+			has := func(text string) chromedp.Action[chromedp.Void] {
+				return chromedp.Poll[chromedp.Void](fmt.Sprintf("document.body.innerText.includes(%q)", text))
 			}
 			capture := func(name string) {
 				t.Helper()
@@ -103,7 +103,7 @@ func TestBrowserWizard(t *testing.T) {
 					return
 				}
 				var b []byte
-				run(chromedp.FullScreenshot(&b, 90))
+				run(browserCapture(&b, chromedp.FullScreenshot(90)))
 				dir := filepath.Join("..", "..", "docs", "screenshots")
 				if e := os.MkdirAll(dir, 0755); e != nil {
 					t.Fatal(e)
@@ -124,12 +124,12 @@ func TestBrowserWizard(t *testing.T) {
 			capture("platforms")
 			click("form:has(input[value=slack]) button")
 			run(title("Create your Slack app"), has("only shows the bot token"), has("App manifest (YAML)"))
-			run(chromedp.Poll(`document.querySelector('a[href^="https://api.slack.com/apps?new_app=1&manifest_yaml="]') !== null`, nil))
+			run(chromedp.Poll[chromedp.Void](`document.querySelector('a[href^="https://api.slack.com/apps?new_app=1&manifest_yaml="]') !== null`))
 			capture("create-app")
-			run(chromedp.Click("details.agent summary", chromedp.ByQuery))
-			run(chromedp.Poll(`document.querySelector('details.agent').open && document.getElementById('agent-prompt').innerText.includes('chatkeeper setup slack')`, nil))
+			run(chromedp.Click(chromedp.CSS("details.agent summary")))
+			run(chromedp.Poll[chromedp.Void](`document.querySelector('details.agent').open && document.getElementById('agent-prompt').innerText.includes('chatkeeper setup slack')`))
 			capture("agent-setup")
-			run(chromedp.Click("details.agent summary", chromedp.ByQuery))
+			run(chromedp.Click(chromedp.CSS("details.agent summary")))
 			next("Paste your bot token")
 			capture("tokens")
 			// Item 3: Test connection reports itemized results without advancing.
@@ -148,10 +148,10 @@ func TestBrowserWizard(t *testing.T) {
 			capture("test-connection")
 			next("Add the app-level token")
 			// Item 1: the app-level token guidance deep-links the app's settings.
-			run(chromedp.Poll(`document.querySelector('a[href="https://app.slack.com/app-settings/TFIXTURE/AFIXTURE/general"]') !== null`, nil), has("App-Level Tokens"), has("connections:write"))
-			run(chromedp.Poll(`document.querySelector('a[href="https://app.slack.com/app-settings/TFIXTURE/AFIXTURE/socket-mode"]') !== null && document.querySelector('[data-copy="inline-1"]') !== null`, nil))
+			run(chromedp.Poll[chromedp.Void](`document.querySelector('a[href="https://app.slack.com/app-settings/TFIXTURE/AFIXTURE/general"]') !== null`), has("App-Level Tokens"), has("connections:write"))
+			run(chromedp.Poll[chromedp.Void](`document.querySelector('a[href="https://app.slack.com/app-settings/TFIXTURE/AFIXTURE/socket-mode"]') !== null && document.querySelector('[data-copy="inline-1"]') !== null`))
 			// Only this step's content: a one-line bot summary, no scope checklist.
-			run(has("Bot token OK · Fixture"), chromedp.Poll(`!document.body.innerText.includes('Scope reactions:read') && document.querySelector('.checks') === null`, nil))
+			run(has("Bot token OK · Fixture"), chromedp.Poll[chromedp.Void](`!document.body.innerText.includes('Scope reactions:read') && document.querySelector('.checks') === null`))
 			capture("app-token")
 			// Item 2: Back keeps the bot token server-side.
 			back("Paste your bot token")
@@ -180,28 +180,28 @@ func TestBrowserWizard(t *testing.T) {
 			run(chromedp.SetAttributeValue("input[name=channels][value=COTHER]", "checked", "checked"))
 			next("Choose channels")
 			run(has("Invite the bot"))
-			run(chromedp.Evaluate(`document.querySelector("input[name=channels][value=COTHER]").checked = false; document.querySelector("input[name=channels][value=CFIXTURE]").checked = true`, nil))
+			run(chromedp.Evaluate[chromedp.Void](`document.querySelector("input[name=channels][value=COTHER]").checked = false; document.querySelector("input[name=channels][value=CFIXTURE]").checked = true`))
 			next("Choose reactions")
 			// Item 4: searchable glyph grid with categories and custom emoji.
-			run(chromedp.Poll(`document.querySelectorAll("label.emoji").length > 1800 && document.querySelector('[data-group-section="Custom"] img') !== null`, nil))
+			run(chromedp.Poll[chromedp.Void](`document.querySelectorAll("label.emoji").length > 1800 && document.querySelector('[data-group-section="Custom"] img') !== null`))
 			run(chromedp.SendKeys("input[data-picker-search]", "wastebasket"))
-			run(chromedp.Poll(`document.querySelector('label.emoji:has(input[value="wastebasket"])').offsetParent !== null && document.querySelector('label.emoji:has(input[value="grinning"])').offsetParent === null`, nil))
+			run(chromedp.Poll[chromedp.Void](`document.querySelector('label.emoji:has(input[value="wastebasket"])').offsetParent !== null && document.querySelector('label.emoji:has(input[value="grinning"])').offsetParent === null`))
 			// Element clicks, not coordinates: filtering reflows the grid.
 			tap := func(selector string) {
-				run(chromedp.Evaluate(fmt.Sprintf("document.querySelector(%q).click()", selector), nil))
+				run(chromedp.Evaluate[chromedp.Void](fmt.Sprintf("document.querySelector(%q).click()", selector)))
 			}
 			tap(`label.emoji:has(input[value="wastebasket"])`)
-			run(chromedp.Evaluate(`document.querySelector("input[data-picker-search]").value = ""`, nil), chromedp.SendKeys("input[data-picker-search]", "parrot"))
+			run(chromedp.Evaluate[chromedp.Void](`document.querySelector("input[data-picker-search]").value = ""`), chromedp.SendKeys("input[data-picker-search]", "parrot"))
 			tap(`label.emoji:has(input[value="fixture_parrot"])`)
-			run(chromedp.Poll(`document.querySelector("[data-picker-selected]").innerText.includes(":wastebasket:") && document.querySelector("[data-picker-selected]").innerText.includes(":fixture_parrot:")`, nil))
+			run(chromedp.Poll[chromedp.Void](`document.querySelector("[data-picker-selected]").innerText.includes(":wastebasket:") && document.querySelector("[data-picker-selected]").innerText.includes(":fixture_parrot:")`))
 			// Starting from the default, remove white_check_mark so only the two picks remain.
-			run(chromedp.Evaluate(`document.querySelector('input[name=reactions][value="white_check_mark"]').checked = false`, nil))
+			run(chromedp.Evaluate[chromedp.Void](`document.querySelector('input[name=reactions][value="white_check_mark"]').checked = false`))
 			capture("reaction")
 			next("Connection ready")
 			back("Choose reactions")
-			run(chromedp.Poll(`document.querySelector('input[value="wastebasket"]').checked && document.querySelector('input[value="fixture_parrot"]').checked`, nil))
+			run(chromedp.Poll[chromedp.Void](`document.querySelector('input[value="wastebasket"]').checked && document.querySelector('input[value="fixture_parrot"]').checked`))
 			back("Choose channels")
-			run(chromedp.Poll(`document.querySelector('input[name=channels][value=CFIXTURE]').checked`, nil))
+			run(chromedp.Poll[chromedp.Void](`document.querySelector('input[name=channels][value=CFIXTURE]').checked`))
 			next("Choose reactions")
 			next("Connection ready")
 			next("Where should we save your threads?")
@@ -239,14 +239,14 @@ func TestBrowserWizard(t *testing.T) {
 				}
 				fake.Emit("TFIXTURE", map[string]any{"type": "reaction_added", "item": map[string]any{"type": "message", "channel": "CFIXTURE", "ts": "100.000001"}})
 			}
-			run(chromedp.Poll("document.querySelector('.archive-list a') !== null", nil, chromedp.WithPollingInterval(250*time.Millisecond)))
+			run(chromedp.Poll[chromedp.Void]("document.querySelector('.archive-list a') !== null", chromedp.WithPollingInterval(250*time.Millisecond)))
 			capture("done")
 			click(".archive-list a")
 			run(has("Synthetic reply"), has(":fixture_parrot: 1 ★"))
 			capture("viewer")
-			run(chromedp.SetValue(`form[action="/search"] input[name="q"]`, "Synthetic", chromedp.ByQuery))
+			run(chromedp.SetValue(chromedp.CSS(`form[action="/search"] input[name="q"]`), "Synthetic"))
 			click(`form[action="/search"] button`)
-			run(chromedp.Poll("document.querySelector('h1')?.textContent === 'Search archives' && document.body.innerText.includes('CFIXTURE')", nil))
+			run(chromedp.Poll[chromedp.Void]("document.querySelector('h1')?.textContent === 'Search archives' && document.body.innerText.includes('CFIXTURE')"))
 			capture("search")
 			click("article h2 a")
 			run(has("Synthetic reply"))
@@ -257,17 +257,17 @@ func TestBrowserWizard(t *testing.T) {
 				// reopens the app-level token step and switches to live events.
 				click("a.upgrade")
 				run(title("Add the app-level token"), has("Workspace fixture"))
-				run(chromedp.Poll(`document.querySelector('a[href="https://app.slack.com/app-settings/TFIXTURE/AFIXTURE/general"]') !== null`, nil))
+				run(chromedp.Poll[chromedp.Void](`document.querySelector('a[href="https://app.slack.com/app-settings/TFIXTURE/AFIXTURE/general"]') !== null`))
 				capture("enable-instant")
 				run(chromedp.SendKeys("input[name=app_token]", "xapp-synthetic"))
 				click(`button[value=save]`)
 				run(title("Your threads, kept safe"), has("Live events"))
-				run(chromedp.Poll(`document.querySelector('a.upgrade') === null`, nil))
+				run(chromedp.Poll[chromedp.Void](`document.querySelector('a.upgrade') === null`))
 				capture("dashboard-live")
 			}
-			run(chromedp.SetValue(`form[action="/search"] input[name="q"]`, "Synthetic", chromedp.ByQuery))
+			run(chromedp.SetValue(chromedp.CSS(`form[action="/search"] input[name="q"]`), "Synthetic"))
 			click(`form[action="/search"] button`)
-			run(chromedp.Poll("document.querySelector('article h2 a') !== null", nil))
+			run(chromedp.Poll[chromedp.Void]("document.querySelector('article h2 a') !== null"))
 
 			c, e := config.LoadWithResolver(cfgPath, true, func(k string) string { v, _, _ := a.Secrets.Get(k); return v })
 			if e != nil || len(c.Workspaces) != 1 {
