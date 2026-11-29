@@ -27,6 +27,8 @@ type permView struct {
 
 // permCard is the "What ChatKeeper needs" summary for one plugin.
 type permCard struct {
+	Simple   bool
+	Copy     []copyItem
 	Platform string
 	Open     bool
 	Groups   []permView

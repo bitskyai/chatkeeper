@@ -321,7 +321,7 @@ func loadConfig(name string, requireSecrets bool, resolve func(string) string, r
 		}
 		if v, has := raw["cleanup"]; has {
 			cleanup, ok := mapping(v)
-			if !ok || !keys(cleanup, "enabled", "token_env", "allow_others", "min_age_hours", "buffer_max_age_seconds", "own_only", "allow_zero_age", "approval", "scope", "every_hours", "schedule_since") {
+			if !ok || !keys(cleanup, "enabled", "token_env", "allow_others", "min_age_hours", "buffer_max_age_seconds", "own_only", "delete_own_posts", "allow_zero_age", "approval", "scope", "every_hours", "schedule_since") {
 				return nil, ErrConfig
 			}
 			if v, has := cleanup["approval"]; has {
@@ -353,7 +353,7 @@ func loadConfig(name string, requireSecrets bool, resolve func(string) string, r
 				}
 				ws.Cleanup.Every = time.Duration(n * float64(time.Hour))
 			}
-			for _, k := range []string{"enabled", "allow_others", "own_only", "allow_zero_age"} {
+			for _, k := range []string{"enabled", "allow_others", "own_only", "delete_own_posts", "allow_zero_age"} {
 				if v, has := cleanup[k]; has {
 					b, ok := v.(bool)
 					if !ok {
@@ -366,6 +366,8 @@ func loadConfig(name string, requireSecrets bool, resolve func(string) string, r
 						ws.Cleanup.AllowOthers = b
 					case "own_only":
 						ws.Cleanup.OwnOnly = b
+					case "delete_own_posts":
+						ws.Cleanup.DeleteOwnPosts = b
 					}
 				}
 			}

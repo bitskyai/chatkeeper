@@ -19,11 +19,16 @@ type cleanupDriver struct {
 	ws         pluginapi.Workspace
 	client     *Client
 	team, user string
-	verified   bool
-	bot        bool
-	guard      func() error
-	last       time.Time
-	sleep      func(context.Context, time.Duration) error
+	// botClient deletes ChatKeeper's own posts (design §3.2: a member's token
+	// can delete their own messages, and ChatKeeper's bot can delete its own).
+	// botUser is set only after the bot token's identity is verified.
+	botClient *Client
+	botUser   string
+	verified  bool
+	bot       bool
+	guard     func() error
+	last      time.Time
+	sleep     func(context.Context, time.Duration) error
 }
 
 func waitCleanup(ctx context.Context, d time.Duration) error {
@@ -50,12 +55,17 @@ func (Plugin) NewCleanupDriver(_ context.Context, w pluginapi.Workspace, env plu
 	if !validToken(token, "xoxb-") && !validToken(token, "xoxp-") {
 		return nil, errors.New("cleanup requires a bot or user credential")
 	}
-	return &cleanupDriver{ws: w, team: raw.Team, client: NewClient(token, env.HTTP), bot: strings.HasPrefix(token, "xoxb-"), sleep: waitCleanup}, nil
+	d := &cleanupDriver{ws: w, team: raw.Team, client: NewClient(token, env.HTTP), bot: strings.HasPrefix(token, "xoxb-"), sleep: waitCleanup}
+	if bot := env.Credentials["bot_token"]; !d.bot && validToken(bot, "xoxb-") {
+		d.botClient = NewClient(bot, env.HTTP)
+	}
+	return d, nil
 }
 func (d *cleanupDriver) SetGuard(g func() error) { d.guard = g }
 func (d *cleanupDriver) Verify(ctx context.Context, m pluginapi.ArchiveManifest) error {
 	d.verified = false
 	d.user = ""
+	d.botUser = ""
 	if m.TeamID != d.team || m.Platform != "" && m.Platform != "slack" || !d.ws.AutoChannels && !slices.Contains(d.ws.Channels, m.Channel) {
 		return errors.New("cleanup workspace boundary mismatch")
 	}
@@ -80,8 +90,21 @@ func (d *cleanupDriver) Verify(ctx context.Context, m pluginapi.ArchiveManifest)
 		}
 	}
 	d.user = str(me["user_id"])
+	if d.botClient != nil {
+		// Only a bot identity in the same workspace may delete its own posts;
+		// on any doubt ChatKeeper's posts are simply kept.
+		if b, e := d.botClient.Call(ctx, "auth.test", nil); e == nil && b["team_id"] == d.team && id(b["user_id"], "user") && b["bot_id"] != nil && b["user_id"] != me["user_id"] {
+			d.botUser = str(b["user_id"])
+		}
+	}
 	d.verified = true
 	return nil
+}
+
+// ownPost reports a message ChatKeeper's verified bot identity wrote, for
+// installs that opted in (delete_own_posts, written by the setup wizard).
+func (d *cleanupDriver) ownPost(m pluginapi.Message) bool {
+	return d.ws.Cleanup.DeleteOwnPosts && d.botUser != "" && m["user"] == d.botUser
 }
 func (Plugin) CleanupReason(w pluginapi.Workspace, m pluginapi.Message) string {
 	if !id(m["user"], "user") {
@@ -104,7 +127,7 @@ func (d *cleanupDriver) Reason(_ context.Context, m pluginapi.Message) (string, 
 	if r := (Plugin{}).CleanupReason(d.ws, m); r != "" {
 		return r, nil
 	}
-	if m["user"] != d.user && (!d.ws.Cleanup.AllowOthers || d.bot || d.ws.Cleanup.OwnOnly) {
+	if m["user"] != d.user && !d.ownPost(m) && (!d.ws.Cleanup.AllowOthers || d.bot || d.ws.Cleanup.OwnOnly) {
 		return "message belongs to another author; admin/owner opt-in required", nil
 	}
 	return "", nil
@@ -294,11 +317,15 @@ func (d *cleanupDriver) Delete(ctx context.Context, m pluginapi.ArchiveManifest,
 		if e != nil {
 			return errors.New("cleanup request failed")
 		}
-		req.Header.Set("Authorization", "Bearer "+d.client.token)
+		client := d.client
+		if d.ownPost(msg) {
+			client = d.botClient
+		}
+		req.Header.Set("Authorization", "Bearer "+client.token)
 		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 		req.Header.Set("User-Agent", "chatkeeper/0.1 (+https://github.com/bitskyai/chatkeeper)")
 		d.last = time.Now()
-		res, e := d.client.http.Do(req)
+		res, e := client.http.Do(req)
 		if e != nil {
 			return errors.New("cleanup request outcome unknown; pending retained")
 		}

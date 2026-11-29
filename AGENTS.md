@@ -13,7 +13,11 @@ chatkeeper setup slack --dry-run --channels auto --reactions file_cabinet
 chatkeeper setup slack --workspace-name team --after-archive delete|keep --channels auto --reactions file_cabinet
 ```
 
-`--after-archive` is required; never pick it for the human.
+`--after-archive` is required; never pick it for the human. The browser asks
+once on Your rule; its other two screens are Connect and Try it. Defaults
+include a thread file and 📥 notification. Public channel selections join the
+bot automatically; private channels still need an invitation. The app-level
+token is optional and can be added later with Make it instant.
 
 Never print, log or commit tokens; pass them only through environment
 variables. Slack has no API for app-level tokens and installing needs the

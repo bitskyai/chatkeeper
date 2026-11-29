@@ -8,6 +8,7 @@ import (
 	"maps"
 	"net/http"
 	"regexp"
+	"strings"
 	"time"
 
 	"github.com/bitskyai/chatkeeper/pkg/pluginapi"
@@ -132,6 +133,9 @@ func (a *App) checkPastedCredentials(w http.ResponseWriter, r *http.Request, z *
 	reply := map[string]pasteReply{}
 	for range keys {
 		got := <-results
+		if z.Simple {
+			got.result = simpleConnectionResult(got.result)
+		}
 		result := pasteResult(got.result, got.err, creds)
 		reply[got.key] = result
 		if result.OK {
@@ -149,4 +153,18 @@ func (a *App) checkPastedCredentials(w http.ResponseWriter, r *http.Request, z *
 	w.Header().Set("Content-Type", "application/json")
 	w.Header().Set("Cache-Control", "no-store")
 	_ = json.NewEncoder(w).Encode(reply)
+}
+
+// Detailed API errors belong in diagnostics, not the first-time setup screens.
+func simpleConnectionResult(result pluginapi.StepResult) pluginapi.StepResult {
+	if result.OK {
+		return result
+	}
+	text := strings.Join(result.Messages, " ")
+	if strings.Contains(text, "pending") || strings.Contains(text, "Paste ChatKeeper's token") {
+		return result
+	}
+	result.Messages = []string{"This token is invalid or missing permissions. Copy a fresh token after installing the app from the manifest."}
+	result.FieldErrors = nil
+	return result
 }

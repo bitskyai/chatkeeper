@@ -392,3 +392,71 @@ func TestCleanupReadRateLimitIsReported(t *testing.T) {
 		})
 	}
 }
+
+// A member's token deletes their own messages; ChatKeeper's posts are deleted
+// with the bot token only after its identity is verified in the same team.
+func TestCleanupMemberDeletesOwnAndBotPosts(t *testing.T) {
+	for _, tc := range []string{"verified", "bot-other-team", "no-bot-token", "old-own-only", "old-no-keys"} {
+		t.Run(tc, func(t *testing.T) {
+			used := map[string]string{}
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				auth := r.Header.Get("Authorization")
+				switch {
+				case strings.HasSuffix(r.URL.Path, "auth.test") && strings.Contains(auth, "xoxb-"):
+					team := "TFAKE"
+					if tc == "bot-other-team" {
+						team = "TOTHER"
+					}
+					io.WriteString(w, `{"ok":true,"team_id":"`+team+`","user_id":"UBOT","bot_id":"BBOT"}`)
+				case strings.HasSuffix(r.URL.Path, "auth.test"):
+					io.WriteString(w, `{"ok":true,"team_id":"TFAKE","user_id":"UMEMBER"}`)
+				case strings.HasSuffix(r.URL.Path, "chat.delete"):
+					_ = r.ParseForm()
+					used[r.Form.Get("ts")] = strings.TrimPrefix(auth, "Bearer ")
+					json.NewEncoder(w).Encode(map[string]any{"ok": true, "channel": r.Form.Get("channel"), "ts": r.Form.Get("ts")})
+				default:
+					t.Errorf("unexpected call %s", r.URL.Path)
+				}
+			}))
+			defer srv.Close()
+			client := srv.Client()
+			client.Transport = cleanupTransport{srv.URL, client.Transport}
+			creds := pluginapi.Credentials{"cleanup_token": "xoxp-synthetic"}
+			if tc != "no-bot-token" {
+				creds["bot_token"] = "xoxb-synthetic"
+			}
+			w := pluginapi.Workspace{Platform: "slack", Channels: []string{"CFAKE"}, Settings: pluginapi.Settings(`{"team_id":"TFAKE"}`)}
+			// Only the wizard's explicit opt-in lets a member delete ChatKeeper's
+			// posts; configs written before it keep their old own_only rules.
+			w.Cleanup.DeleteOwnPosts = tc != "old-own-only" && tc != "old-no-keys"
+			w.Cleanup.OwnOnly = tc == "old-own-only"
+			d, e := (Plugin{}).NewCleanupDriver(context.Background(), w, pluginapi.Env{Credentials: creds, HTTP: client})
+			if e != nil {
+				t.Fatal(e)
+			}
+			d.(*cleanupDriver).SetGuard(func() error { return nil })
+			d.(*cleanupDriver).sleep = func(context.Context, time.Duration) error { return nil }
+			m := pluginapi.ArchiveManifest{TeamID: "TFAKE", Channel: "CFAKE", RootTS: "1000000000.000001"}
+			if e = d.Verify(context.Background(), m); e != nil {
+				t.Fatal(e)
+			}
+			own := pluginapi.Message{"ts": "1000000000.000002", "user": "UMEMBER", "text": "mine"}
+			bot := pluginapi.Message{"ts": "1000000000.000003", "user": "UBOT", "bot_id": "BBOT", "text": "test"}
+			other := pluginapi.Message{"ts": "1000000000.000004", "user": "UOTHER", "text": "theirs"}
+			if e = d.Delete(context.Background(), m, own); e != nil || used[str(own["ts"])] != "xoxp-synthetic" {
+				t.Fatalf("own message: %v via %q", e, used[str(own["ts"])])
+			}
+			if r, _ := d.Reason(context.Background(), other); r == "" || d.Delete(context.Background(), m, other) == nil {
+				t.Fatal("another person's message accepted with a member token")
+			}
+			e = d.Delete(context.Background(), m, bot)
+			if tc == "verified" {
+				if e != nil || used[str(bot["ts"])] != "xoxb-synthetic" {
+					t.Fatalf("bot post: %v via %q", e, used[str(bot["ts"])])
+				}
+			} else if e == nil {
+				t.Fatal("bot post deleted without a verified bot identity")
+			}
+		})
+	}
+}

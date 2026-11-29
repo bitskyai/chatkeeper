@@ -93,6 +93,7 @@ func applyInstallDefaults(ctx context.Context, p pluginapi.Plugin, entry map[str
 		cleanup["enabled"] = true
 		cleanup["scope"] = "thread"
 		cleanup["allow_others"] = access.Level == "all"
+		cleanup["delete_own_posts"] = true
 		cleanup["min_age_hours"] = 0
 		cleanup["allow_zero_age"] = true
 		cleanup["approval"] = map[string]any{"who": "owner", "owners": []string{installer}, "reactions": reactions}

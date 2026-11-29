@@ -120,8 +120,11 @@ type CleanupPolicy struct {
 	Enabled       bool
 	AllowOthers   bool
 	OwnOnly       bool
-	MinAge        time.Duration
-	TokenEnv      string
+	// DeleteOwnPosts lets a member install also delete ChatKeeper's own posts;
+	// only the setup wizard writes it, older configs keep their old rules.
+	DeleteOwnPosts bool
+	MinAge         time.Duration
+	TokenEnv       string
 }
 type Workspace struct {
 	Cleanup               CleanupPolicy
@@ -407,6 +410,7 @@ type CredentialSlot struct {
 // Level is none, own, or all. Note and Fix are safe to show to the user.
 type DeleteAccess struct {
 	Level     string
+	Name      string
 	Who       Identity
 	Note, Fix string
 }
@@ -436,6 +440,10 @@ type SetupStep struct {
 	Prepare               func(context.Context, SetupState, Env) (StepResult, error)
 	Test                  func(context.Context, SetupState, json.RawMessage, Env) (StepResult, error)
 	Skip, SkipNote        string
+	// Trouble is fallback guidance (plain text, one paragraph per line) that
+	// the simple setup shows collapsed under "Having trouble?", so the step's
+	// Body can stay one or two short sentences.
+	Trouble string
 	// Help lists HelpTopic keys shown with this step (see SetupGuide). A
 	// schema property can also carry "x-help": "<key>" for a "?" by its field.
 	Help []string
@@ -641,4 +649,13 @@ func (e *CleanupError) Error() string { return e.Reason }
 // CleanupBoundary validates source-specific workspace identity offline.
 type CleanupBoundary interface {
 	CleanupBoundary(Workspace, ArchiveManifest) string
+}
+
+// SimpleSetup supplies platform-specific choices for the three-screen setup.
+// Rule input uses channels and reactions; returned Data is validated setup state.
+// Choices use Group "member" for joined channels, "public" for joinable channels.
+type SimpleSetup interface {
+	SetupRule(context.Context, SetupState, json.RawMessage, Env) (StepResult, error)
+	SetupPeople(context.Context, SetupState, Env) ([]Choice, error)
+	PostTestThread(context.Context, Workspace, Env, string) error
 }

@@ -1,9 +1,11 @@
 package web
 
 import (
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"regexp"
+	"strings"
 	"testing"
 )
 
@@ -23,9 +25,24 @@ func TestEveryPageDeclaresFlow(t *testing.T) {
 			t.Fatal(err)
 		}
 		for _, m := range open.FindAll(b, -1) {
-			if !regexp.MustCompile(`data-flow="(legacy|simple)"`).Match(m) {
+			decl := strings.ReplaceAll(string(m), `data-flow="{{if .Simple}}simple{{else}}legacy{{end}}"`, `data-flow="simple"`)
+			if !regexp.MustCompile(`data-flow="(legacy|simple)"`).MatchString(decl) {
 				t.Errorf("%s: %s lacks data-flow", f, m)
 			}
+		}
+	}
+}
+
+func TestAdminRendersBothFlowMarkers(t *testing.T) {
+	for _, simple := range []bool{false, true} {
+		w := httptest.NewRecorder()
+		(&App{}).render(w, page{Simple: simple})
+		want := "legacy"
+		if simple {
+			want = "simple"
+		}
+		if !strings.Contains(w.Body.String(), `data-flow="`+want+`"`) {
+			t.Fatalf("simple=%v: missing rendered flow", simple)
 		}
 	}
 }

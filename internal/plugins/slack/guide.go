@@ -125,7 +125,7 @@ func (Plugin) HelpTopics() []pluginapi.HelpTopic {
 			Alt:  "Slack's Create from a manifest dialog with the manifest editor (1) and the Workspace picker (2) highlighted.",
 			More: []pluginapi.HelpImage{{Image: "create_app_choose.png", Alt: "Slack's Create new app chooser with Paste a manifest highlighted."}},
 			Steps: []string{
-				"Click **Create Slack app** here. A Slack tab opens. If Slack asks you to sign in, sign in to the workspace you want to archive, then click the button here again.",
+				"Click **Create ChatKeeper in Slack** here. A Slack tab opens. If Slack asks you to sign in, sign in to the workspace you want to archive, then click the button here again.",
 				"If Slack shows **Create from a manifest** with ChatKeeper's manifest already in the editor, go to the next step. If it shows **Create new app** instead, click **Paste a manifest**, then **Continue**; click **YAML** above the editor, select everything in it and paste the manifest you copy from this page (**App manifest (YAML)**).",
 				"Under **Workspace**, open **Select a workspace** and choose your workspace.",
 				"Click **Next**. Slack shows a summary of the permissions (step 2 of 2).",

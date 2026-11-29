@@ -198,6 +198,8 @@ func RunSetup(ctx context.Context, o SetupOptions) SetupResult {
 			}
 		}
 	}
+	// The CLI keeps an explicit after-archive choice; the browser collects the
+	// same consent on Your rule. Both paths use applyInstallDefaults.
 	// Clear explicitly skipped secrets before any combined connection check.
 	for _, f := range fields {
 		if o.Skip[f.Step] && f.Secret {

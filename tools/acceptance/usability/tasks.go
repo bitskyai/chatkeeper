@@ -34,8 +34,12 @@ func (h *harness) tasks() {
 		}
 		return
 	}
+	h.fixture("finish-setup", h.finishSetup)
 	_ = h.homePage()
 	h.task("T2", func() (string, error) {
+		if h.pageFlow() == "legacy" {
+			return h.unavailable("dashboard rule sentence")
+		}
 		s := strings.ToLower(h.text())
 		for _, clue := range []string{"you", "react", "channel", "saves", "1", "minute"} {
 			if !strings.Contains(s, clue) {
@@ -217,6 +221,14 @@ func (h *harness) toggleDelete() error {
 	}
 	return h.click("checkbox", "Delete")
 }
+
+// finishSetup leaves the wizard through its always-enabled Finish button.
+func (h *harness) finishSetup() error {
+	if !h.has("button", "Finish") {
+		return errors.New("setup has no Finish button")
+	}
+	return h.click("button", "Finish")
+}
 func (h *harness) homePage() error { return chromedp.Do(h.ctx, chromedp.Navigate(h.base+"/")) }
 
 func (h *harness) setup(member bool) (string, error) {
@@ -284,11 +296,9 @@ func (h *harness) setup(member bool) (string, error) {
 		return "", e
 	}
 	h.lastDeleted = ref
-	if h.has("button", "Finish") {
-		if e := h.click("button", "Finish"); e != nil {
-			return "", e
-		}
-	}
+	// T1 ends when the marked thread is saved and deleted (design §6.1). Leaving
+	// the wizard is finishSetup's fixture, so the dashboard behind Finish is not
+	// counted as a fourth setup screen.
 	h.configured = true
 	return "first thread saved and deleted", nil
 

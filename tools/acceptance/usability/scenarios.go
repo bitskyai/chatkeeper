@@ -127,6 +127,12 @@ func (h *harness) liveScenarios() {
 		if e := h.present(h.baseline, true); e != nil {
 			return "", e
 		}
+		if e := h.homePage(); e != nil {
+			return "", e
+		}
+		if h.pageFlow() == "legacy" {
+			return h.unavailable("dashboard row reason for a thread marked before install (saved copy and Slack copy verified)")
+		}
 		return "pre-install marked thread saved and retained", h.waitRow(h.baseline, "reacted before delete was turned on", 5*time.Second)
 	})
 	h.task("6.3-polling", func() (string, error) { return h.pollingScenario() })

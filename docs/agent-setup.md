@@ -13,6 +13,13 @@ the variables you name, stores them in ChatKeeper's secret store (the OS
 keychain on a desktop, `secrets.env` with mode 0600 on a server) and prints a
 JSON result that never contains token values.
 
+The browser uses three screens: **Connect**, **Your rule**, **Try it**. Workspace
+name and archive folder come from the team and can be edited under **More
+options**. Save thread file and notify (📥) start on. On **Try it**, post a test
+thread or react to one; checks run every five seconds for up to five minutes
+while the page is open. **Done** opens the dashboard. Instant mode can be added
+later from **Make it instant**. Existing workspaces keep their settings.
+
 ## 1. Create the Slack app from the manifest
 
 ```sh
@@ -41,7 +48,8 @@ in `SLACK_BOT_TOKEN` and `SLACK_USER_TOKEN` in the agent's shell. The user token
 is stored automatically as the deletion credential. Admins/owners can delete
 everyone's messages; regular members can delete only their own. Missing or
 rejected user credentials leave deletion unavailable. Saving tokens does not
-enable deletion; its consent and defaults arrive in later simple-setup PRs.
+enable deletion; the browser asks once on **Your rule**, and the CLI requires
+`--after-archive delete|keep`.
 Installing requires a person to approve the OAuth screen.
 Step-by-step instructions with screenshots for every Slack-side click are in
 [slack-setup-help.md](slack-setup-help.md).
@@ -124,15 +132,15 @@ The result looks like this (ids shortened):
   "storage": "/home/me/ChatKeeper/team",
   "credentials": {"app_token": "stored as CHATKEEPER_..._APP_TOKEN", "bot_token": "stored as CHATKEEPER_..._BOT_TOKEN"},
   "settings": {"team_id": "T...", "app_id": "A...", "channels": "auto", "trigger": {"reactions": ["file_cabinet"], "match": "any", "who": "any"}},
-  "steps": [{"id": "bot_token", "ok": true, "checks": [...]}, {"id": "app_token", "ok": true}, {"id": "channels", "ok": true}, {"id": "trigger", "ok": true}]
+  "steps": [{"id": "connect", "ok": true, "checks": [...]}, {"id": "app_token", "ok": true}, {"id": "channels", "ok": true}, {"id": "trigger", "ok": true}]
 }
 ```
 
 ## 6. Run
 
 Start ChatKeeper with `chatkeeper` (a running instance reloads the new
-workspace within seconds). Ask the user to invite the bot to each watched
-channel with `/invite @ChatKeeper`.
+workspace within seconds). Selecting a public channel joins it automatically.
+For private channels, ask the user to invite the bot with `/invite @ChatKeeper`.
 
 ## MCP setup tools
 

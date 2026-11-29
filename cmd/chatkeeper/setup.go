@@ -24,9 +24,10 @@ var setupHTTP = &http.Client{Timeout: 30 * time.Second}
 
 const setupUsage = `Usage: chatkeeper setup PLATFORM [flags]
 
-Runs the browser wizard's steps and checks without a browser, saves the
+Runs the same checks as Connect and Your rule without a browser, saves the
 workspace (config plus secret store) and prints a JSON result. Tokens are read
-only from environment variables and are never printed.
+only from environment variables and are never printed. Save thread file and
+notify start on; optional instant capture can be added after setup.
 
 Flags:
   --workspace-name NAME   Workspace id to save (required unless --dry-run)

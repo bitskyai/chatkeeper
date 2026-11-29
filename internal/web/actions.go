@@ -599,7 +599,7 @@ func (a *App) deleteArchivedThread(ctx context.Context, entry config.Entry, k pl
 		report.Reason = label + ": deletion credential missing"
 		return nil, errors.New("the deletion credential is missing or invalid; fix it in ChatKeeper Settings > Cleanup")
 	}
-	driver, e := entry.Plugin.NewCleanupDriver(ctx, ws, pluginapi.Env{Credentials: pluginapi.Credentials{"cleanup_token": token}, HTTP: a.opts.HTTP})
+	driver, e := entry.Plugin.NewCleanupDriver(ctx, ws, pluginapi.Env{Credentials: pluginapi.Credentials{"cleanup_token": token, "bot_token": entry.Credentials["bot_token"]}, HTTP: a.opts.HTTP})
 	if e != nil {
 		report.Reason = label + ": deletion credential invalid"
 		return nil, errors.New("the deletion credential is missing or invalid; fix it in ChatKeeper Settings > Cleanup")
