@@ -140,7 +140,7 @@ func TestRestartRecoveryBeforeNewEvents(t *testing.T) {
 	if b, _ := os.ReadFile(file); !strings.Contains(string(b), "FxOld") || strings.Contains(string(b), "xwfp-") {
 		t.Fatal("saved record", string(b))
 	}
-	sealed, _ := vault.Get(tokenName(oldNonce))
+	sealed, _ := vault.Get(tokenName("TFIXTURE", oldNonce))
 	if sealed == "" || strings.Contains(sealed, "xwfp") {
 		t.Fatal("workflow token not sealed in the vault", sealed)
 	}
@@ -173,10 +173,10 @@ func TestRestartRecoveryBeforeNewEvents(t *testing.T) {
 	if c.Method != "functions.completeSuccess" || c.Token != "xwfp-synthetic" {
 		t.Fatal("recovered step", c.Method, c.Token, c.Body)
 	}
-	if v, _ := vault.Get(tokenName(oldNonce)); v != "" {
+	if v, _ := vault.Get(tokenName("TFIXTURE", oldNonce)); v != "" {
 		t.Fatal("workflow token kept after completion")
 	}
-	if v, _ := vault.Get(tokenName(newNonce)); v == "" {
+	if v, _ := vault.Get(tokenName("TFIXTURE", newNonce)); v == "" {
 		t.Fatal("waiting step's token missing")
 	}
 }
@@ -209,7 +209,7 @@ func TestCompletionFallsBackToBotToken(t *testing.T) {
 	}
 }
 
-func vaultNames(v *memVault) int { n, _ := v.List(tokenPrefix); return len(n) }
+func vaultNames(v *memVault) int { n, _ := v.List(tokenPrefix("TFIXTURE")); return len(n) }
 
 // Crash after the token was sealed but before the record was saved: the
 // restart finds a token with no live record and deletes it, and keeps the
@@ -227,15 +227,15 @@ func TestReconcileOrphanFromCrashBeforeSave(t *testing.T) {
 	session().functionExecuted(context.Background(), exportStep("FxLive"))
 	liveNonce, _ := lastConfirmation(t, fake)
 	orphan := sealOrFail(t, "FxCrash")
-	vault.m[tokenName("0123456789abcdef0123456789abcdef")] = orphan
+	vault.m[tokenName("TFIXTURE", "0123456789abcdef0123456789abcdef")] = orphan
 	vault.m["unrelated"] = "keep"
 
 	restartPending(t)
 	session().recoverPending(context.Background())
-	if v, _ := vault.Get(tokenName("0123456789abcdef0123456789abcdef")); v != "" {
+	if v, _ := vault.Get(tokenName("TFIXTURE", "0123456789abcdef0123456789abcdef")); v != "" {
 		t.Fatal("orphan token kept after restart")
 	}
-	if v, _ := vault.Get(tokenName(liveNonce)); v == "" {
+	if v, _ := vault.Get(tokenName("TFIXTURE", liveNonce)); v == "" {
 		t.Fatal("live step's token deleted")
 	}
 	if vault.m["unrelated"] != "keep" {
@@ -274,14 +274,14 @@ func TestReconcileRetriesFailedDelete(t *testing.T) {
 	if vaultNames(vault) != 1 {
 		t.Fatal("expected the token to survive the failed delete", vaultNames(vault))
 	}
-	reconcileTokens(vault, s.client)
+	s.reconcileTokens()
 	if vaultNames(vault) != 1 {
 		t.Fatal("sweep deleted despite failing delete")
 	}
 	vault.mu.Lock()
 	vault.failDelete = false
 	vault.mu.Unlock()
-	reconcileTokens(vault, s.client)
+	s.reconcileTokens()
 	if vaultNames(vault) != 0 {
 		t.Fatal("sweep did not remove the orphan once delete works")
 	}
@@ -294,4 +294,148 @@ func sealOrFail(t *testing.T, execution string) string {
 		t.Fatal(e)
 	}
 	return sealed
+}
+
+func newSess(fake *slacktest.Server, team, dir string, v pluginapi.Vault, d pluginapi.ActionDispatcher) *Session {
+	return &Session{client: NewClient("xoxb-synthetic", fake.Client()), team: team, appToken: "xapp-synthetic", actions: d, stateDir: dir, vault: v}
+}
+
+// An unreadable pending file leaves the records unknown: the sweep deletes
+// nothing, keeps retrying the load, and once the file is readable removes
+// only true orphans.
+func TestSweepWaitsForReadablePendingFile(t *testing.T) {
+	restartPending(t)
+	t.Cleanup(func() { restartPending(t) })
+	fake := slacktest.New(t)
+	dir := filepath.Join(t.TempDir(), "state")
+	vault := &memVault{m: map[string]string{}}
+	d := confirmDispatch{make(chan pluginapi.ActionRequest, 8)}
+	newSess(fake, "TFIXTURE", dir, vault, d).functionExecuted(context.Background(), exportStep("FxRead"))
+	liveNonce, _ := lastConfirmation(t, fake)
+	file := filepath.Join(dir, pendingFile)
+	good, err := os.ReadFile(file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	orphanName := tokenName("TFIXTURE", "0123456789abcdef0123456789abcdef")
+	vault.m[orphanName] = sealOrFail(t, "FxCrash")
+
+	// Restart with a pending file that cannot be read (a directory).
+	restartPending(t)
+	if err := os.Remove(file); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(file, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	s := newSess(fake, "TFIXTURE", dir, vault, d)
+	s.recoverPending(context.Background())
+	s.reconcileTokens()
+	s.recoverPending(context.Background()) // the sweep tick retries the load
+	s.reconcileTokens()
+	if vaultNames(vault) != 2 {
+		t.Fatal("tokens deleted while the pending file was unreadable", vaultNames(vault))
+	}
+
+	if err := os.Remove(file); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(file, good, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	s.recoverPending(context.Background())
+	s.reconcileTokens()
+	if _, ok := vault.m[orphanName]; ok {
+		t.Fatal("orphan kept after recovery")
+	}
+	if v, _ := vault.Get(tokenName("TFIXTURE", liveNonce)); v == "" {
+		t.Fatal("live token deleted")
+	}
+}
+
+// Two workspaces share the vault and the pending map: A's startup and sweep
+// never touch B's tokens, whether B has not recovered yet or its file is
+// unreadable.
+func TestReconcileScopedPerWorkspace(t *testing.T) {
+	restartPending(t)
+	t.Cleanup(func() { restartPending(t) })
+	fake := slacktest.New(t)
+	root := t.TempDir()
+	dirA, dirB := filepath.Join(root, "a"), filepath.Join(root, "b")
+	vault := &memVault{m: map[string]string{}}
+	d := confirmDispatch{make(chan pluginapi.ActionRequest, 8)}
+	bName := tokenName("TWORKB", "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb")
+	vault.m[bName] = sealOrFail(t, "FxB")
+	aOrphan := tokenName("TFIXTURE", "0123456789abcdef0123456789abcdef")
+	vault.m[aOrphan] = sealOrFail(t, "FxA")
+
+	a := newSess(fake, "TFIXTURE", dirA, vault, d)
+	b := newSess(fake, "TWORKB", dirB, vault, d)
+	a.recoverPending(context.Background())
+	a.reconcileTokens()
+	a.reconcileTokens()
+	if _, ok := vault.m[aOrphan]; ok {
+		t.Fatal("A's own orphan kept")
+	}
+	if _, ok := vault.m[bName]; !ok {
+		t.Fatal("A's reconcile deleted B's token before B recovered")
+	}
+
+	// B's file exists but is unreadable: B's sweep keeps its tokens too.
+	if err := os.MkdirAll(filepath.Join(dirB, pendingFile), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	b.recoverPending(context.Background())
+	b.reconcileTokens()
+	a.reconcileTokens()
+	if _, ok := vault.m[bName]; !ok {
+		t.Fatal("token of a workspace with an unreadable file deleted")
+	}
+}
+
+// A Set that lands between listing and the pending record (the sealMu
+// window) must not be swept: the sweep waits for sealing to finish.
+func TestSweepWaitsForSealingWindow(t *testing.T) {
+	restartPending(t)
+	t.Cleanup(func() { restartPending(t) })
+	fake := slacktest.New(t)
+	dir := filepath.Join(t.TempDir(), "state")
+	inner := &memVault{m: map[string]string{}}
+	v := &gateVault{memVault: inner, inSet: make(chan struct{}), release: make(chan struct{})}
+	d := confirmDispatch{make(chan pluginapi.ActionRequest, 8)}
+	s := newSess(fake, "TFIXTURE", dir, v, d)
+	s.recoverPending(context.Background())
+
+	done := make(chan struct{})
+	go func() {
+		s.functionExecuted(context.Background(), exportStep("FxWin"))
+		close(done)
+	}()
+	<-v.inSet // token is being sealed; no pending record exists yet
+	swept := make(chan struct{})
+	go func() { s.reconcileTokens(); close(swept) }()
+	select {
+	case <-swept:
+		t.Fatal("sweep ran inside the sealing window")
+	case <-time.After(100 * time.Millisecond):
+	}
+	close(v.release)
+	<-done
+	<-swept
+	if vaultNames(inner) != 1 {
+		t.Fatal("sealed token of a step being confirmed was swept", vaultNames(inner))
+	}
+}
+
+// gateVault blocks Set until released, signalling when it is entered.
+type gateVault struct {
+	*memVault
+	inSet   chan struct{}
+	release chan struct{}
+}
+
+func (g *gateVault) Set(name, value string) error {
+	close(g.inSet)
+	<-g.release
+	return g.memVault.Set(name, value)
 }

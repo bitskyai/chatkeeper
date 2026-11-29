@@ -118,17 +118,17 @@ func takePending(nonce string, match func(*pendingStep) bool) *pendingStep {
 	}
 	savePendingLocked(p.file, p.client)
 	// The completer holds the token in memory from here on.
-	forgetToken(p.vault, nonce, p.client)
+	forgetToken(p.vault, p.rec.Team, nonce, p.client)
 	return p
 }
 
 // tokenName is the vault entry holding a waiting step's sealed token.
-func tokenName(nonce string) string { return tokenPrefix + nonce }
+func tokenName(team, nonce string) string { return tokenPrefix(team) + nonce }
 
-// tokenPrefix is the dedicated vault key prefix of every sealed workflow
-// token; reconcileTokens treats any such key without a live pending record
-// as an orphan.
-const tokenPrefix = "wftoken_"
+// tokenPrefix is the vault key prefix of one workspace's sealed workflow
+// tokens. The vault and the pending map are shared by every workspace, so a
+// session reconciles only keys under its own team's prefix.
+func tokenPrefix(team string) string { return "wftoken_" + team + "_" }
 
 // sweepEvery is how often orphaned tokens (a failed delete, a crash) are retried.
 const sweepEvery = 10 * time.Minute
@@ -137,38 +137,49 @@ const sweepEvery = 10 * time.Minute
 // moment before its pending record exists is never taken for an orphan.
 var sealMu sync.Mutex
 
-// reconcileTokens deletes every vault token whose step is not waiting.
-// Failures are logged and retried by the next sweep.
-func reconcileTokens(v pluginapi.Vault, c *Client) {
-	if v == nil {
+// reconcileTokens deletes this workspace's vault tokens whose step is not
+// waiting. It runs only once the session's pending file has been loaded
+// (an unreadable file leaves the records unknown, so nothing is an orphan);
+// failures are logged and retried by the next sweep.
+func (s *Session) reconcileTokens() {
+	if s.vault == nil {
 		return
 	}
+	file := s.pendingPath()
 	sealMu.Lock()
 	defer sealMu.Unlock()
-	names, e := v.List(tokenPrefix)
+	pending.Lock()
+	loaded := file == "" || pending.recovered[file]
+	live := map[string]bool{}
+	for nonce, p := range pending.m {
+		if p.file == file && p.rec.Team == s.team {
+			live[tokenName(s.team, nonce)] = true
+		}
+	}
+	pending.Unlock()
+	if !loaded {
+		return
+	}
+	prefix := tokenPrefix(s.team)
+	names, e := s.vault.List(prefix)
 	if e != nil {
-		if c != nil && c.log != nil {
-			c.log.Warn("workflow tokens not listed; will retry", "error", e.Error())
+		if s.client != nil && s.client.log != nil {
+			s.client.log.Warn("workflow tokens not listed; will retry", "error", e.Error())
 		}
 		return
 	}
-	pending.Lock()
-	live := map[string]bool{}
-	for nonce := range pending.m {
-		live[tokenName(nonce)] = true
-	}
-	pending.Unlock()
 	for _, name := range names {
-		if live[name] || !strings.HasPrefix(name, tokenPrefix) {
+		if live[name] || !strings.HasPrefix(name, prefix) {
 			continue
 		}
-		if e := v.Delete(name); e != nil && c != nil && c.log != nil {
-			c.log.Warn("orphaned workflow token not removed; will retry", "error", e.Error())
+		if e := s.vault.Delete(name); e != nil && s.client != nil && s.client.log != nil {
+			s.client.log.Warn("orphaned workflow token not removed; will retry", "error", e.Error())
 		}
 	}
 }
 
-// sweepTokens retries reconcileTokens until ctx ends.
+// sweepTokens retries loading an unreadable pending file and reconciling
+// until ctx ends.
 func (s *Session) sweepTokens(ctx context.Context) {
 	if s.vault == nil {
 		return
@@ -180,16 +191,17 @@ func (s *Session) sweepTokens(ctx context.Context) {
 		case <-ctx.Done():
 			return
 		case <-t.C:
-			reconcileTokens(s.vault, s.client)
+			s.recoverPending(ctx)
+			s.reconcileTokens()
 		}
 	}
 }
 
-func forgetToken(v pluginapi.Vault, nonce string, c *Client) {
+func forgetToken(v pluginapi.Vault, team, nonce string, c *Client) {
 	if v == nil {
 		return
 	}
-	if e := v.Delete(tokenName(nonce)); e != nil && c != nil && c.log != nil {
+	if e := v.Delete(tokenName(team, nonce)); e != nil && c != nil && c.log != nil {
 		c.log.Warn("workflow token not removed from the credential store", "error", e.Error())
 	}
 }
@@ -334,12 +346,17 @@ func (s *Session) recoverPending(ctx context.Context) {
 		pending.Unlock()
 		return
 	}
-	pending.recovered[file] = true
+	// Marked only after a successful load: an unreadable file is retried
+	// (by the sweep or the next confirmation) and nothing is reconciled
+	// until then.
 	expired, readable := s.loadPendingLocked(file)
+	if readable {
+		pending.recovered[file] = true
+	}
 	pending.Unlock()
 	if readable {
 		// Tokens left by a crash or a failed delete have no live record.
-		reconcileTokens(s.vault, s.client)
+		s.reconcileTokens()
 	}
 	var wg sync.WaitGroup
 	for _, nonce := range expired {
@@ -374,13 +391,13 @@ func (s *Session) loadPendingLocked(file string) ([]string, bool) {
 	for _, r := range doc.Pending {
 		if !executionPattern.MatchString(r.Execution) || len(r.Nonce) != 32 || pending.m[r.Nonce] != nil || r.Team != s.team || !id(r.Actor, "user") {
 			if len(r.Nonce) == 32 && pending.m[r.Nonce] == nil {
-				forgetToken(s.vault, r.Nonce, s.client)
+				forgetToken(s.vault, s.team, r.Nonce, s.client)
 			}
 			continue
 		}
 		token := s.client.token
 		if s.vault != nil {
-			if sealed, e := s.vault.Get(tokenName(r.Nonce)); e == nil && sealed != "" {
+			if sealed, e := s.vault.Get(tokenName(s.team, r.Nonce)); e == nil && sealed != "" {
 				if t, ok := openToken(s.client.token, r.Execution, sealed); ok {
 					token = t
 				}
@@ -499,7 +516,7 @@ func (s *Session) askConfirmation(ctx context.Context, req pluginapi.ActionReque
 	if s.vault != nil && meta.token != "" {
 		sealed, e := sealToken(s.client.token, meta.execution, meta.token)
 		if e == nil {
-			e = s.vault.Set(tokenName(nonce), sealed)
+			e = s.vault.Set(tokenName(s.team, nonce), sealed)
 		}
 		if e != nil && s.client.log != nil {
 			s.client.log.Warn("workflow token not saved; a restart completes this step with the bot token", "error", e.Error())
@@ -510,7 +527,7 @@ func (s *Session) askConfirmation(ctx context.Context, req pluginapi.ActionReque
 	pending.Lock()
 	if len(pending.m) >= maxPending {
 		pending.Unlock()
-		forgetToken(s.vault, nonce, s.client)
+		forgetToken(s.vault, s.team, nonce, s.client)
 		sealMu.Unlock()
 		return errors.New("too many steps are waiting for confirmation; try again later")
 	}
