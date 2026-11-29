@@ -81,15 +81,24 @@ func TestSimpleFlowSignalFailsMissingControls(t *testing.T) {
 	}
 }
 
-// After the simple flow has appeared, a page that still declares the legacy
-// flow (Rules page and dashboard before PR 4/PR 5) is incomplete, never a pass
-// and never silently accepted: it is reported NOT YET IMPLEMENTED by name.
-func TestLegacySurfaceIsReportedNotYetImplemented(t *testing.T) {
+// Logs is the only page exempt from the copy check, and only by its route.
+func TestCopyExemptionIsLogsRouteOnly(t *testing.T) {
+	for route, want := range map[string]bool{"/logs": true, "/logs/": true, "/": false, "/rules": false, "/setup/step": false, "/settings/": false, "/logs/extra": false, "/rules/logs": false} {
+		if copyExempt(route) != want {
+			t.Errorf("copyExempt(%q) = %v", route, !want)
+		}
+	}
+}
+
+// A page cannot declare its way out of a finding: whatever data-flow says,
+// banned copy is a FAIL and a missing control is a FAIL. Only the Logs route
+// is exempt from the copy check.
+func TestDeclaredFlowCannotDowngradeFindings(t *testing.T) {
 	if os.Getenv("CHATKEEPER_E2E") != "1" {
 		t.Skip("set CHATKEEPER_E2E=1 for Chrome")
 	}
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		_, _ = w.Write([]byte(`<!doctype html><html data-flow="legacy"><body><h1>Dashboard</h1></body></html>`))
+		_, _ = w.Write([]byte(`<!doctype html><html data-flow="legacy"><body><h1>Rules</h1><p>Cleanup approval for CFIXTURE01</p></body></html>`))
 	}))
 	defer server.Close()
 	alloc, cancel := chromedp.NewExecAllocator(context.Background(), append(chromedp.DefaultExecAllocatorOptions[:], chromedp.NoSandbox)...)
@@ -97,12 +106,28 @@ func TestLegacySurfaceIsReportedNotYetImplemented(t *testing.T) {
 	ctx, cancel := chromedp.NewContext(alloc)
 	defer cancel()
 	h := &harness{ctx: ctx, out: t.TempDir(), current: &result{ID: "signal"}, seenScreens: map[string]bool{}, newSurface: true, flowKnown: true}
-	if e := chromedp.Do(ctx, chromedp.Navigate(server.URL)); e != nil {
-		t.Fatal(e)
+	for _, c := range []struct {
+		route string
+		fails int
+	}{{"/rules", 1}, {"/logs/", 0}} {
+		h.report.Results = nil
+		if e := chromedp.Do(ctx, chromedp.Navigate(server.URL+c.route)); e != nil {
+			t.Fatal(e)
+		}
+		if e := h.snapshot("signal"); e != nil {
+			t.Fatal(e)
+		}
+		if len(h.report.Results) != c.fails {
+			t.Fatalf("%s: %+v", c.route, h.report.Results)
+		}
+		for _, r := range h.report.Results {
+			if r.Status != "FAIL" || !strings.Contains(r.Detail, "cleanup") || !strings.Contains(r.Detail, "id") {
+				t.Fatalf("%s: copy finding downgraded: %+v", c.route, r)
+			}
+		}
 	}
-	detail, e := h.unavailable("Rules page")
-	if e != nil || !strings.HasPrefix(detail, missing) || !strings.Contains(detail, `"Dashboard"`) {
-		t.Fatalf("legacy surface: %q %v", detail, e)
+	if detail, e := h.unavailable("Rules page"); e == nil {
+		t.Fatalf("missing control downgraded: %q", detail)
 	}
 }
 

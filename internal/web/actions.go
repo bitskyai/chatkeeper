@@ -94,7 +94,7 @@ func (a *App) runAction(ctx context.Context, id string, req pluginapi.ActionRequ
 		return pluginapi.ActionResult{}, errors.New("this ChatKeeper workspace is not running; check Settings")
 	}
 	if !entry.Workspace.WorkflowSteps {
-		return pluginapi.ActionResult{}, errors.New("workflow steps are turned off in ChatKeeper Settings (this workspace runs the built-in workflow); choose Workflow Builder steps in Settings > Workflow")
+		return pluginapi.ActionResult{}, errors.New("workflow steps are turned off in ChatKeeper (this workspace runs its rule instead); turn on Run workflow steps in Settings > Integrations")
 	}
 	switch req.Action {
 	case pluginapi.ActionExportThread:
@@ -325,7 +325,7 @@ func (a *App) saveThreadFile(ws pluginapi.Workspace, t export.Thread, format, su
 	}
 	render := map[string]func(export.Thread) string{".json": export.Thread.JSON, ".md": export.Thread.Markdown, ".txt": export.Thread.Text}[ext]
 	data := []byte(render(t))
-	failed := errors.New("the thread is archived, but ChatKeeper could not write the file; check the export folder in Settings > Workflow")
+	failed := errors.New("the thread is archived, but ChatKeeper could not write the file; check the export folder in Settings > Advanced")
 	dir := a.exportDir(ws)
 	k := pluginapi.Key{Channel: t.Channel, RootTS: t.RootTS}
 	if e := os.MkdirAll(dir, 0o700); e != nil {
@@ -482,7 +482,7 @@ func (a *App) deleteAction(ctx context.Context, entry config.Entry, req pluginap
 		return pluginapi.ActionResult{}, e
 	}
 	if !ws.Cleanup.Enabled {
-		return pluginapi.ActionResult{}, errors.New("cleanup is turned off for this workspace; turn it on in ChatKeeper Settings > Cleanup")
+		return pluginapi.ActionResult{}, errors.New("deleting is turned off for this workspace; to delete from a workflow step, set cleanup enabled: true in ChatKeeper's configuration file (turning Delete on in Rules switches this workspace to the rule instead)")
 	}
 	// The step's person only says whom to ask: platform automations let
 	// the workflow's author fill it with anyone. Deletion needs that person,
@@ -533,7 +533,7 @@ func (a *App) deleteAction(ctx context.Context, entry config.Entry, req pluginap
 func (a *App) deleteArchivedThread(ctx context.Context, entry config.Entry, k pluginapi.Key, label string, guard func(*pluginapi.Snapshot) error) (map[string]any, error) {
 	ws := entry.Workspace
 	if !ws.Cleanup.Enabled {
-		return nil, errors.New("cleanup is turned off for this workspace; turn it on in ChatKeeper Settings > Cleanup")
+		return nil, errors.New("deleting is turned off for this workspace; turn Delete on in ChatKeeper Rules")
 	}
 	runID, e := a.claimCleanupRun(ws.ID, label+": delete thread")
 	if e != nil {
@@ -597,12 +597,12 @@ func (a *App) deleteArchivedThread(ctx context.Context, entry config.Entry, k pl
 	token, _, e := a.Secrets.Get(ws.Cleanup.TokenEnv)
 	if e != nil || token == "" {
 		report.Reason = label + ": deletion credential missing"
-		return nil, errors.New("the deletion credential is missing or invalid; fix it in ChatKeeper Settings > Cleanup")
+		return nil, errors.New("the deletion credential is missing or invalid; open ChatKeeper and choose Paste your token")
 	}
 	driver, e := entry.Plugin.NewCleanupDriver(ctx, ws, pluginapi.Env{Credentials: pluginapi.Credentials{"cleanup_token": token, "bot_token": entry.Credentials["bot_token"]}, HTTP: a.opts.HTTP})
 	if e != nil {
 		report.Reason = label + ": deletion credential invalid"
-		return nil, errors.New("the deletion credential is missing or invalid; fix it in ChatKeeper Settings > Cleanup")
+		return nil, errors.New("the deletion credential is missing or invalid; open ChatKeeper and choose Paste your token")
 	}
 	report = cleanup.ApplyBoundThread(ctx, ws, store, driver, k, preview, func(progress cleanup.Report) {
 		b, _ := json.Marshal(progress)

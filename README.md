@@ -271,7 +271,7 @@ chatkeeper cleanup --workspace example
 chatkeeper cleanup --workspace example --apply
 ```
 
-Existing YAML `every_hours` schedules still run with the same safety checks. Rules can **Stop automatic cleanup**; enabling a schedule requires editing YAML. The old Cleanup page and settings URLs redirect to Rules. CLI preview remains offline; use `--apply` explicitly for live deletion.
+Existing YAML `every_hours` schedules still run with the same safety checks. Turning **Delete** off in Rules stops a schedule, and **Use recommended settings** removes it; enabling a schedule requires editing YAML. The old Cleanup page and settings URLs redirect to Rules. CLI preview remains offline; use `--apply` explicitly for live deletion.
 
 Keep the `cleanup/` journals with your archive. Deletion timestamps are stored
 there as `source_deleted_at` metadata so original snapshot bytes and hashes stay

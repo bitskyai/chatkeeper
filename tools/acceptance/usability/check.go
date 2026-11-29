@@ -139,6 +139,10 @@ func simpleCopyPage(route, _ string) bool {
 	return route == "/" || route == "/setup" || strings.HasPrefix(route, "/setup/") || route == "/rules" || strings.HasPrefix(route, "/rules/") || route == "/dashboard" || strings.HasPrefix(route, "/dashboard/")
 }
 
+// copyExempt names the only page whose visible copy is not checked: Logs,
+// by route. Nothing a page declares about itself can exempt it.
+func copyExempt(route string) bool { return route == "/logs" || route == "/logs/" }
+
 func (h *harness) uiMissing(detail string) error {
 	got, e := h.unavailable(detail)
 	if e != nil {

@@ -26,11 +26,7 @@ func TestEveryPageDeclaresFlow(t *testing.T) {
 		}
 		for _, m := range open.FindAll(b, -1) {
 			decl := string(m)
-			want := `data-flow="simple"`
-			if f == "templates/admin.html" {
-				want = `data-flow="{{if eq .Kind "logs"}}legacy{{else}}simple{{end}}"`
-			}
-			if !strings.Contains(decl, want) {
+			if !strings.Contains(decl, `data-flow="simple"`) {
 				t.Errorf("%s: %s lacks data-flow", f, m)
 			}
 		}
@@ -48,10 +44,12 @@ func TestAdminAlwaysRendersSimpleFlow(t *testing.T) {
 	}
 }
 
-func TestLogsRendersLegacyFlow(t *testing.T) {
+// Logs is a simple page like the rest; the usability harness exempts its
+// copy by route, so no page can declare itself out of the copy check.
+func TestLogsRendersSimpleFlow(t *testing.T) {
 	w := httptest.NewRecorder()
 	(&App{}).render(w, page{Kind: "logs"})
-	if !strings.Contains(w.Body.String(), `data-flow="legacy"`) {
-		t.Fatal("Logs must declare legacy flow")
+	if !strings.Contains(w.Body.String(), `data-flow="simple"`) || strings.Contains(w.Body.String(), "legacy") {
+		t.Fatal("Logs must declare the simple flow")
 	}
 }

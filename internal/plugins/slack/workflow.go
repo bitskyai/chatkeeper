@@ -294,7 +294,7 @@ func (s *Session) functionExecuted(ctx context.Context, raw pluginapi.Message) {
 		complete(c, pluginapi.ActionResult{}, errors.New(message))
 	}
 	if s.actions == nil {
-		fail("Workflow steps are turned off. Turn on Settings > Workflow steps in ChatKeeper.")
+		fail("Workflow steps are turned off. In ChatKeeper, turn on Run workflow steps in Settings > Integrations.")
 		return
 	}
 	known := false
