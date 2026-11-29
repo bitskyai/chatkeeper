@@ -73,7 +73,7 @@ func (a *App) cleanupPage(w http.ResponseWriter, r *http.Request, session, csrf 
 		ws := entry.Workspace
 		switch r.URL.Path {
 		case "/cleanup/enable":
-			http.Redirect(w, r, "/settings/cleanup?workspace="+id, http.StatusSeeOther)
+			http.Redirect(w, r, "/legacy/settings/cleanup?workspace="+id, http.StatusSeeOther)
 			return
 		case "/cleanup/preview", "/cleanup/apply":
 			s, e := storage.Open(ws.Storage)
@@ -173,7 +173,7 @@ func (a *App) cleanupPage(w http.ResponseWriter, r *http.Request, session, csrf 
 					b, _ := json.Marshal(report)
 					_, _ = a.db.Exec("UPDATE cleanup_runs SET report=?,status='complete' WHERE id=?", string(b), runID)
 				}()
-				http.Redirect(w, r, "/cleanup/?workspace="+id, http.StatusSeeOther)
+				http.Redirect(w, r, "/legacy/cleanup/?workspace="+id, http.StatusSeeOther)
 				return
 			}
 		default:
