@@ -119,7 +119,7 @@ func invalid(format string, args ...any) error {
 // Content extracts bounded text and explicit files. Preview media is retained raw,
 // but never interpreted as a resource to fetch or embed.
 func Content(message pluginapi.Message) ([]map[string]any, []string, error) {
-	files, texts, _, e := extract(message)
+	files, texts, _, _, e := extract(message)
 	return files, texts, e
 }
 
@@ -127,11 +127,56 @@ func Content(message pluginapi.Message) ([]map[string]any, []string, error) {
 // reads the same whether it is rendered from its blocks or from its text.
 var escape = strings.NewReplacer("&", "&amp;", "<", "&lt;", ">", "&gt;")
 
+// angled matches the bracketed forms of message text: links, mentions,
+// channels and broadcasts, each with an optional label.
+var angled = regexp.MustCompile(`<([^<>|]+)\|([^<>]*)>`)
+
+var unescape = strings.NewReplacer("&lt;", "<", "&gt;", ">", "&amp;", "&")
+
+// normal reduces a text to what it says, for comparing a plain copy with what
+// is already shown. Spacing, escaping, the stale label of a mention, channel
+// or broadcast and a link label repeating its address never count. With
+// styled set, the marks the message text writes for bold, italic, strike and
+// code do not count either: rich text carries those as styles, not characters.
+func normal(s string, styled bool) string {
+	s = angled.ReplaceAllStringFunc(s, func(token string) string {
+		hit := angled.FindStringSubmatch(token)
+		if strings.ContainsAny(hit[1][:1], "@#!") || hit[1] == hit[2] {
+			return "<" + hit[1] + ">"
+		}
+		return token
+	})
+	s = unescape.Replace(s)
+	if styled {
+		s = strings.NewReplacer("*", "", "_", "", "~", "", "`", "").Replace(s)
+	}
+	return strings.Join(strings.Fields(s), " ")
+}
+
+// covered reports whether a plain copy says nothing beyond the shown pieces:
+// it equals, once normal, all of them together or one of them whole. It is
+// never matched inside a piece or word by word.
+func covered(plain string, pieces []string, styled bool) bool {
+	want := normal(plain, styled)
+	if want == normal(strings.Join(pieces, "\n"), styled) {
+		return true
+	}
+	for _, piece := range pieces {
+		if want == normal(piece, styled) {
+			return true
+		}
+	}
+	return false
+}
+
 // extract is Content that also reports how many of the texts came from the
-// message's own blocks; the rest come from its attachments.
-func extract(message pluginapi.Message) ([]map[string]any, []string, int, error) {
+// message's own blocks (the rest come from its attachments), and whether
+// those blocks are nothing but rich text read in full, run by run.
+func extract(message pluginapi.Message) ([]map[string]any, []string, int, bool, error) {
 	files := []map[string]any{}
 	var texts []string
+	// odd is set by anything that is not rich text read run by run.
+	odd := false
 	budget := maxContentNodes
 	spend := func(depth int) error {
 		budget--
@@ -193,6 +238,9 @@ func extract(message pluginapi.Message) ([]map[string]any, []string, int, error)
 		if e != nil {
 			return "", nil, e
 		}
+		if all, _ := n["elements"].([]any); len(all) != len(runs) {
+			odd = true
+		}
 		var line strings.Builder
 		var rest []string
 		for _, run := range runs {
@@ -213,6 +261,9 @@ func extract(message pluginapi.Message) ([]map[string]any, []string, int, error)
 			case "emoji":
 				if name := str(m["name"]); name != "" {
 					s, ok = ":"+escape.Replace(name)+":", true
+					if tone, has := integer(m["skin_tone"]); has && tone >= 2 && tone <= 6 {
+						s += ":skin-tone-" + strconv.FormatInt(tone, 10) + ":"
+					}
 				}
 			case "user":
 				if id(m["user_id"], "user") {
@@ -236,6 +287,7 @@ func extract(message pluginapi.Message) ([]map[string]any, []string, int, error)
 			}
 			// Any other run, or one with an unexpected shape, is read like
 			// every other element and its texts follow the line.
+			odd = true
 			outer := texts
 			texts = nil
 			e = visit(run, depth+1)
@@ -262,9 +314,15 @@ func extract(message pluginapi.Message) ([]map[string]any, []string, int, error)
 		n, ok := v.(map[string]any)
 		if !ok {
 			// Scalars inside element lists carry no renderable structure.
+			odd = odd || v != nil
 			return nil
 		}
 		kind, _ := n["type"].(string)
+		switch kind {
+		case "rich_text", "rich_text_section", "rich_text_preformatted", "rich_text_quote", "rich_text_list":
+		default:
+			odd = true
+		}
 		switch kind {
 		case "rich_text_section", "rich_text_preformatted", "rich_text_quote":
 			line, rest, e := inline(n, depth)
@@ -292,9 +350,13 @@ func extract(message pluginapi.Message) ([]map[string]any, []string, int, error)
 				indent = 0
 			}
 			offset, _ := integer(n["offset"])
+			if all, _ := n["elements"].([]any); len(all) != len(items) {
+				odd = true
+			}
 			for i, item := range items {
 				m, _ := item.(map[string]any)
 				if str(m["type"]) != "rich_text_section" {
+					odd = true
 					if e = visit(item, depth+1); e != nil {
 						return e
 					}
@@ -422,8 +484,12 @@ func extract(message pluginapi.Message) ([]map[string]any, []string, int, error)
 		if e != nil {
 			return e
 		}
+		if all, _ := c["blocks"].([]any); len(all) != len(a) {
+			odd = true
+		}
 		for _, v := range a {
 			if m, ok := v.(map[string]any); !ok || str(m["type"]) == "" {
+				odd = true
 				continue
 			}
 			if e = visit(v, depth); e != nil {
@@ -476,9 +542,10 @@ func extract(message pluginapi.Message) ([]map[string]any, []string, int, error)
 			if e = blocks(m, depth+1); e != nil {
 				return e
 			}
-			// The fallback is a plain copy of the attachment for clients
-			// that cannot show it, so it stands in only when nothing else does.
-			if s, _ := m["fallback"].(string); s != "" && len(texts) == before {
+			// The fallback is a plain copy of the attachment for clients that
+			// cannot show it. It is left out only when what is shown already
+			// says all of it.
+			if s, _ := m["fallback"].(string); s != "" && !covered(s, texts[before:], false) {
 				texts = append(texts, s)
 			}
 			if s, _ := m["footer"].(string); s != "" {
@@ -491,16 +558,16 @@ func extract(message pluginapi.Message) ([]map[string]any, []string, int, error)
 		return nil
 	}
 	if e := fileList(message); e != nil {
-		return files, texts, 0, e
+		return files, texts, 0, false, e
 	}
 	if e := blocks(message, 0); e != nil {
-		return files, texts, len(texts), e
+		return files, texts, len(texts), false, e
 	}
-	own := len(texts)
+	own, rich := len(texts), !odd
 	if e := attachments(message, 0); e != nil {
-		return files, texts, own, e
+		return files, texts, own, rich, e
 	}
-	return files, texts, own, nil
+	return files, texts, own, rich, nil
 }
 
 var mentionPattern = regexp.MustCompile(`<@([UW][A-Z0-9]+)(?:\|[^<>]*)?>`)
@@ -547,13 +614,16 @@ func (Hooks) Author(_ context.Context, user pluginapi.Message) (string, error) {
 	return Name(user), nil
 }
 
-// Text renders a message once. Its blocks are what the platform shows, and
-// its text is then only a plain copy of them for notifications, so the text
-// is used only when no block renders (or the blocks could not all be read).
+// Text renders everything a message says. The message text is often only a
+// plain copy of the blocks, kept for notifications, but it is left out only
+// when that is established: every block was read, and the text says the same
+// as what the blocks show. The marks of bold, italic, strike and code are
+// ignored in that comparison only when the blocks are nothing but rich text
+// read in full. In every other case the text is shown, followed by the blocks.
 func (Hooks) Text(_ context.Context, m pluginapi.Message, users map[string]pluginapi.Message) (string, error) {
-	_, texts, own, e := extract(m)
-	if text := str(m["text"]); text != "" && (own == 0 || e != nil) {
-		texts = append([]string{text}, texts[own:]...)
+	_, texts, own, rich, e := extract(m)
+	if text := str(m["text"]); text != "" && (e != nil || !covered(text, texts[:own], rich)) {
+		texts = append([]string{text}, texts...)
 	}
 	if e != nil {
 		// Extraction limits affect only this item; preserve any text already found.

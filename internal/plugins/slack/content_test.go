@@ -123,8 +123,8 @@ func TestRenderingNotesIncludeUnknownAndTruncatedContent(t *testing.T) {
 
 // Live acceptance: a typed message carries its words twice, as rich text
 // blocks and as a plain text copy of them, and the saved thread file showed
-// every line twice. A message is rendered from its blocks, and from its text
-// only when no block renders; nothing is ever dropped for looking repeated.
+// every line twice. The text is left out only when the blocks are established
+// to say the same; a text that says anything else is shown with the blocks.
 func TestTextRendersAMessageOnce(t *testing.T) {
 	users := map[string]pluginapi.Message{"UFIXTURE": msg(`{"id":"UFIXTURE","name":"fixture"}`)}
 	rich := func(runs string) string {
@@ -142,8 +142,20 @@ func TestTextRendersAMessageOnce(t *testing.T) {
 		{"fallback joins runs", `{"text":"foobar",` + rich(`{"type":"text","text":"foo"},{"type":"text","text":"bar","style":{"bold":true}}`) + `}`, "foobar"},
 		{"fallback formats styles", `{"text":"*very* _very_ good",` + rich(`{"type":"text","text":"very","style":{"bold":true}},{"type":"text","text":" "},{"type":"text","text":"very","style":{"italic":true}},{"type":"text","text":" good"}`) + `}`, "very very good"},
 		{"fallback labels a mention", `{"text":"ask <@UFIXTURE|stale> now",` + rich(`{"type":"text","text":"ask "},{"type":"user","user_id":"UFIXTURE"},{"type":"text","text":" now"}`) + `}`, "ask @fixture now"},
-		{"fallback differs", `{"text":"New build",` + rich(`{"type":"text","text":"Build 7 passed"}`) + `}`, "Build 7 passed"},
+		{"text differs from rich text", `{"text":"New build",` + rich(`{"type":"text","text":"Build 7 passed"}`) + `}`, "New build\nBuild 7 passed"},
+		{"text says more than rich text", `{"text":"Build 7 passed on main",` + rich(`{"type":"text","text":"Build 7 passed"}`) + `}`, "Build 7 passed on main\nBuild 7 passed"},
+		{"text says less than rich text", `{"text":"Build 7",` + rich(`{"type":"text","text":"Build 7 passed"}`) + `}`, "Build 7\nBuild 7 passed"},
+		{"text differs by a word", `{"text":"very good",` + rich(`{"type":"text","text":"very very good"}`) + `}`, "very good\nvery very good"},
+		{"text differs by a link label", `{"text":"see <https://example.invalid|the plan>",` + rich(`{"type":"text","text":"see "},{"type":"link","url":"https://example.invalid","text":"the doc"}`) + `}`, "see <https://example.invalid|the plan>\nsee <https://example.invalid|the doc>"},
+		{"text differs from section", `{"text":"Deploy finished: 3 services, 1 warning","blocks":[{"type":"section","text":{"type":"mrkdwn","text":"Deploy finished"}}]}`, "Deploy finished: 3 services, 1 warning\nDeploy finished"},
+		{"text equals section", `{"text":"Deploy  finished","blocks":[{"type":"section","text":{"type":"mrkdwn","text":"Deploy finished"}},{"type":"actions","elements":[{"type":"button","text":{"type":"plain_text","text":"Open"}}]}]}`, "Deploy finished\nOpen"},
+		{"section marks are content", `{"text":"*Deploy* finished","blocks":[{"type":"section","text":{"type":"mrkdwn","text":"Deploy finished"}}]}`, "*Deploy* finished\nDeploy finished"},
+		{"header, context, fields and accessory", `{"text":"Release notes for 1.2","blocks":[{"type":"header","text":{"type":"plain_text","text":"Release"}},{"type":"section","fields":[{"type":"mrkdwn","text":"Version"},{"type":"mrkdwn","text":"1.2"}],"accessory":{"type":"button","text":{"type":"plain_text","text":"Notes"}}},{"type":"context","elements":[{"type":"mrkdwn","text":"by ci"}]}]}`, "Release notes for 1.2\nRelease\nNotes\nVersion\n1.2\nby ci"},
+		{"rich text with an unknown run", `{"text":"due tomorrow",` + rich(`{"type":"text","text":"due "},{"type":"date","timestamp":1700000000,"fallback":"*tomorrow*"}`) + `}`, "due tomorrow\ndue \n*tomorrow*"},
+		{"rich text beside another block", `{"text":"*look*",` + strings.TrimSuffix(rich(`{"type":"text","text":"look","style":{"bold":true}}`), "]") + `,{"type":"future_widget","label":"more"}]}`, "*look*\nlook\nmore"},
+		{"unknown block", `{"text":"status: green","blocks":[{"type":"future_widget","label":"status"}]}`, "status: green\nstatus"},
 		{"link, emoji, channel, broadcast", `{"text":"see <https://example.invalid/a?b=1&amp;c=2|the doc> :tada: <#CFIXTURE> <!here>",` + rich(`{"type":"text","text":"see "},{"type":"link","url":"https://example.invalid/a?b=1&c=2","text":"the doc"},{"type":"text","text":" "},{"type":"emoji","name":"tada"},{"type":"text","text":" "},{"type":"channel","channel_id":"CFIXTURE"},{"type":"text","text":" "},{"type":"broadcast","range":"here"}`) + `}`, "see <https://example.invalid/a?b=1&amp;c=2|the doc> :tada: <#CFIXTURE> <!here>"},
+		{"emoji skin tone", `{"text":"hi :wave::skin-tone-4:",` + rich(`{"type":"text","text":"hi "},{"type":"emoji","name":"wave","skin_tone":4}`) + `}`, "hi :wave::skin-tone-4:"},
 		{"bare link", `{` + rich(`{"type":"link","url":"https://example.invalid/x"}`) + `}`, "<https://example.invalid/x>"},
 		{"escaped text", `{"text":"a &lt; b &amp; c",` + rich(`{"type":"text","text":"a < b & c"}`) + `}`, "a &lt; b &amp; c"},
 		{"lists", `{"text":"• first\n• first\n1. one","blocks":[{"type":"rich_text","elements":[{"type":"rich_text_list","style":"bullet","elements":[{"type":"rich_text_section","elements":[{"type":"text","text":"first"}]},{"type":"rich_text_section","elements":[{"type":"text","text":"first"}]}]},{"type":"rich_text_list","style":"ordered","indent":1,"elements":[{"type":"rich_text_section","elements":[{"type":"text","text":"one"}]}]}]}]}`, "• first\n• first\n    1. one"},
@@ -152,12 +164,16 @@ func TestTextRendersAMessageOnce(t *testing.T) {
 		{"blocks that render nothing", `{"text":"kept","blocks":[{"type":"divider"},{"type":"rich_text","elements":[]}]}`, "kept"},
 		{"files", `{"text":"the report","files":[{"id":"FFIXTURE","name":"report.pdf","title":"the report"}]}`, "the report"},
 		{"files and blocks", `{"text":"the report","files":[{"id":"FFIXTURE","name":"report.pdf"}],` + rich(`{"type":"text","text":"the report"}`) + `}`, "the report"},
-		{"attachment", `{"text":"deploy done","attachments":[{"title":"Build 7","text":"deploy done","fallback":"Build 7: deploy done","footer":"ci"}]}`, "deploy done\nBuild 7\ndeploy done\nci"},
+		{"attachment", `{"text":"deploy done","attachments":[{"title":"Build 7","text":"deploy done","fallback":"Build 7: deploy done","footer":"ci"}]}`, "deploy done\nBuild 7\ndeploy done\nBuild 7: deploy done\nci"},
+		{"attachment fallback says more than the title", `{"attachments":[{"title":"Build 7","fallback":"Build 7 failed on main: 3 tests"}]}`, "Build 7\nBuild 7 failed on main: 3 tests"},
+		{"attachment fallback equals the title", `{"attachments":[{"title":"Build 7","text":"deploy done","fallback":"Build  7"}]}`, "Build 7\ndeploy done"},
+		{"attachment fallback equals all of it", `{"attachments":[{"title":"Build 7","text":"deploy done","fallback":"Build 7\ndeploy done"}]}`, "Build 7\ndeploy done"},
+		{"attachment fallback inside the title", `{"attachments":[{"title":"Build 7 passed","fallback":"Build 7"}]}`, "Build 7 passed\nBuild 7"},
 		{"attachment fallback only", `{"text":"","attachments":[{"fallback":"same"},{"fallback":"same"}]}`, "same\nsame"},
-		{"attachment with blocks", `{"text":"look",` + rich(`{"type":"text","text":"look"}`) + `,"attachments":[{"fallback":"[no preview available]","blocks":[{"type":"section","text":{"type":"mrkdwn","text":"look"}}]}]}`, "look\nlook"},
+		{"attachment with blocks", `{"text":"look",` + rich(`{"type":"text","text":"look"}`) + `,"attachments":[{"fallback":"[no preview available]","blocks":[{"type":"section","text":{"type":"mrkdwn","text":"look"}}]}]}`, "look\nlook\n[no preview available]"},
 		{"inside a word", `{"text":"restart the cart","attachments":[{"title":"art"}]}`, "restart the cart\nart"},
 		{"edited", `{"text":"very very good (fixed)","edited":{"user":"UFIXTURE","ts":"100.000002"},` + rich(`{"type":"text","text":"very very good (fixed)"}`) + `}`, "very very good (fixed)"},
-		{"unreadable blocks", `{"text":"whole text","blocks":[{"type":"section","text":{"type":"mrkdwn","text":"part"}},{"type":"x","a":` + strings.Repeat(`{"a":`, 40) + `{}` + strings.Repeat(`}`, 40) + `}]}`, "whole text\n[unrendered: invalid content: message content is nested deeper than 32 levels]"},
+		{"unreadable blocks", `{"text":"whole text","blocks":[{"type":"section","text":{"type":"mrkdwn","text":"part"}},{"type":"x","a":` + strings.Repeat(`{"a":`, 40) + `{}` + strings.Repeat(`}`, 40) + `}]}`, "whole text\npart\n[unrendered: invalid content: message content is nested deeper than 32 levels]"},
 	} {
 		got, e := (Hooks{}).Text(context.Background(), msg(tc.raw), users)
 		if e != nil || got != tc.want {

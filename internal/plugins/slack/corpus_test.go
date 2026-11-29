@@ -9,8 +9,10 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
 	"testing"
+	"unicode"
 
 	"github.com/bitskyai/chatkeeper/internal/plugins/slack"
 	"github.com/bitskyai/chatkeeper/internal/plugins/slack/slacktest"
@@ -135,16 +137,29 @@ func TestFormatCorpus(t *testing.T) {
 	}
 }
 
-// Every corpus message is rendered once: all that its blocks and attachments
-// say is there, in order, and beyond that only the message text when no block
-// renders. A message with rendering blocks never also shows its text.
-func TestCorpusRendersEachMessageOnce(t *testing.T) {
+// Nothing a corpus message says is lost, and nothing is shown twice. All that
+// its blocks and attachments say is there, in order. Its text is there too,
+// whole, unless the blocks already say the same; and it is never there beside
+// blocks that say the same. "The same" is judged here by the letters and
+// digits alone, apart from the code under test.
+func TestCorpusLosesAndRepeatsNothing(t *testing.T) {
 	paths, err := filepath.Glob("../../../testdata/slack/corpus/*.json")
 	if err != nil || len(paths) < 100 {
 		t.Fatalf("missing corpus: %d %v", len(paths), err)
 	}
 	mention := regexp.MustCompile(`<@([UW][A-Z0-9]+)(?:\|[^<>]*)?>`)
-	fromBlocks, fromText := 0, 0
+	stale := regexp.MustCompile(`<([@#!][^<>|]*)\|[^<>]*>`)
+	entity := strings.NewReplacer("&lt;", "<", "&gt;", ">", "&amp;", "&")
+	said := func(s string) string {
+		s = entity.Replace(stale.ReplaceAllString(s, "<$1>"))
+		return strings.Map(func(r rune) rune {
+			if unicode.IsLetter(r) || unicode.IsDigit(r) {
+				return r
+			}
+			return -1
+		}, s)
+	}
+	once, both, alone := 0, 0, 0
 	for _, path := range paths {
 		raw, err := os.ReadFile(path)
 		if err != nil {
@@ -157,6 +172,7 @@ func TestCorpusRendersEachMessageOnce(t *testing.T) {
 			continue
 		}
 		for i, m := range response.Messages {
+			where := filepath.Base(path) + " message " + strconv.Itoa(i)
 			_, pieces, e := slack.Content(m)
 			if e != nil {
 				continue
@@ -172,25 +188,36 @@ func TestCorpusRendersEachMessageOnce(t *testing.T) {
 				piece = mention.ReplaceAllString(piece, "@$1")
 				at := strings.Index(rest, piece)
 				if at < 0 {
-					t.Fatalf("%s message %d: %q lost from %q", filepath.Base(path), i, piece, got)
+					t.Fatalf("%s: %q lost from %q", where, piece, got)
 				}
 				rest = rest[:at] + rest[at+len(piece):]
 			}
+			// What is left over is the message text, whole, or nothing.
 			rest = strings.ReplaceAll(rest, "\n", "")
-			want := ""
-			if len(own) == 0 {
-				want = strings.ReplaceAll(mention.ReplaceAllString(text, "@$1"), "\n", "")
-				fromText++
-			} else if text != "" {
-				fromBlocks++
+			shown := strings.ReplaceAll(mention.ReplaceAllString(text, "@$1"), "\n", "")
+			same := said(text) == said(strings.Join(own, "\n"))
+			for _, piece := range own {
+				same = same || said(text) == said(piece)
 			}
-			if rest != want {
-				t.Fatalf("%s message %d: rendered %q beyond its content, want %q, in %q", filepath.Base(path), i, rest, want, got)
+			switch {
+			case text == "" && rest == "":
+			case rest == shown && len(own) == 0:
+				alone++
+			case rest == shown && !same:
+				both++
+			case rest == shown:
+				t.Fatalf("%s: text %q shown beside blocks that say the same, in %q", where, text, got)
+			case rest == "" && same:
+				once++
+			case rest == "":
+				t.Fatalf("%s: text %q lost from %q", where, text, got)
+			default:
+				t.Fatalf("%s: rendered %q beyond its content, in %q", where, rest, got)
 			}
 		}
 	}
-	if fromBlocks < 20 || fromText < 20 {
-		t.Fatalf("corpus exercised %d messages with blocks and text, %d without rendering blocks", fromBlocks, fromText)
+	if once < 10 || both < 20 || alone < 20 {
+		t.Fatalf("corpus exercised %d texts left to their blocks, %d shown with differing blocks, %d shown alone", once, both, alone)
 	}
 }
 

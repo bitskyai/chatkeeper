@@ -482,8 +482,6 @@ func TestStdioObservesExternalCapture(t *testing.T) {
 		t.Fatal(e)
 	}
 	v.Documents = nil
-	// The fixture's blocks say something else; a message renders from its blocks.
-	delete(v.Messages[0], "blocks")
 	v.Messages[0]["text"] = "Replacement captured after initialize"
 	if _, e := st.Save(ctx, k, *v); e != nil {
 		t.Fatal(e)

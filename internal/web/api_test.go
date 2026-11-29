@@ -162,8 +162,6 @@ func TestRESTArchiveQueriesPaginationAndSearchHTML(t *testing.T) {
 	if e != nil {
 		t.Fatal(e)
 	}
-	// The fixture's blocks say something else; a message renders from its blocks.
-	delete(v.Messages[0], "blocks")
 	for _, ts := range []string{"100.000001", "200.000001"} {
 		v.Documents = nil
 		v.Manifest.RootTS = ts
