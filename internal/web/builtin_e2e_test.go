@@ -71,7 +71,7 @@ func TestBrowserBuiltinWorkflow(t *testing.T) {
 				t.Error("settings page scrolls horizontally at", size.w)
 			}
 			capture("builtin")
-			run(chromedp.Evaluate(`document.getElementById('help-builtin.delete').open = true; document.getElementById('help-builtin.delete').scrollIntoView(); true`, nil), has("To undo, remove"))
+			run(chromedp.Evaluate(`var d = document.querySelector('[id^="help-builtin-delete-"]'); d.open = true; d.scrollIntoView(); true`, nil), has("To undo, remove"))
 			capture("help")
 			save := func(mode, want string) {
 				t.Helper()

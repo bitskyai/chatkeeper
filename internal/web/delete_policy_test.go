@@ -3,6 +3,7 @@
 package web
 
 import (
+	"context"
 	"errors"
 	"os"
 	"path/filepath"
@@ -65,7 +66,7 @@ func TestBuilderDeleteRevalidatesPolicy(t *testing.T) {
 			if tc.from != "" {
 				f.editConfig(tc.from, tc.to)
 			}
-			_, e := f.a.deleteAction(f.a.ctx, entry, pluginapi.ActionRequest{Thread: builtinKey, Actor: "UOWNER", VerifiedActor: "UOWNER"})
+			_, e := f.a.deleteAction(f.a.ctx, entry, pluginapi.ActionRequest{Thread: builtinKey, Actor: "UOWNER", VerifiedActor: "UOWNER", Access: memberAccess{}})
 			n := f.fake.Calls("chat.delete")
 			if tc.from == "" {
 				if e != nil || n == 0 {
@@ -134,3 +135,8 @@ func TestRevalidateDeletionUnknownWorkspace(t *testing.T) {
 		t.Fatal(e)
 	}
 }
+
+// memberAccess reports every user as a member of every channel.
+type memberAccess struct{}
+
+func (memberAccess) Member(context.Context, string, string) (bool, error) { return true, nil }

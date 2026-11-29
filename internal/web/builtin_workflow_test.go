@@ -379,7 +379,7 @@ func TestBuiltinEnableDeleteSkipsExisting(t *testing.T) {
 	send := f.session()
 	page := send("GET", "/settings/workflow?workspace=fixture", nil)
 	body := page.Body.String()
-	for _, want := range []string{"Built-in workflow", "any Slack plan, including Free", "1 · Trigger", "2 · Archive", "3 · Save thread file", "4 · Notify", "5 · Delete from Slack", `id="help-builtin.trigger"`, `id="help-builtin.delete"`, `id="help-builtin.mode"`, "Move archive", "✓ Cleanup turned on", `name="delete_enabled" value="true" >`} {
+	for _, want := range []string{"Built-in workflow", "any Slack plan, including Free", "1 · Trigger", "2 · Archive", "3 · Save thread file", "4 · Notify", "5 · Delete from Slack", `id="help-builtin-trigger-`, `id="help-builtin-delete-`, `id="help-builtin-mode-`, "Move archive", "✓ Cleanup turned on", `name="delete_enabled" value="true" >`} {
 		if !strings.Contains(body, want) {
 			t.Fatal("settings page missing", want)
 		}
