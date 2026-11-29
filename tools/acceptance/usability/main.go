@@ -98,6 +98,9 @@ func run() int {
 		h.independent = "xoxp-observer-synthetic"
 		h.channel = "CFIXTURE"
 		h.appToken = "xapp-synthetic"
+		// The fake lists COTHER ("other-channel") as a public channel the
+		// bot has not joined: T5's additional channel.
+		h.secondChannel = "COTHER"
 		h.configureFake()
 	} else {
 		h.bot = os.Getenv("CK_BOT_TOKEN")

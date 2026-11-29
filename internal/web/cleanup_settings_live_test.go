@@ -156,7 +156,7 @@ func TestRealCleanupSettingsUI(t *testing.T) {
 			t.Fatal("browser action failed", err)
 		}
 	}
-	run(chromedp.Navigate(srv.URL+"/login?token=synthetic-live-launch"), chromedp.Navigate(srv.URL+"/settings/cleanup?workspace=live-cleanup"), chromedp.WaitVisible(`input[name="enabled"]`), chromedp.Click(`input[name="enabled"]`), chromedp.Click(`input[name="owners"][value="`+user+`"]`), chromedp.SetValue(`input[name="min_age_hours"]`, "0"), chromedp.Click(`input[name="allow_zero_age"]`), chromedp.SetValue(`input[name="cleanup_token"]`, token), chromedp.Click(`button[value="test"]`), chromedp.WaitVisible(`[role="status"]`))
+	run(chromedp.Navigate(srv.URL+"/login?token=synthetic-live-launch"), chromedp.Navigate(srv.URL+"/legacy/settings/cleanup?workspace=live-cleanup"), chromedp.WaitVisible(`input[name="enabled"]`), chromedp.Click(`input[name="enabled"]`), chromedp.Click(`input[name="owners"][value="`+user+`"]`), chromedp.SetValue(`input[name="min_age_hours"]`, "0"), chromedp.Click(`input[name="allow_zero_age"]`), chromedp.SetValue(`input[name="cleanup_token"]`, token), chromedp.Click(`button[value="test"]`), chromedp.WaitVisible(`[role="status"]`))
 	var notice string
 	run(capture(&notice, chromedp.Text(`[role="status"]`)))
 	if !strings.Contains(notice, "Credential verified") {
@@ -188,7 +188,7 @@ func TestRealCleanupSettingsUI(t *testing.T) {
 		t.Fatal("early deletion")
 	}
 	run(chromedp.Click(`button[value="stop_schedule"]`), chromedp.WaitVisible(chromedp.Search(`//p[@role="status" and contains(., "Cleanup settings saved")]`)))
-	run(chromedp.Navigate(srv.URL+"/cleanup/?workspace=live-cleanup"), chromedp.Click(`form[action="/cleanup/preview"] button`), chromedp.WaitVisible(`form[action="/cleanup/apply"]`))
+	run(chromedp.Navigate(srv.URL+"/legacy/cleanup/?workspace=live-cleanup"), chromedp.Click(`form[action="/cleanup/preview"] button`), chromedp.WaitVisible(`form[action="/cleanup/apply"]`))
 	var text string
 	run(capture(&text, chromedp.Text("main")))
 	if !strings.Contains(text, "dry-run") {

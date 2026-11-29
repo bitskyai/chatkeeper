@@ -412,17 +412,17 @@ func TestBuiltinDeleteUndoWindow(t *testing.T) {
 	}
 }
 
-// Turning Delete on in Settings never deletes threads archived before; the
-// form refuses Delete while cleanup is off.
+// Integrations cannot turn Delete on; turning it on in Rules never deletes
+// threads archived before.
 func TestBuiltinEnableDeleteSkipsExisting(t *testing.T) {
-	f := newBuiltinFixture(t, "")
+	f := newBuiltinFixtureWith(t, "", func(f *builtinFixture) { ownerToken(t, f) })
 	f.react("white_check_mark", "UOWNER", true)
 	f.react("wastebasket", "UOWNER", true)
 	f.waitArchived()
 	send := f.session()
-	page := send("GET", "/settings/workflow?workspace=fixture", nil)
+	page := send("GET", "/settings/integrations?workspace=fixture", nil)
 	body := page.Body.String()
-	for _, want := range []string{"Built-in workflow", "any Slack plan, including Free", "1 · Trigger", "2 · Archive", "3 · Save thread file", "4 · Notify", "5 · Delete from Slack", `id="help-builtin-trigger-`, `id="help-builtin-delete-`, `id="help-builtin-mode-`, "Move archive", "✓ Cleanup turned on", `name="delete_enabled" value="true" >`} {
+	for _, want := range []string{"Built-in workflow", "any Slack plan, including Free", "1 · Trigger", "2 · Archive", "3 · Save thread file", "4 · Notify", "5 · Delete from Slack", `id="help-builtin-trigger-`, `id="help-builtin-delete-`, `id="help-builtin-mode-`, "Move archive", "Off: saved threads stay in Slack.", `href="/rules?workspace=fixture"`} {
 		if !strings.Contains(body, want) {
 			t.Fatal("settings page missing", want)
 		}
@@ -433,24 +433,24 @@ func TestBuiltinEnableDeleteSkipsExisting(t *testing.T) {
 	for k, v := range form {
 		bad[k] = v
 	}
-	bad["notify_enabled"], bad["notify_reply"] = []string{"true"}, []string{"true"}
-	if w := send("POST", "/settings/workflow", bad); w.Code != http.StatusBadRequest || !strings.Contains(w.Body.String(), "cannot be combined with Delete") {
-		t.Fatal("reply with delete accepted", w.Code)
-	}
-	bad = url.Values{}
-	for k, v := range form {
-		bad[k] = v
-	}
 	bad["save_folder"] = []string{"../outside"}
-	if w := send("POST", "/settings/workflow", bad); w.Code != http.StatusBadRequest || !strings.Contains(w.Body.String(), "relative path") {
+	if w := send("POST", "/settings/integrations", bad); w.Code != http.StatusBadRequest || !strings.Contains(w.Body.String(), "relative path") {
 		t.Fatal("escaping subfolder accepted", w.Code)
 	}
-	if w := send("POST", "/settings/workflow", form); w.Code != http.StatusSeeOther {
+	if w := send("POST", "/settings/integrations", form); w.Code != http.StatusSeeOther {
 		t.Fatal("save", w.Code, w.Body.String())
 	}
 	b, _ := os.ReadFile(filepath.Join(f.home, "config.yaml"))
 	if !strings.Contains(string(b), "mode: builtin") || !strings.Contains(string(b), "workflow_steps: false") {
 		t.Fatal("workflow not saved", string(b))
+	}
+	if f.workspace().Workflow.Delete.Enabled {
+		t.Fatal("Integrations turned Delete on")
+	}
+	f.waitConnected()
+	csrf = csrfOf(t, send("GET", "/rules?workspace=fixture", nil).Body.String())
+	if p := send("POST", "/rules?workspace=fixture", url.Values{"csrf": {csrf}, "workspace": {"fixture"}, "delete": {"on"}, "consent": {"1"}}).Body.String(); !strings.Contains(p, "Delete is on.") {
+		t.Fatal("delete not turned on", visible(p))
 	}
 	f.waitConnected()
 	f.waitRun("baseline", stepIs(stepDelete, statusSkipped))
@@ -474,9 +474,9 @@ func TestBuiltinArchiveMove(t *testing.T) {
 	f.waitArchived()
 	old := f.workspace().Storage
 	send := f.session()
-	csrf := csrfOf(t, send("GET", "/settings/workflow?workspace=fixture", nil).Body.String())
+	csrf := csrfOf(t, send("GET", "/settings/integrations?workspace=fixture", nil).Body.String())
 	move := func(dest string) *httptest.ResponseRecorder {
-		return send("POST", "/settings/workflow", url.Values{"csrf": {csrf}, "workspace": {"fixture"}, "action": {"move_archive"}, "archive_path": {dest}})
+		return send("POST", "/settings/integrations", url.Values{"csrf": {csrf}, "workspace": {"fixture"}, "action": {"move_archive"}, "archive_path": {dest}})
 	}
 	busy := filepath.Join(f.home, "busy")
 	_ = os.MkdirAll(busy, 0700)

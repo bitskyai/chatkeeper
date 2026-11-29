@@ -18,10 +18,10 @@ import (
 func TestBuiltinSettingsWithTriggerOwners(t *testing.T) {
 	f := newBuiltinFixture(t, "")
 	send := f.session()
-	csrf := csrfOf(t, send("GET", "/settings/workflow?workspace=fixture", nil).Body.String())
+	csrf := csrfOf(t, send("GET", "/settings/integrations?workspace=fixture", nil).Body.String())
 	form := url.Values{"csrf": {csrf}, "workspace": {"fixture"}, "mode": {"builtin"}, "builtin_form": {"1"}, "trigger_reactions": {"white_check_mark"}, "match": {"any"}, "who": {"owner"}, "trigger_owners": {"UOWNER"}, "channels": {"CFIXTURE"}, "save_format": {"markdown"}, "undo_minutes": {"0"}, "action": {"save"}}
 	for i := range 2 { // the second save runs with owners already configured
-		if w := send("POST", "/settings/workflow", form); w.Code != http.StatusSeeOther {
+		if w := send("POST", "/settings/integrations", form); w.Code != http.StatusSeeOther {
 			t.Fatal("save", i, w.Code, w.Body.String())
 		}
 		f.waitConnected()
@@ -34,12 +34,12 @@ func TestBuiltinSettingsWithTriggerOwners(t *testing.T) {
 	for k, v := range form {
 		bad[k] = v
 	}
-	bad["undo_minutes"] = []string{"-1"}
-	if w := send("POST", "/settings/workflow", bad); w.Code != http.StatusBadRequest || !strings.Contains(w.Body.String(), "UOWNER") {
+	bad["save_folder"] = []string{"../outside"}
+	if w := send("POST", "/settings/integrations", bad); w.Code != http.StatusBadRequest || !strings.Contains(w.Body.String(), "UOWNER") {
 		t.Fatal("invalid save", w.Code)
 	}
 	dest := filepath.Join(f.home, "moved", "archive")
-	if w := send("POST", "/settings/workflow", url.Values{"csrf": {csrf}, "workspace": {"fixture"}, "action": {"move_archive"}, "archive_path": {dest}}); w.Code != http.StatusSeeOther {
+	if w := send("POST", "/settings/integrations", url.Values{"csrf": {csrf}, "workspace": {"fixture"}, "action": {"move_archive"}, "archive_path": {dest}}); w.Code != http.StatusSeeOther {
 		t.Fatal("move", w.Code, w.Body.String())
 	}
 }
@@ -168,9 +168,9 @@ func TestArchiveMoveSymlinkMissingParent(t *testing.T) {
 		t.Fatal(e)
 	}
 	send := f.session()
-	csrf := csrfOf(t, send("GET", "/settings/workflow?workspace=fixture", nil).Body.String())
+	csrf := csrfOf(t, send("GET", "/settings/integrations?workspace=fixture", nil).Body.String())
 	for _, dest := range []string{filepath.Join(link, "new", "archive"), filepath.Join(link, "archive2")} {
-		w := send("POST", "/settings/workflow", url.Values{"csrf": {csrf}, "workspace": {"fixture"}, "action": {"move_archive"}, "archive_path": {dest}})
+		w := send("POST", "/settings/integrations", url.Values{"csrf": {csrf}, "workspace": {"fixture"}, "action": {"move_archive"}, "archive_path": {dest}})
 		if w.Code != http.StatusBadRequest || !strings.Contains(w.Body.String(), "outside the current archive folder") {
 			t.Fatal("move into the archive through a symlink", dest, w.Code)
 		}
@@ -191,9 +191,9 @@ func TestArchiveMoveSyncsBeforeSwitch(t *testing.T) {
 	f.waitArchived()
 	old := f.workspace().Storage
 	send := f.session()
-	csrf := csrfOf(t, send("GET", "/settings/workflow?workspace=fixture", nil).Body.String())
+	csrf := csrfOf(t, send("GET", "/settings/integrations?workspace=fixture", nil).Body.String())
 	move := func(dest string) int {
-		return send("POST", "/settings/workflow", url.Values{"csrf": {csrf}, "workspace": {"fixture"}, "action": {"move_archive"}, "archive_path": {dest}}).Code
+		return send("POST", "/settings/integrations", url.Values{"csrf": {csrf}, "workspace": {"fixture"}, "action": {"move_archive"}, "archive_path": {dest}}).Code
 	}
 	cfgPath := filepath.Join(f.home, "config.yaml")
 	orig := syncDir

@@ -223,7 +223,7 @@ func TestBrowserWizard(t *testing.T) {
 			click(`form[action="/setup/finish"] button`)
 			run(title("Your threads, kept safe"))
 			shot("6-dashboard")
-			run(chromedp.Poll[chromedp.Void](`document.documentElement.dataset.flow === 'legacy'`))
+			run(chromedp.Poll[chromedp.Void](`document.documentElement.dataset.flow === 'simple'`))
 			cfg, err := config.Load(filepath.Join(home, "config.yaml"), false)
 			if err != nil || len(cfg.Workspaces) != 1 {
 				t.Fatal(err)

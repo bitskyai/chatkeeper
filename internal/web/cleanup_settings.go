@@ -99,7 +99,7 @@ func (a *App) cleanupSettings(w http.ResponseWriter, r *http.Request, csrf strin
 			http.Error(w, "Cannot disable managed or invalid configuration", http.StatusConflict)
 			return
 		}
-		http.Redirect(w, r, "/settings/cleanup?workspace="+url.QueryEscape(ws.ID)+"&saved=1", http.StatusSeeOther)
+		http.Redirect(w, r, "/legacy/settings/cleanup?workspace="+url.QueryEscape(ws.ID)+"&saved=1", http.StatusSeeOther)
 		return
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 30*time.Second)
@@ -326,7 +326,7 @@ func (a *App) cleanupSettings(w http.ResponseWriter, r *http.Request, csrf strin
 				if wizard {
 					suffix = "&wizard=true"
 				}
-				http.Redirect(w, r, "/settings/cleanup?workspace="+url.QueryEscape(ws.ID)+"&saved=1"+suffix, http.StatusSeeOther)
+				http.Redirect(w, r, "/legacy/settings/cleanup?workspace="+url.QueryEscape(ws.ID)+"&saved=1"+suffix, http.StatusSeeOther)
 				return
 			}
 		}

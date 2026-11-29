@@ -145,7 +145,7 @@ func TestRealCleanupNewReplyGate(t *testing.T) {
 	viewer := web.New(map[string]web.Source{"gate": {Store: s, Content: p.Content()}}, "")
 	page := httptest.NewRecorder()
 	viewer.ServeHTTP(page, httptest.NewRequest("GET", "/view/gate/"+channel+"/"+root, nil))
-	if page.Code != 200 || strings.Count(page.Body.String(), "Deleted at source:") != 2 {
+	if page.Code != 200 || strings.Count(page.Body.String(), " · Deleted from the chat <time") != 2 {
 		t.Fatal("viewer missing cleanup markers", page.Code)
 	}
 	newTS := post(4)

@@ -7,6 +7,7 @@ import (
 	"github.com/bitskyai/chatkeeper/internal/config"
 	"github.com/bitskyai/chatkeeper/pkg/pluginapi"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"sort"
@@ -21,58 +22,57 @@ func (a *App) dashboard(w http.ResponseWriter, r *http.Request, csrf string, set
 		kind = "settings"
 		title = "Settings"
 	}
-	pg := page{Title: title, Kind: kind, CSRF: csrf, Error: a.Manager.Failure(), Managed: !config.Writable(a.opts.Config), Rows: a.archiveRows(""), ConfigPath: a.opts.Config}
+	pg := page{Simple: !settings, Title: title, Kind: kind, CSRF: csrf, Error: a.Manager.Failure(), Managed: !config.Writable(a.opts.Config), ConfigPath: a.opts.Config}
+	if !settings && pg.Error != "" {
+		pg.Error = "ChatKeeper could not load its settings. Open Logs for details."
+	}
 	for _, running := range a.Manager.List() {
 		health := running.Runtime.Health()
-		transport := transportLabel(running)
-		state := health.State
-		if running.Paused {
-			state = "paused"
-		} else if running.Suspended {
-			state = "Paused for cleanup"
-		}
-		errText := health.ErrorClass
-		if health.ErrorClass != "" && health.LastError != "" {
-			errText += ": " + health.LastError
-		}
 		now := time.Now()
-		wr := workspaceRow{ID: running.Entry.Workspace.ID, State: state, Error: errText, Transport: transport, LastCapture: at(health.LastCapture, now), Paused: running.Paused, CSRF: csrf}
-		list := running.Runtime.Activity()
-		if len(list) > 20 {
-			list = list[:20]
-		}
-		wr.Activity = activityRows(list, now)
-		if _, ok := running.Entry.Plugin.(pluginapi.CleanupConfigurator); ok {
-			wr.CleanupTitle = "Delete from " + running.Entry.Plugin.Manifest().Name + " after archiving"
-		}
-		if _, ok := running.Entry.Plugin.(pluginapi.ActionSetup); ok {
-			wr.WorkflowSteps = "Built-in workflow"
-			if !running.Entry.Workspace.Builtin() {
-				wr.WorkflowSteps = "Workflow Builder steps"
+		ws := running.Entry.Workspace
+		wr := workspaceRow{ID: ws.ID, LastCapture: at(health.LastCapture, now), Paused: running.Paused, CSRF: csrf, Platform: running.Entry.Plugin.Manifest().Name}
+		if settings {
+			wr.State, wr.Transport = health.State, transportLabel(running)
+			if running.Paused {
+				wr.State = "paused"
 			}
-		}
-		wr.Pipeline = a.pipeline(running)
-		wr.Runs = a.recentRuns(r.Context(), running, 10)
-		wr.Check = a.checkPanel(r.Context(), running)
-		wr.Upgrades = a.upgradeLinks(running)
-		wr.Fields = schemaFields(running.Entry.Plugin.CredentialSchema())
-		var raw map[string]any
-		_ = json.Unmarshal(running.Entry.Workspace.Settings, &raw)
-		for i, f := range wr.Fields {
-			name := credentialReference(running.Entry.Plugin, raw, f.Name)
-			value, source, _ := a.Secrets.Get(name)
-			if value != "" {
-				wr.Fields[i].Description = "Set · " + source
-			} else {
-				wr.Fields[i].Description = "Not set"
+			if _, ok := running.Entry.Plugin.(pluginapi.ActionSetup); ok {
+				wr.WorkflowSteps = "Integrations"
 			}
-			wr.Fields[i].Required = false
+			wr.Fields = schemaFields(running.Entry.Plugin.CredentialSchema())
+			var raw map[string]any
+			_ = json.Unmarshal(ws.Settings, &raw)
+			for i, f := range wr.Fields {
+				name := credentialReference(running.Entry.Plugin, raw, f.Name)
+				value, source, _ := a.Secrets.Get(name)
+				if value != "" {
+					wr.Fields[i].Description = "Set · " + source
+				} else {
+					wr.Fields[i].Description = "Not set"
+				}
+				wr.Fields[i].Required = false
+			}
+			wr.Storage = ws.Storage
+			pg.Workspaces = append(pg.Workspaces, wr)
+			if pg.Managed {
+				b, _ := json.MarshalIndent(raw, "", "  ")
+				pg.YAML += string(b) + "\n"
+			}
+			continue
 		}
+		probe := a.probe(running)
+		dir := a.directory(r.Context(), running.Entry, -1)
+		if dir.at.IsZero() {
+			// Names for the sentence: fetched once, in the background.
+			entry := running.Entry
+			go a.directory(a.ctx, entry, directoryAge)
+		}
+		wr.Sentence = a.sentence(running, dir, probe.access)
+		wr.Problems = a.problems(running, probe, csrf)
+		wr.Status = a.status(running, probe, wr.Problems)
+		wr.Recent = a.recentRows(r.Context(), running, 10)
+		wr.RulesURL = "/rules?" + url.Values{"workspace": {ws.ID}}.Encode()
 		pg.Workspaces = append(pg.Workspaces, wr)
-		if pg.Managed {
-			b, _ := json.MarshalIndent(raw, "", "  ")
-			pg.YAML += string(b) + "\n"
-		}
 	}
 	for _, p := range pluginapi.Plugins() {
 		pg.Cards = append(pg.Cards, card{ID: p.Manifest().ID, Name: p.Manifest().Name, Ready: len(p.SetupFlow()) > 0})
@@ -85,13 +85,39 @@ func (a *App) dashboard(w http.ResponseWriter, r *http.Request, csrf string, set
 	sort.Slice(pg.Workspaces, func(i, j int) bool { return pg.Workspaces[i].ID < pg.Workspaces[j].ID })
 	a.render(w, pg)
 }
+
+// redirectToRules sends a page Rules replaced to the workspace's Rules.
+func redirectToRules(w http.ResponseWriter, r *http.Request) {
+	target := "/rules"
+	if id := r.FormValue("workspace"); id != "" {
+		target += "?" + url.Values{"workspace": {id}}.Encode()
+	}
+	http.Redirect(w, r, target, http.StatusSeeOther)
+}
+
 func (a *App) settings(w http.ResponseWriter, r *http.Request, csrf string) {
-	if r.URL.Path == "/settings/cleanup" {
-		a.cleanupSettings(w, r, csrf, false)
+	// Rules replaces the delete and workflow pages; their form posts stay
+	// callable until the old UI is removed.
+	if r.URL.Path == "/settings/cleanup" || r.URL.Path == "/settings/workflow" {
+		if r.Method == "GET" || r.Method == "HEAD" {
+			redirectToRules(w, r)
+			return
+		}
+		if r.URL.Path == "/settings/cleanup" {
+			a.cleanupSettings(w, r, csrf, false)
+		} else {
+			a.workflowSettings(w, r, csrf)
+		}
 		return
 	}
-	if r.URL.Path == "/settings/workflow" {
+	// Settings > Integrations holds the platform automation mode; Advanced
+	// holds Move archive and the export folder.
+	if r.URL.Path == "/settings/integrations" || r.URL.Path == "/settings/advanced" {
 		a.workflowSettings(w, r, csrf)
+		return
+	}
+	if r.URL.Path == "/settings/connect" {
+		a.connect(w, r, csrf)
 		return
 	}
 	if r.URL.Path == "/settings/check" && r.Method == "GET" {
@@ -141,11 +167,7 @@ func (a *App) settings(w http.ResponseWriter, r *http.Request, csrf string) {
 			a.renderCheckPanel(w, r, running)
 			return
 		}
-		back := "/"
-		if strings.HasPrefix(r.Referer(), "http") && strings.Contains(r.Referer(), "/settings/") {
-			back = "/settings/"
-		}
-		http.Redirect(w, r, back+"#workspace-"+id, http.StatusSeeOther)
+		http.Redirect(w, r, "/logs/#workspace-"+id, http.StatusSeeOther)
 		return
 	case "/settings/remove", "/settings/pause", "/settings/credentials":
 		id := r.FormValue("workspace")

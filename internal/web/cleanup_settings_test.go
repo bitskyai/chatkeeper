@@ -62,7 +62,7 @@ func cleanupSettingsFixture(t *testing.T) (*web.App, string, *http.Cookie, func(
 }
 func TestCleanupSettingsSafetyAndRoundTrip(t *testing.T) {
 	a, path, _, send := cleanupSettingsFixture(t)
-	page := send("GET", "/settings/cleanup?workspace=fixture", nil)
+	page := send("GET", "/legacy/settings/cleanup?workspace=fixture", nil)
 	body := page.Body.String()
 	if page.Code != 200 {
 		t.Fatal(page.Code, body)
@@ -121,14 +121,14 @@ func TestCleanupSettingsSafetyAndRoundTrip(t *testing.T) {
 	if strings.Contains(string(b), "xoxb-") {
 		t.Fatal("token serialized in config")
 	}
-	w = send("GET", "/settings/cleanup?workspace=fixture", nil)
+	w = send("GET", "/legacy/settings/cleanup?workspace=fixture", nil)
 	if strings.Contains(w.Body.String(), "xoxb-synthetic-private") {
 		t.Fatal("saved credential rendered")
 	}
 	if e = os.Chmod(path, 0400); e != nil {
 		t.Fatal(e)
 	}
-	w = send("GET", "/settings/cleanup?workspace=fixture", nil)
+	w = send("GET", "/legacy/settings/cleanup?workspace=fixture", nil)
 	if !strings.Contains(w.Body.String(), "Read-only") {
 		t.Fatal("managed note absent")
 	}
@@ -149,7 +149,7 @@ func TestBrowserCleanupSettings(t *testing.T) {
 	defer cancel()
 	ctx, cancel = context.WithTimeout(ctx, 60*time.Second)
 	defer cancel()
-	e := chromedp.Do(ctx, chromedp.Navigate(server.URL+"/login?token=synthetic-launch"), chromedp.Navigate(server.URL+"/settings/cleanup?workspace=fixture"), chromedp.WaitVisible(`input[name="enabled"]`), chromedp.Click(`input[name="enabled"]`), chromedp.Click(`input[name="owners"][value="UOWNER"]`), chromedp.SetValue(`input[name="cleanup_token"]`, "xoxb-synthetic-browser"), chromedp.SetValue(`input[name="min_age_hours"]`, "0"), chromedp.Click(`input[name="allow_zero_age"]`), chromedp.Click(`button[value="test"]`), chromedp.WaitVisible(`[role="status"]`), chromedp.SetValue(`input[name="cleanup_token"]`, "xoxb-synthetic-browser"), chromedp.Click(`button[value="save"]`), chromedp.WaitVisible(chromedp.Search(`//p[@role="status" and contains(., "Cleanup settings saved")]`)))
+	e := chromedp.Do(ctx, chromedp.Navigate(server.URL+"/login?token=synthetic-launch"), chromedp.Navigate(server.URL+"/legacy/settings/cleanup?workspace=fixture"), chromedp.WaitVisible(`input[name="enabled"]`), chromedp.Click(`input[name="enabled"]`), chromedp.Click(`input[name="owners"][value="UOWNER"]`), chromedp.SetValue(`input[name="cleanup_token"]`, "xoxb-synthetic-browser"), chromedp.SetValue(`input[name="min_age_hours"]`, "0"), chromedp.Click(`input[name="allow_zero_age"]`), chromedp.Click(`button[value="test"]`), chromedp.WaitVisible(`[role="status"]`), chromedp.SetValue(`input[name="cleanup_token"]`, "xoxb-synthetic-browser"), chromedp.Click(`button[value="save"]`), chromedp.WaitVisible(chromedp.Search(`//p[@role="status" and contains(., "Cleanup settings saved")]`)))
 	if e != nil {
 		t.Fatal(e)
 	}
@@ -168,7 +168,7 @@ func TestBrowserCleanupSettings(t *testing.T) {
 
 func TestCleanupSettingsFailureKeepsPolicyAndOfflineDisable(t *testing.T) {
 	a, path, _, send := cleanupSettingsFixture(t)
-	page := send("GET", "/settings/cleanup?workspace=fixture", nil)
+	page := send("GET", "/legacy/settings/cleanup?workspace=fixture", nil)
 	csrf := regexp.MustCompile(`name="csrf" value="([^"]+)"`).FindStringSubmatch(page.Body.String())[1]
 	before, _ := os.ReadFile(path)
 	// A broken credential-store metadata file rejects storage, including keychain.
@@ -201,7 +201,7 @@ func TestCleanupSettingsPreviewWarnings(t *testing.T) {
 	if e := os.WriteFile(path, b, 0600); e != nil {
 		t.Fatal(e)
 	}
-	page := send("GET", "/cleanup/?workspace=fixture", nil)
+	page := send("GET", "/legacy/cleanup/?workspace=fixture", nil)
 	for _, want := range []string{"No delete approval reaction configured", "No cleanup owners configured", "Deletion credential missing", "Fix in Settings"} {
 		if !strings.Contains(page.Body.String(), want) {
 			t.Fatal("missing warning", want, page.Code, page.Body.String())
@@ -217,7 +217,7 @@ func TestCleanupCredentialDraftLongWorkspace(t *testing.T) {
 	if e := os.WriteFile(path, b, 0600); e != nil {
 		t.Fatal(e)
 	}
-	page := send("GET", "/settings/cleanup?workspace="+id, nil)
+	page := send("GET", "/legacy/settings/cleanup?workspace="+id, nil)
 	csrf := regexp.MustCompile(`name="csrf" value="([^"]+)"`).FindStringSubmatch(page.Body.String())[1]
 	v := url.Values{"csrf": {csrf}, "workspace": {id}, "enabled": {"true"}, "reactions": {"wastebasket"}, "owners": {"UOWNER"}, "scope": {"thread"}, "min_age_hours": {"24"}, "every_hours": {"24"}, "cleanup_token": {"xoxb-synthetic-draft"}, "action": {"test"}}
 	w := send("POST", "/settings/cleanup", v)
@@ -236,7 +236,7 @@ func TestCleanupCredentialDraftLongWorkspace(t *testing.T) {
 
 func TestScheduleRequiresTypedConfirmation(t *testing.T) {
 	_, path, _, send := cleanupSettingsFixture(t)
-	page := send("GET", "/settings/cleanup?workspace=fixture", nil)
+	page := send("GET", "/legacy/settings/cleanup?workspace=fixture", nil)
 	csrf := regexp.MustCompile(`name="csrf" value="([^"]+)"`).FindStringSubmatch(page.Body.String())[1]
 	v := url.Values{"csrf": {csrf}, "workspace": {"fixture"}, "enabled": {"true"}, "automatic": {"true"}, "every_hours": {"1"}, "min_age_hours": {"24"}, "scope": {"thread"}, "owners": {"UOWNER"}, "reactions": {"wastebasket"}, "cleanup_token": {"xoxb-synthetic"}}
 	before, _ := os.ReadFile(path)
@@ -277,7 +277,7 @@ func TestScheduleRequiresTypedConfirmation(t *testing.T) {
 
 func TestUncheckedEnableSavesOtherEditsAndReplacesDraft(t *testing.T) {
 	a, path, _, send := cleanupSettingsFixture(t)
-	page := send("GET", "/settings/cleanup?workspace=fixture", nil)
+	page := send("GET", "/legacy/settings/cleanup?workspace=fixture", nil)
 	csrf := regexp.MustCompile(`name="csrf" value="([^"]+)"`).FindStringSubmatch(page.Body.String())[1]
 	v := url.Values{"csrf": {csrf}, "workspace": {"fixture"}, "enabled": {"true"}, "every_hours": {"24"}, "min_age_hours": {"24"}, "scope": {"thread"}, "owners": {"UOWNER"}, "reactions": {"wastebasket"}, "cleanup_token": {"xoxb-synthetic"}, "action": {"test"}}
 	w := send("POST", "/settings/cleanup", v)
@@ -312,7 +312,7 @@ func TestUncheckedEnableSavesOtherEditsAndReplacesDraft(t *testing.T) {
 
 func TestFailedConfigPublishRemovesCredential(t *testing.T) {
 	_, path, _, send := cleanupSettingsFixture(t)
-	page := send("GET", "/settings/cleanup?workspace=fixture", nil)
+	page := send("GET", "/legacy/settings/cleanup?workspace=fixture", nil)
 	csrf := regexp.MustCompile(`name="csrf" value="([^"]+)"`).FindStringSubmatch(page.Body.String())[1]
 	if err := os.Mkdir(path+".bak", 0700); err != nil {
 		t.Fatal(err)
@@ -333,7 +333,7 @@ func TestFailedConfigPublishRemovesCredential(t *testing.T) {
 
 func TestCleanupCredentialStepsAndTokenErrors(t *testing.T) {
 	_, _, _, send := cleanupSettingsFixture(t)
-	page := send("GET", "/settings/cleanup?workspace=fixture", nil).Body.String()
+	page := send("GET", "/legacy/settings/cleanup?workspace=fixture", nil).Body.String()
 	i := strings.Index(page, `class="cred-steps`)
 	if i < 0 {
 		t.Fatal("no inline steps")
@@ -365,7 +365,7 @@ func TestCleanupCredentialStepsAndTokenErrors(t *testing.T) {
 	if r := send("POST", "/settings/cleanup", v); r.Code != 303 {
 		t.Fatal(r.Code)
 	}
-	if p := send("GET", "/settings/cleanup?workspace=fixture", nil).Body.String(); !strings.Contains(p, "Saved: bot token (xoxb-)") || strings.Contains(p, "synthetic") {
+	if p := send("GET", "/legacy/settings/cleanup?workspace=fixture", nil).Body.String(); !strings.Contains(p, "Saved: bot token (xoxb-)") || strings.Contains(p, "synthetic") {
 		t.Fatal("saved label", p)
 	}
 	v.Set("allow_others", "true")
@@ -401,7 +401,7 @@ func TestBrowserCleanupCredentialSteps(t *testing.T) {
 	var scopes, errText, saved string
 	var copies int
 	steps := `ol.cred-steps`
-	e := chromedp.Do(ctx, chromedp.Navigate(server.URL+"/login?token=synthetic-launch"), chromedp.Navigate(server.URL+"/settings/cleanup?workspace=fixture"), chromedp.WaitVisible(`input[name="enabled"]`),
+	e := chromedp.Do(ctx, chromedp.Navigate(server.URL+"/login?token=synthetic-launch"), chromedp.Navigate(server.URL+"/legacy/settings/cleanup?workspace=fixture"), chromedp.WaitVisible(`input[name="enabled"]`),
 		// Off: the bot-token note shows, the user-token steps do not.
 		browserEvaluate(`getComputedStyle(document.querySelector('ol.cred-steps')).display!=='none'`, &visible),
 		browserEvaluate(`!!document.querySelector('p.own-only') && getComputedStyle(document.querySelector('p.own-only')).display!=='none'`, &ownVisible),
@@ -481,7 +481,7 @@ func TestCleanupRotationKeepsSetupCredentialReference(t *testing.T) {
 	if err = a.Manager.Reload(); err != nil {
 		t.Fatal(err)
 	}
-	page := send("GET", "/settings/cleanup?workspace=fixture", nil)
+	page := send("GET", "/legacy/settings/cleanup?workspace=fixture", nil)
 	csrf := csrfPattern.FindStringSubmatch(page.Body.String())[1]
 	values := url.Values{"csrf": {csrf}, "workspace": {"fixture"}, "cleanup_token": {"xoxp-synthetic-new"}, "reactions": {"wastebasket"}, "owners": {"UOWNER"}, "scope": {"thread"}, "min_age_hours": {"24"}, "every_hours": {"24"}, "action": {"save"}}
 	result := send("POST", "/settings/cleanup", values)

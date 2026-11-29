@@ -32,6 +32,8 @@ type Source struct {
 	Content pluginapi.ContentHooks
 	// Triggers names the workspace's archive reactions so the viewer can mark them.
 	Triggers []string
+	// Platform names the chat platform in the saved copy's words.
+	Platform string
 	path     string
 }
 type Viewer struct {
@@ -53,7 +55,10 @@ func New(sources map[string]Source, token string) *Viewer {
 type row struct{ URL, Label string }
 type message struct {
 	TS, Author, Text, SourceDeletedAt string
-	Reactions                         []reactionView
+	// When and Deleted are the post and delete times in words; the exact
+	// times are tooltips.
+	When, Deleted when
+	Reactions     []reactionView
 }
 type reactionView struct {
 	Name, Glyph string
@@ -61,6 +66,9 @@ type reactionView struct {
 	Trigger     bool
 }
 type threadPage struct {
+	Platform string
+	// Deleted: the thread was deleted from the platform; this copy stays.
+	Deleted                               bool
 	Title, Back, Permalink, CleanupStatus string
 	Messages                              []message
 	Files                                 []row
@@ -78,7 +86,7 @@ func (v *Viewer) serveHTTP(w http.ResponseWriter, r *http.Request, sources map[s
 		_, _ = io.WriteString(w, "ok\n")
 		return
 	}
-	w.Header().Set("Content-Security-Policy", "default-src 'none'; script-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'; sandbox allow-downloads allow-forms allow-same-origin")
+	w.Header().Set("Content-Security-Policy", "default-src 'none'; script-src 'none'; style-src 'self' 'unsafe-inline'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'; sandbox allow-downloads allow-forms allow-same-origin")
 	if v.auth {
 		token := strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")
 		sum := sha256.Sum256([]byte(token))
@@ -129,7 +137,7 @@ func (v *Viewer) serveHTTP(w http.ResponseWriter, r *http.Request, sources map[s
 			if e = core.Guard(ctx, 10*time.Second, func(c context.Context) error { return source.Content.Validate(c, *snapshot) }); e != nil {
 				continue
 			}
-			rows = append(rows, row{URL: "/view/" + parts[1] + "/" + url.PathEscape(k.Channel) + "/" + url.PathEscape(k.RootTS), Label: k.Channel + " / " + k.RootTS + cleanupLabel(snapshot)})
+			rows = append(rows, row{URL: "/view/" + parts[1] + "/" + url.PathEscape(k.Channel) + "/" + url.PathEscape(k.RootTS), Label: savedLabel(ctx, source, snapshot, k)})
 		}
 		v.render(w, "index", rows)
 		return
@@ -184,7 +192,8 @@ func (v *Viewer) serveHTTP(w http.ResponseWriter, r *http.Request, sources map[s
 	for id, u := range snapshot.Users {
 		users[id] = u
 	}
-	page := threadPage{Back: "/view/" + parts[1] + "/", Permalink: snapshot.Manifest.Permalink, CleanupStatus: snapshot.CleanupStatus}
+	page := threadPage{Back: "/view/" + parts[1] + "/", Permalink: snapshot.Manifest.Permalink, CleanupStatus: snapshot.CleanupStatus, Platform: firstNonEmpty(source.Platform, "the chat")}
+	now := time.Now()
 	for _, m := range snapshot.Messages {
 		text, e := core.Call(ctx, 10*time.Second, func(c context.Context) (string, error) { return source.Content.Text(c, m, users) })
 		if e != nil {
@@ -204,7 +213,13 @@ func (v *Viewer) serveHTTP(w http.ResponseWriter, r *http.Request, sources map[s
 		}
 		ts, _ := m["ts"].(string)
 		deletedAt, _ := m["source_deleted_at"].(string)
-		msg := message{TS: ts, Author: author, Text: text, SourceDeletedAt: deletedAt}
+		msg := message{TS: ts, Author: author, Text: text, SourceDeletedAt: deletedAt, When: at(postedAt(ts), now)}
+		if t, e := time.Parse(time.RFC3339Nano, deletedAt); e == nil {
+			msg.Deleted = at(t, now)
+			page.Deleted = true
+		} else if deletedAt != "" {
+			msg.Deleted, page.Deleted = when{Ago: "earlier", Local: deletedAt, ISO: deletedAt}, true
+		}
 		if renderer, ok := source.Content.(pluginapi.ReactionRenderer); ok {
 			views, e := core.Call(ctx, 10*time.Second, func(c context.Context) ([]pluginapi.ReactionView, error) { return renderer.Reactions(c, m) })
 			if e == nil {
@@ -229,14 +244,8 @@ func (v *Viewer) serveHTTP(w http.ResponseWriter, r *http.Request, sources map[s
 		page.Files = append(page.Files, row{URL: r.URL.Path + "/" + f.Path, Label: f.Name})
 	}
 	for _, g := range snapshot.Manifest.Gaps {
-		item := g.Kind
-		if g.ID != "" {
-			item += " " + g.ID
-		}
-		if g.Message != "" {
-			item += " (message " + g.Message + ")"
-		}
-		page.Gaps = append(page.Gaps, item+": "+g.Reason)
+		// Ids stay out of the copy; the kind and reason say what is missing.
+		page.Gaps = append(page.Gaps, g.Kind+": "+g.Reason)
 	}
 	v.render(w, "thread", page)
 }
@@ -335,9 +344,23 @@ func (v *Viewer) mentionUsers(ctx context.Context, id string, source Source) map
 	return users
 }
 
-func cleanupLabel(s *pluginapi.Snapshot) string {
-	if s == nil || s.CleanupStatus == "" {
-		return ""
+// savedLabel names a saved thread by its first words and when it was
+// posted, never by ids.
+func savedLabel(ctx context.Context, source Source, s *pluginapi.Snapshot, k pluginapi.Key) string {
+	label := ""
+	if len(s.Messages) > 0 {
+		if text, e := core.Call(ctx, 10*time.Second, func(c context.Context) (string, error) { return source.Content.Text(c, s.Messages[0], s.Users) }); e == nil {
+			label = shortTitle(export.Title(text), 60)
+		}
 	}
-	return " · cleanup: " + s.CleanupStatus
+	if label == "" {
+		label = "A thread"
+	}
+	if t := postedAt(k.RootTS); !t.IsZero() {
+		label += " · " + t.Local().Format("2 Jan 2006 15:04")
+	}
+	if s.CleanupStatus != "" {
+		label += " · deleted from " + firstNonEmpty(source.Platform, "the chat")
+	}
+	return label
 }

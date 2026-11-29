@@ -272,16 +272,19 @@ func TestViewerLabelsSourceDeletedMessage(t *testing.T) {
 		t.Fatal(err)
 	}
 	w := httptest.NewRecorder()
-	New(map[string]Source{"fixture": {Store: store, Content: slack.Hooks{}}}, "").ServeHTTP(w, httptest.NewRequest("GET", "/view/fixture/CFIXTURE/100.000001", nil))
+	New(map[string]Source{"fixture": {Store: store, Content: slack.Hooks{}, Platform: "Slack"}}, "").ServeHTTP(w, httptest.NewRequest("GET", "/view/fixture/CFIXTURE/100.000001", nil))
 	if w.Code != 200 {
 		t.Fatal(w.Code, w.Body.String())
 	}
-	for _, want := range []string{"Deleted at source", "2026-11-27T02:00:00Z", "Retained deleted reply"} {
+	for _, want := range []string{" · Deleted from Slack <time", `datetime="2026-11-27T02:00:00Z"`, "Retained deleted reply", "This saved copy is kept."} {
 		if !strings.Contains(w.Body.String(), want) {
 			t.Fatalf("missing %q in %s", want, w.Body.String())
 		}
 	}
-	if strings.Count(w.Body.String(), "Deleted at source") != 1 {
+	if strings.Contains(w.Body.String(), "100.000001</") {
+		t.Fatal("raw timestamp shown")
+	}
+	if strings.Count(w.Body.String(), " · Deleted from Slack <time") != 1 {
 		t.Fatal("label must apply only to deleted message")
 	}
 }

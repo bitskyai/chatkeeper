@@ -112,13 +112,13 @@ jobs:
           name: three-screen-wizard-screenshots
           path: /tmp/help-popovers/three-screen-wizard
           if-no-files-found: error
-      - name: Upload workspace view screenshots
+      - name: Upload Rules and dashboard screenshots
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: workspace-view-screenshots
-          path: /tmp/help-popovers/workspace-view
-          if-no-files-found: warn
+          name: rules-dashboard-screenshots
+          path: /tmp/help-popovers/rules-dashboard
+          if-no-files-found: error
   packaging:
     runs-on: ubuntu-latest
     steps:

@@ -55,7 +55,7 @@ func TestSimpleWizardThreeScreens(t *testing.T) {
 		t.Fatal("legacy page")
 	}
 	c.do("POST", "/setup/finish", nil)
-	c.expect("Your threads, kept safe", `data-flow="legacy"`)
+	c.expect("Your threads, kept safe", `data-flow="simple"`, "Edit rule")
 	c.do("GET", "/", nil)
 	c.expect("Your threads, kept safe")
 }
@@ -76,7 +76,7 @@ func TestExistingBrokenConfigStaysOnDashboard(t *testing.T) {
 	jar, _ := cookiejar.New(nil)
 	c := &wizardClient{t: t, base: s.URL, http: &http.Client{Jar: jar}}
 	c.do("GET", "/login?token=synthetic-launch", nil)
-	c.expect("Your threads, kept safe", `data-flow="legacy"`)
+	c.expect("Your threads, kept safe", `data-flow="simple"`, "could not load its settings")
 	c.do("GET", "/setup/", nil)
 	c.expect("Connect Slack", `data-flow="simple"`)
 }

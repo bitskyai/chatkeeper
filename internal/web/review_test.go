@@ -298,7 +298,7 @@ func TestAppViewerOwnsArchiveHandles(t *testing.T) {
 		w := httptest.NewRecorder()
 		a.ServeHTTP(w, r)
 		want := "100.000001"
-		if path == "/view/" {
+		if path != "/view/fixture/CFIXTURE/100.000001" {
 			want = "fixture"
 		}
 		if w.Code != 200 || !strings.Contains(w.Body.String(), want) {

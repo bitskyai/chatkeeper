@@ -360,12 +360,12 @@ func TestWorkflowSettingsToggle(t *testing.T) {
 		f.a.ServeHTTP(w, r)
 		return w
 	}
-	page := send("GET", "/settings/workflow?workspace=fixture", nil)
+	page := send("GET", "/settings/integrations?workspace=fixture", nil)
 	if page.Code != 200 {
 		t.Fatal(page.Code, page.Body.String())
 	}
 	csrf := regexp.MustCompile(`name="csrf" value="([^"]+)"`).FindStringSubmatch(page.Body.String())[1]
-	w := send("POST", "/settings/workflow", url.Values{"csrf": {csrf}, "workspace": {"fixture"}, "enabled": {"true"}, "action": {"save"}})
+	w := send("POST", "/settings/integrations", url.Values{"csrf": {csrf}, "workspace": {"fixture"}, "enabled": {"true"}, "action": {"save"}})
 	if w.Code != http.StatusSeeOther {
 		t.Fatal("toggle", w.Code, w.Body.String())
 	}
@@ -373,13 +373,13 @@ func TestWorkflowSettingsToggle(t *testing.T) {
 	if !strings.Contains(string(b), "workflow_steps: true") {
 		t.Fatal("toggle not saved", string(b))
 	}
-	body := send("GET", "/settings/workflow?workspace=fixture", nil).Body.String()
+	body := send("GET", "/settings/integrations?workspace=fixture", nil).Body.String()
 	for _, want := range []string{"checked", "Archive thread", "Delete thread from Slack", "Search archive", "function_executed", "function_runtime: remote", "Steps from apps", `data-help-key="workflow.confirm"`, "/help/slack/workflow_add_step.png", "What ChatKeeper needs"} {
 		if !strings.Contains(body, want) {
 			t.Fatal("workflow settings page missing", want)
 		}
 	}
-	if !strings.Contains(send("GET", "/settings/", nil).Body.String(), "/settings/workflow?workspace=fixture") {
+	if !strings.Contains(send("GET", "/settings/", nil).Body.String(), "/settings/integrations?workspace=fixture") {
 		t.Fatal("settings does not link workflow steps")
 	}
 	// Steps answer as enabled once the reload restarts capture.

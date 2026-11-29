@@ -5,6 +5,7 @@ package main
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"github.com/bitskyai/chatkeeper/internal/config"
 	"path/filepath"
 	"regexp"
@@ -51,7 +52,10 @@ func (h *harness) tasks() {
 			return "", errors.New("cannot verify dashboard rule facts")
 		}
 		ws := cfg.Workspaces[0].Workspace
-		if !strings.Contains(s, strings.ToLower(ws.Storage)) || (!strings.Contains(s, "🗄") && !strings.Contains(s, "file_cabinet")) {
+		// The folder is named in words; its path is the tooltip.
+		var folder string
+		_ = h.eval(fmt.Sprintf(`[...document.querySelectorAll('[title]')].some(e=>e.title===%q&&/chatkeeper folder/i.test(e.innerText))?'ok':''`, ws.Storage), &folder)
+		if folder != "ok" && !strings.Contains(s, strings.ToLower(ws.Storage)) || (!strings.Contains(s, "🗄") && !strings.Contains(s, "file_cabinet")) {
 			return "", errors.New("dashboard omits actual archive folder or selected reaction")
 		}
 		return "dashboard names who, reaction, channels, destination and delay", nil
@@ -100,6 +104,12 @@ func (h *harness) tasks() {
 	})
 	_ = h.homePage()
 	h.task("T5", func() (string, error) {
+		// The inline controls live on the Rules sentence (design §2.2); the
+		// dashboard shows the sentence with Edit rule (§5). Opening Rules is
+		// one of the task's clicks.
+		if !h.rules() {
+			return h.unavailable("Rules page")
+		}
 		if !h.has("button", "Channels") {
 			return h.unavailable("inline channel picker")
 		}
@@ -145,6 +155,9 @@ func (h *harness) tasks() {
 	})
 	_ = h.homePage()
 	h.task("T6", func() (string, error) {
+		if !h.rules() {
+			return h.unavailable("Rules page")
+		}
 		if !h.has("button", "you") {
 			return h.unavailable("owner picker")
 		}
@@ -205,10 +218,14 @@ func (h *harness) rules() bool {
 	if strings.EqualFold(strings.TrimSpace(h.heading()), "Rules") {
 		return true
 	}
-	if !h.has("link", "Rules") {
-		return false
+	// The dashboard opens a workspace's Rules page from its rule sentence
+	// with "Edit rule" (design §5); a link named Rules is accepted too.
+	for _, label := range []string{"Rules", "Edit rule"} {
+		if h.has("link", label) {
+			return h.click("link", label) == nil
+		}
 	}
-	return h.click("link", "Rules") == nil
+	return false
 }
 func (h *harness) heading() string {
 	var s string

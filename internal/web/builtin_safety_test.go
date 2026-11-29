@@ -32,10 +32,10 @@ func (f *builtinFixture) posts(method, name string) int {
 func (f *builtinFixture) post(v url.Values) *http.Response {
 	f.t.Helper()
 	send := f.session()
-	page := send("GET", "/settings/workflow?workspace=fixture", nil)
+	page := send("GET", "/settings/integrations?workspace=fixture", nil)
 	v.Set("csrf", csrfOf(f.t, page.Body.String()))
 	v.Set("workspace", "fixture")
-	return send("POST", "/settings/workflow", v).Result()
+	return send("POST", "/settings/integrations", v).Result()
 }
 
 func ownerReaction(name string) []any {
@@ -180,7 +180,7 @@ func TestBuiltinBrake(t *testing.T) {
 			f.react("white_check_mark", "UOWNER", true)
 			f.react("wastebasket", "UOWNER", true)
 			f.waitRun("held", stepIs(stepDelete, statusHeld))
-			body := f.session()("GET", "/settings/workflow?workspace=fixture", nil).Body.String()
+			body := f.session()("GET", "/settings/integrations?workspace=fixture", nil).Body.String()
 			for _, want := range []string{"1 threads are queued for deletion.", `value="brake_delete">Delete them`, `value="brake_keep">Keep them all`} {
 				if !strings.Contains(body, want) {
 					t.Fatal("brake decision missing", want)
@@ -221,7 +221,7 @@ func TestBuiltinMarkerKeepDeleteNow(t *testing.T) {
 			if !r.Steps[stepDelete].Marked || f.posts("reactions.add", "hourglass_flowing_sand") != 1 {
 				t.Fatal("marker not shown", r.Steps[stepDelete], f.fake.Posts())
 			}
-			body := f.session()("GET", "/settings/workflow?workspace=fixture", nil).Body.String()
+			body := f.session()("GET", "/settings/integrations?workspace=fixture", nil).Body.String()
 			if !strings.Contains(body, `value="run_keep">Keep in Slack`) || !strings.Contains(body, `value="run_delete_now">Delete now`) {
 				t.Fatal("pending row has no actions")
 			}

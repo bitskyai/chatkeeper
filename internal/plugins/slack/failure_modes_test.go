@@ -185,7 +185,7 @@ func TestArchiveRecordsPerItemGaps(t *testing.T) {
 				t.Fatal("unreadable file was fetched")
 			}
 			page := p.view(t)
-			if !strings.Contains(page, "Not captured") || !strings.Contains(page, "with files") {
+			if !strings.Contains(page, "Not saved") || !strings.Contains(page, "with files") {
 				t.Fatal(page)
 			}
 			if tc.name == "author missing scope" && (!strings.Contains(page, "Profile author") || !strings.Contains(page, "Fix: add users:read")) {

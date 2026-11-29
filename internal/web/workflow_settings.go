@@ -19,12 +19,6 @@ import (
 
 var workflowSettingsTemplate = template.Must(template.Must(adminPages.Clone()).ParseFS(templates, "templates/workflow-settings.html"))
 
-// gate is one delete precondition shown next to the Delete step.
-type gate struct {
-	Label string
-	OK    bool
-}
-
 type workflowSettingsPage struct {
 	CSRF, Workspace, Error, Notice, Platform string
 	ExportDir, DefaultExportDir              string
@@ -45,7 +39,6 @@ type workflowSettingsPage struct {
 	NotifyEnabled, NotifyReply bool
 	NotifyReaction, Undo       string
 	DeleteEnabled              bool
-	Gates                      []gate
 	Runs                       []runRow
 	AutoChannels               bool
 	ChannelChoices             []channelChoice
@@ -168,14 +161,6 @@ func (a *App) fillBuiltin(pg *workflowSettingsPage, entry config.Entry, setup pl
 	pg.SaveEnabled, pg.SaveFormat, pg.SaveFolder = wf.SaveFile.Enabled, wf.SaveFile.Format, wf.SaveFile.Folder
 	pg.NotifyEnabled, pg.NotifyReaction, pg.NotifyReply = wf.Notify.Enabled, wf.Notify.Reaction, wf.Notify.Reply
 	pg.DeleteEnabled, pg.Undo = wf.Delete.Enabled, strconv.FormatFloat(wf.Delete.Undo.Minutes(), 'f', -1, 64)
-	approval := ws.CleanupApproval()
-	token, _, _ := a.Secrets.Get(ws.Cleanup.TokenEnv)
-	pg.Gates = []gate{
-		{"Cleanup turned on", ws.Cleanup.Enabled},
-		{"Cleanup owners chosen", len(approval.Owners) > 0},
-		{"Delete-approval reaction set" + reactionList(approval.Reactions), len(approval.Reactions) > 0},
-		{"Deletion credential saved", token != ""},
-	}
 	pg.Runs = a.recentRuns(a.ctx, running, 20)
 	for i := range pg.Runs {
 		if pg.Runs[i].Pending {
@@ -191,13 +176,6 @@ func (a *App) fillBuiltin(pg *workflowSettingsPage, entry config.Entry, setup pl
 			pg.ScopeNote = note
 		}
 	}
-}
-
-func reactionList(names []string) string {
-	if len(names) == 0 {
-		return ""
-	}
-	return " (:" + strings.Join(names, ":, :") + ":)"
 }
 
 // matchMode is the trigger's effective match mode.
@@ -294,7 +272,7 @@ func (a *App) workflowSettings(w http.ResponseWriter, r *http.Request, csrf stri
 				render(http.StatusBadRequest)
 				return
 			}
-			http.Redirect(w, r, "/settings/workflow?"+url.Values{"workspace": {ws.ID}, "decided": {decision}, "n": {strconv.Itoa(n)}}.Encode(), http.StatusSeeOther)
+			http.Redirect(w, r, r.URL.Path+"?"+url.Values{"workspace": {ws.ID}, "decided": {decision}, "n": {strconv.Itoa(n)}}.Encode(), http.StatusSeeOther)
 			return
 		case "run_keep", "run_delete_now":
 			k := pluginapi.Key{Channel: r.FormValue("channel"), RootTS: r.FormValue("root")}
@@ -303,7 +281,7 @@ func (a *App) workflowSettings(w http.ResponseWriter, r *http.Request, csrf stri
 				render(http.StatusBadRequest)
 				return
 			}
-			http.Redirect(w, r, "/settings/workflow?"+url.Values{"workspace": {ws.ID}, "run": {strings.TrimPrefix(action, "run_")}}.Encode(), http.StatusSeeOther)
+			http.Redirect(w, r, r.URL.Path+"?"+url.Values{"workspace": {ws.ID}, "run": {strings.TrimPrefix(action, "run_")}}.Encode(), http.StatusSeeOther)
 			return
 		}
 		if pg.Managed {
@@ -320,7 +298,7 @@ func (a *App) workflowSettings(w http.ResponseWriter, r *http.Request, csrf stri
 				return
 			}
 			q := url.Values{"workspace": {ws.ID}, "moved": {strconv.Itoa(n)}, "old": {ws.Storage}}
-			http.Redirect(w, r, "/settings/workflow?"+q.Encode(), http.StatusSeeOther)
+			http.Redirect(w, r, r.URL.Path+"?"+q.Encode(), http.StatusSeeOther)
 			return
 		}
 		raw, msg := a.workflowForm(r, *entry, &pg)
@@ -336,7 +314,7 @@ func (a *App) workflowSettings(w http.ResponseWriter, r *http.Request, csrf stri
 		}
 		_ = a.Manager.Reload()
 		a.reconcileBuiltin()
-		http.Redirect(w, r, "/settings/workflow?workspace="+url.QueryEscape(ws.ID)+"&saved=1", http.StatusSeeOther)
+		http.Redirect(w, r, r.URL.Path+"?workspace="+url.QueryEscape(ws.ID)+"&saved=1", http.StatusSeeOther)
 		return
 	}
 	if r.FormValue("saved") == "1" {
@@ -393,6 +371,11 @@ func (a *App) workflowForm(r *http.Request, entry config.Entry, pg *workflowSett
 	if wf == nil {
 		wf = map[string]any{}
 	}
+	// Switching to the built-in steps never turns their Delete on: that
+	// needs the consent on Rules and starts a new delete epoch there.
+	if del, ok := wf["delete"].(map[string]any); ok && mode == pluginapi.WorkflowBuiltin && !ws.Builtin() {
+		del["enabled"] = false
+	}
 	wf["mode"] = mode
 	raw["workflow"] = wf
 	if r.FormValue("builtin_form") != "1" {
@@ -443,17 +426,15 @@ func (a *App) workflowForm(r *http.Request, entry config.Entry, pg *workflowSett
 	// Steps.
 	pg.SaveEnabled, pg.SaveFormat, pg.SaveFolder = r.FormValue("save_enabled") == "true", r.FormValue("save_format"), strings.TrimSpace(r.FormValue("save_folder"))
 	pg.NotifyEnabled, pg.NotifyReaction, pg.NotifyReply = r.FormValue("notify_enabled") == "true", strings.Trim(strings.TrimSpace(r.FormValue("notify_reaction")), ":"), r.FormValue("notify_reply") == "true"
-	pg.DeleteEnabled, pg.Undo = r.FormValue("delete_enabled") == "true", strings.TrimSpace(r.FormValue("undo_minutes"))
+	// Delete is set on Rules only, behind its consent: what is posted here
+	// for it is ignored and the current settings are kept.
+	pg.DeleteEnabled = ws.Workflow.Delete.Enabled
 	format, ok := config.WorkflowFormats[pg.SaveFormat]
 	if !ok {
 		return nil, "Choose a file format: markdown, json or text."
 	}
 	if !config.ValidFolderTemplate(pg.SaveFolder) {
 		return nil, "The subfolder must be a relative path of up to 4 folders without “..”, for example {channel}/{yyyy}-{mm}."
-	}
-	undo, e := strconv.ParseFloat(pg.Undo, 64)
-	if e != nil || undo < 0 || undo > config.MaxUndoMinutes {
-		return nil, "The undo window must be between 0 and 1440 minutes."
 	}
 	if pg.NotifyEnabled && pg.NotifyReaction == "" && !pg.NotifyReply {
 		return nil, "Notify needs a reaction, a reply, or both."
@@ -464,17 +445,8 @@ func (a *App) workflowForm(r *http.Request, entry config.Entry, pg *workflowSett
 	if pg.NotifyEnabled && pg.NotifyReply && pg.DeleteEnabled {
 		return nil, "Reply in thread cannot be combined with Delete: the reply would be archived and deleted too. Use a notify reaction instead."
 	}
-	if pg.DeleteEnabled && !ws.Cleanup.Enabled {
-		return nil, "Turn on cleanup in Settings > Cleanup (owners, delete-approval reaction and deletion token) before turning on Delete."
-	}
 	wf["save_file"] = map[string]any{"enabled": pg.SaveEnabled, "format": format, "folder": pg.SaveFolder}
 	wf["notify"] = map[string]any{"enabled": pg.NotifyEnabled, "reaction": pg.NotifyReaction, "reply": pg.NotifyReply}
-	// Keep delete settings the form does not show (marker, in_thread).
-	del, _ := wf["delete"].(map[string]any)
-	if del == nil {
-		del = map[string]any{}
-	}
-	del["enabled"], del["undo_minutes"] = pg.DeleteEnabled, undo
-	wf["delete"] = del
+	// wf["delete"] is kept exactly as it is.
 	return raw, ""
 }

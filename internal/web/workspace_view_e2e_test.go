@@ -14,22 +14,27 @@ import (
 	"github.com/chromedp/chromedp"
 )
 
-// TestBrowserWorkspaceView drives the pipeline workspace card (Settings and
-// Dashboard), the background Check now panel and the Workflow page's channel
-// picker and Recent runs. With CHATKEEPER_E2E_ARTIFACTS set, screenshots are
-// saved under workspace-view/ there.
-func TestBrowserWorkspaceView(t *testing.T) {
+// TestBrowserRulesAndDashboard drives the dashboard (status word, the rule
+// sentence, recent rows as sentences) and the Rules page (inline controls,
+// delete toggle with consent), on a desktop and a narrow window. With
+// CHATKEEPER_E2E_ARTIFACTS set, screenshots are saved under rules-dashboard/.
+func TestBrowserRulesAndDashboard(t *testing.T) {
 	if os.Getenv("CHATKEEPER_E2E") != "1" {
 		t.Skip("set CHATKEEPER_E2E=1 to run headless Chrome")
 	}
-	f := newBuiltinFixture(t, `{save_file: {enabled: true, format: md, folder: "{channel}/{yyyy}-{mm}"}, notify: {enabled: true, reaction: inbox_tray}, delete: {enabled: false, undo_minutes: 10}}`)
+	f := newBuiltinFixtureWith(t, "{mode: builtin, save_file: {enabled: true, format: markdown}, notify: {enabled: true, reaction: inbox_tray}, delete: {enabled: true, undo_minutes: 10, in_thread: true}}", func(f *builtinFixture) {
+		ownerToken(t, f)
+		f.trigger = "{reactions: [white_check_mark], match: any, who: owner, owners: [UOWNER]}"
+		f.cleanup = "{enabled: true, token_env: WORKFLOW_DELETE_TOKEN, scope: thread, min_age_hours: 0, allow_zero_age: true, approval: {who: owner, owners: [UOWNER], reactions: [white_check_mark]}}"
+	})
+	f.arm()
 	f.react("white_check_mark", "UOWNER", true)
-	f.waitRun("notified", stepIs(stepNotify, statusDone))
+	f.waitRun("scheduled", stepIs(stepDelete, statusScheduled))
 	server := httptest.NewServer(f.a)
 	defer server.Close()
 	dir := ""
 	if base := os.Getenv("CHATKEEPER_E2E_ARTIFACTS"); base != "" {
-		dir = filepath.Join(base, "workspace-view")
+		dir = filepath.Join(base, "rules-dashboard")
 		if e := os.MkdirAll(dir, 0o755); e != nil {
 			t.Fatal(e)
 		}
@@ -59,13 +64,13 @@ func TestBrowserWorkspaceView(t *testing.T) {
 				run(browserEvaluate(`document.body.innerText`, &s))
 				return s
 			}
-			capture := func(name, selector string) {
+			capture := func(name string) {
 				t.Helper()
 				if dir == "" {
 					return
 				}
 				var b []byte
-				run(browserCapture(&b, chromedp.Screenshot(chromedp.CSS(selector))))
+				run(browserCapture(&b, chromedp.FullScreenshot(90)))
 				if e := os.WriteFile(filepath.Join(dir, size.name+"-"+name+".png"), b, 0o644); e != nil {
 					t.Fatal(e)
 				}
@@ -78,78 +83,69 @@ func TestBrowserWorkspaceView(t *testing.T) {
 					t.Error(where, "scrolls horizontally at", size.w)
 				}
 			}
+			clean := func(where string) {
+				t.Helper()
+				if m := banned.FindString(text()); m != "" {
+					t.Errorf("%s shows %q", where, m)
+				}
+			}
 			run(chromedp.Navigate(f.a.LaunchURL(server.URL)), chromedp.Poll[chromedp.Void](`document.querySelector('h1') !== null`))
 
-			// Settings card follows the pipeline.
-			run(chromedp.Navigate(server.URL+"/settings/"), has("Workflow"), has("Edit workflow"), has("Recent runs"), has("#fixture · Release notes"))
+			// Dashboard: one glance.
+			run(chromedp.Navigate(server.URL+"/"), has("Working · instant"), has("Edit rule"), has("“Release notes”"), has("Saved ✓"))
 			body := text()
-			for _, want := range []string{"Trigger", ":white_check_mark:", "Archive", "Save thread file", "On · markdown", "Notify", "react :inbox_tray:", "Delete from Slack", "Off", "Archive · done", "Save · done", "Notify · done", "Delete · skipped", "Live events connected · backup check every 2 minutes", "Technical log"} {
+			wants := []string{"When you", "react with ✅", "in #fixture", "ChatKeeper saves the whole thread to", "and deletes it from Slack after 10 minutes", "Saved ✓", "File ✓", "Open saved copy", "Home\nSearch\nLogs\nSettings"}
+			if size.name == "desktop" {
+				// The first pass sees the pending delete; it then turns
+				// delete off and on, which keeps that thread.
+				wants = append(wants, "Deleting in", "Keep in Slack")
+			}
+			for _, want := range wants {
 				if !strings.Contains(body, want) {
-					t.Errorf("settings card misses %q", want)
+					t.Errorf("dashboard misses %q", want)
 				}
 			}
-			for _, bad := range []string{"CFIXTURE / ", "2m0s", "(@)", "archived or updated", "1 channels"} {
-				if strings.Contains(body, bad) {
-					t.Errorf("settings card shows %q", bad)
+			for _, gone := range []string{"Check now", "Technical log", "Recent runs"} {
+				if strings.Contains(body, gone) {
+					t.Errorf("dashboard still shows %q", gone)
 				}
 			}
-			var logOpen bool
-			run(browserEvaluate(`document.querySelector('details.techlog').open`, &logOpen))
-			if logOpen {
-				t.Error("technical log should start collapsed")
-			}
-			noOverflow("settings")
-			capture("settings-card", "#workspace-fixture")
-
-			// Check now runs in the background and the panel refreshes itself.
-			run(chromedp.Evaluate[chromedp.Void](`window.checkSwaps = 0; document.addEventListener('htmx:afterSwap', e => { if (e.detail.target.id === 'check-fixture') window.checkSwaps++; });`),
-				chromedp.Click(chromedp.CSS(`#workspace-fixture form[action="/settings/check"] button`)),
-				chromedp.Poll[chromedp.Void](`window.checkSwaps > 0 && !document.querySelector('#check-fixture .running') && document.querySelector('#check-fixture').innerText.includes('Check now results')`), has("What this means"), has("How capture works now"))
-			body = text()
-			if strings.Contains(body, "still running") {
-				t.Error("check panel stayed stale")
-			}
-			if !strings.Contains(body, "#fixture · app is a member · ") {
-				t.Error("check panel lacks the channel step", body)
-			}
-			capture("check-now", "main")
-
-			// Dashboard shows the same card.
-			run(chromedp.Navigate(server.URL+"/"), has("Recent runs"), has("#fixture · Release notes"))
+			clean("dashboard")
 			noOverflow("dashboard")
-			capture("dashboard", "main")
+			capture("dashboard")
 
-			// Workflow page: channel picker by name, owners without "(@)", runs readable.
-			run(chromedp.Navigate(server.URL+"/settings/workflow?workspace=fixture"), has("All channels the app is in"), has("#fixture-other"), has("invite the app first"), has("Recent runs"))
-			body = text()
-			for _, bad := range []string{"(@)", "CFIXTURE /", "1000000000.000001", "list channel ids"} {
-				if strings.Contains(body, bad) {
-					t.Errorf("workflow page shows %q", bad)
-				}
+			// Rules from Edit rule.
+			var edit string
+			run(browserEvaluate(`[...document.querySelectorAll('a')].find(a => a.innerText.trim() === 'Edit rule').getAttribute('href')`, &edit))
+			if edit != "/rules?workspace=fixture" {
+				t.Fatalf("Edit rule goes to %q", edit)
 			}
-			var broken int
-			run(browserEvaluate(`[...document.querySelectorAll('img[data-emoji]')].filter(i => i.complete && i.naturalWidth === 0).length`, &broken))
-			if broken > 0 {
-				t.Errorf("%d broken emoji images", broken)
+			run(chromedp.Navigate(server.URL+edit), chromedp.Poll[chromedp.Void](`document.querySelector('h1')?.innerText === 'Rules'`), has("More options"))
+			clean("rules")
+			noOverflow("rules")
+			capture("rules")
+			run(chromedp.Click(chromedp.CSS(`details[data-pop=who] > summary`)), has("You and these people"), has("Anyone"))
+			capture("rules-who")
+			run(chromedp.Click(chromedp.CSS(`details[data-pop=who] > summary`)), chromedp.Click(chromedp.CSS(`details[data-pop=channels] > summary`)), has("All channels ChatKeeper is in"), has("#fixture-other"), has("ChatKeeper joins it"))
+			capture("rules-channels")
+			run(chromedp.Click(chromedp.CSS(`details[data-pop=channels] > summary`)))
+			// Delete off at once; on only after the consent.
+			run(chromedp.Click(chromedp.CSS(`[data-delete-switch]`)), has("and leaves it in Slack."), has("Saved."))
+			if ws := f.workspace(); ws.Workflow.Delete.Enabled {
+				t.Error("toggle did not turn delete off")
 			}
-			noOverflow("workflow")
-			capture("workflow-channels", ".channel-picker")
-			capture("workflow-runs", "table.runs")
+			run(chromedp.Click(chromedp.CSS(`[data-delete-switch]`)), has("ChatKeeper saves each thread you mark, then deletes it from Slack after 10 minutes."))
+			noOverflow("consent")
+			capture("rules-consent")
+			run(chromedp.Click(chromedp.CSS(`[data-consent-continue]`)), has("Delete is on."), has("and deletes it from Slack after"))
+			if ws := f.workspace(); !deleteOn(ws) {
+				t.Error("consent did not turn delete on")
+			}
+			run(chromedp.Click(chromedp.CSS(`#more-options > summary`)), has("Also save a thread file"))
+			capture("rules-more")
 
-			// Choosing one channel by name saves its id.
-			run(chromedp.Click(chromedp.CSS(`input[name=channel_mode][value=list]`)))
-			var checked bool
-			run(browserEvaluate(`document.querySelector('input[name=channels][value=CFIXTURE]').checked`, &checked))
-			if !checked {
-				run(chromedp.Click(chromedp.CSS(`input[name=channels][value=CFIXTURE]`)))
-			}
-			if _, e := chromedp.RunResponse(ctx, chromedp.Click(chromedp.CSS(`button[value=save]`))); e != nil {
-				t.Fatal(e)
-			}
-			run(has("Saved."))
-			if ws := f.workspace(); ws.AutoChannels || len(ws.Channels) != 1 || ws.Channels[0] != "CFIXTURE" {
-				t.Errorf("channel picker saved %v %v", ws.AutoChannels, ws.Channels)
-			}
+			// Logs holds the technical parts.
+			run(chromedp.Navigate(server.URL+"/logs/"), has("Check now"), has("Technical log"))
 		})
 	}
 }
