@@ -1,0 +1,67 @@
+{
+  "schema": "chatkeeper.thread.v1",
+  "platform": "chat",
+  "workspace": "fixture",
+  "team_id": "TFIXTURE",
+  "channel": "CFIXTURE",
+  "root_ts": "1000000000.000001",
+  "title": "Deploy notes",
+  "permalink": "https://chat.example/archives/CFIXTURE/p1000000000000001",
+  "archive_link": "http://127.0.0.1:8787/view/fixture/CFIXTURE/1000000000.000001",
+  "exported_at": "2023-11-14T22:13:20Z",
+  "message_count": 3,
+  "participants": [
+    {
+      "id": "UAFIXTURE",
+      "name": "Ada"
+    },
+    {
+      "id": "UBFIXTURE",
+      "name": "Bo"
+    }
+  ],
+  "messages": [
+    {
+      "ts": "1000000000.000001",
+      "time": "2001-09-09T01:46:40Z",
+      "root": true,
+      "author_id": "UAFIXTURE",
+      "author": "Ada",
+      "text": "Deploy notes\nsecond line",
+      "reactions": [
+        {
+          "name": "tv",
+          "count": 2
+        }
+      ]
+    },
+    {
+      "ts": "1000000060.000002",
+      "time": "2001-09-09T01:47:40Z",
+      "root": false,
+      "author_id": "UBFIXTURE",
+      "author": "Bo",
+      "text": "reply xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+      "reactions": []
+    },
+    {
+      "ts": "1000000060.000003",
+      "time": "2001-09-09T01:47:40Z",
+      "root": false,
+      "author_id": "UAFIXTURE",
+      "author": "Ada",
+      "text": "reply xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+      "reactions": []
+    }
+  ],
+  "files": [
+    {
+      "id": "FFIXTURE",
+      "name": "notes.txt",
+      "size": 5,
+      "sha256": "abc",
+      "archive_path": "files/FFIXTURE"
+    }
+  ],
+  "truncated": false
+}

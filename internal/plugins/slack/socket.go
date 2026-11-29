@@ -68,6 +68,12 @@ func (s *Session) listen(ctx context.Context, sink pluginapi.EventSink) error {
 		if kind == "disconnect" {
 			return nil
 		}
+		if kind == "interactive" {
+			// Confirmation clicks have their own queue: the step pool may be
+			// full, and an acknowledged click must never be lost.
+			s.queueClick(ctx, envelope["payload"])
+			continue
+		}
 		if kind != "events_api" {
 			continue
 		}
@@ -76,6 +82,10 @@ func (s *Session) listen(ctx context.Context, sink pluginapi.EventSink) error {
 			Event  pluginapi.Message `json:"event"`
 		}
 		if json.Unmarshal(envelope["payload"], &payload) != nil || payload.TeamID != s.team {
+			continue
+		}
+		if str(payload.Event["type"]) == "function_executed" {
+			s.spawnStep(ctx, payload.Event)
 			continue
 		}
 		event := Event(payload.Event)
@@ -91,6 +101,10 @@ func (s *Session) Start(ctx context.Context, sink pluginapi.EventSink) error {
 	if s.appToken == "" {
 		return pluginapi.ErrUnsupported
 	}
+	// Recovery (load, re-arm, expire) finishes before any event is read, so
+	// a new confirmation can never overwrite records not yet loaded.
+	s.recoverPending(context.WithoutCancel(ctx))
+	go s.sweepTokens(ctx)
 	delay := time.Second
 	for ctx.Err() == nil {
 		e := s.listen(ctx, sink)

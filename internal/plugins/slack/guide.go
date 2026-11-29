@@ -27,7 +27,17 @@ const (
 	HelpSocketMode    = "socket_mode"
 	HelpInviteBot     = "invite_bot"
 	HelpFindAdmin     = "find_admin"
+
+	HelpWorkflowEnable  = "workflow.enable_steps"
+	HelpWorkflowNew     = "workflow.new_workflow"
+	HelpWorkflowAddStep = "workflow.add_step"
+	HelpWorkflowOutputs = "workflow.use_outputs"
+	HelpWorkflowPublish = "workflow.publish"
+	HelpWorkflowConfirm = "workflow.confirm"
 )
+
+// workflowHelp is the help shown on Settings > Workflow steps, in order.
+var workflowHelp = []string{HelpWorkflowEnable, HelpWorkflowNew, HelpWorkflowAddStep, HelpWorkflowConfirm, HelpWorkflowOutputs, HelpWorkflowPublish}
 
 // scopeWhy explains every scope ChatKeeper asks for in one plain sentence.
 // TestPermissionsCoverManifest fails when a manifest or required scope has no
@@ -86,6 +96,13 @@ func (Plugin) Permissions() []pluginapi.PermissionGroup {
 		}, Help: []string{HelpAppToken, HelpSocketMode}},
 		{Feature: "Custom emoji", Summary: "Optional. Included in the manifest.", Permissions: botPerms("emoji:read")},
 		{Feature: "Delete ChatKeeper's own posts", Summary: "Optional cleanup. Uses the bot token; chat:write is included in the manifest.", Permissions: botPerms("chat:write"), Help: []string{HelpBotScopes, HelpInstallApp}},
+		{Feature: "Workflow steps", Summary: "Optional. Adds ChatKeeper steps to Slack Workflow Builder (paid plans). Turn it on in Settings > Workflow steps and replace the app manifest with the one shown there.", Permissions: []pluginapi.Permission{
+			{Name: "function_executed", Where: "Event Subscriptions (bot events)", Why: "Receive each workflow step run over the live connection."},
+			{Name: "Interactivity", Where: "Interactivity & Shortcuts", Why: "Receive the Confirm and Cancel clicks on ChatKeeper's confirmation messages."},
+			{Name: "chat:write", Where: whereBot, Why: scopeWhy["chat:write"] + " Also sends the person running a step a confirmation message."},
+			{Name: "channels:read", Where: whereBot, Why: "Check that the person who confirms is a member of the thread's public channel."},
+			{Name: "groups:read", Where: whereBot, Why: "Check that the person who confirms is a member of the thread's private channel."},
+		}, Help: []string{HelpWorkflowEnable, HelpWorkflowConfirm}},
 		{Feature: "Delete other people's posts", Summary: "Optional cleanup. Needs a User OAuth Token (xoxp-) from a workspace admin or owner. Not in the manifest; add these by hand only if you want it.", Permissions: user, Help: []string{HelpFindAdmin, HelpUserScopes, HelpInstallApp, HelpCopyUserToken}},
 	}
 }
@@ -226,6 +243,62 @@ func (Plugin) HelpTopics() []pluginapi.HelpTopic {
 			},
 			Mistakes: []string{
 				"A **Channel Manager** is not a workspace admin; their token cannot delete other people's posts.",
+			}},
+		{Key: HelpWorkflowEnable, Title: "Add the workflow steps to your Slack app", Image: "workflow_manifest.png", Illustration: true,
+			Alt: "Illustration: Slack's App Manifest page with the manifest editor (1) and the Save Changes button (2) highlighted.",
+			Steps: []string{
+				"Open **api.slack.com/apps** and choose your ChatKeeper app.",
+				"Click **App Manifest** in the left menu, select everything in the editor and paste the manifest from this page (**App manifest with workflow steps (YAML)**).",
+				"Click **Save Changes**. If a yellow banner asks, click **Reinstall to Workspace** and **Allow**.",
+				"Check **Event Subscriptions**: **function_executed** is listed under bot events, and **Socket Mode** is on.",
+			},
+			Mistakes: []string{
+				"Workflow steps need a paid Slack plan: on the Free plan Slack rejects a manifest with **functions**.",
+				"Steps run only while ChatKeeper is running with its app-level token (xapp-).",
+			}},
+		{Key: HelpWorkflowNew, Title: "Start a workflow from an emoji reaction", Image: "workflow_new.png", Illustration: true,
+			Alt: "Illustration: Workflow Builder's Choose an event list with When an emoji reaction is used (1) and the Save button (2) highlighted.",
+			Steps: []string{
+				"In Slack click **Tools** (or **More**) > **Workflows** > **New** > **Build Workflow**.",
+				"Click **Choose an event** > **When an emoji reaction is used**.",
+				"Pick the channel ChatKeeper captures and the emoji (for example **:tv:**), then **Save**.",
+			}},
+		{Key: HelpWorkflowAddStep, Title: "Add a ChatKeeper step", Image: "workflow_add_step.png", Illustration: true,
+			Alt: "Illustration: the Steps panel with ChatKeeper's Export thread step (1), its Message link set to Link to message (2) and Person running the workflow set to Person who reacted (3).",
+			Steps: []string{
+				"Click **Add steps** and search **ChatKeeper** (listed under **Custom** or **Steps from apps**).",
+				"Choose the step, for example **Export thread**.",
+				"In **Message link** click **{} Insert a variable** and choose the trigger's **Link to message** (or the message reacted to).",
+				"In **Person running the workflow** insert **Person who reacted**. Click **Save**.",
+			},
+			Mistakes: []string{
+				"Leaving **Person running the workflow** empty: ChatKeeper has no one to ask, so the step fails.",
+			}},
+		{Key: HelpWorkflowConfirm, Title: "Confirm a ChatKeeper step in Slack", Image: "workflow_confirm.png", Illustration: true,
+			Alt: "Illustration: a direct message from ChatKeeper asking to confirm a workflow step, with the Confirm button highlighted.",
+			Steps: []string{
+				"When the workflow runs, the person in **Person running the workflow** gets a direct message from **ChatKeeper**.",
+				"Click **Confirm** (or **Delete thread** for a delete) within 10 minutes. Click **Cancel** if you did not start this workflow.",
+				"ChatKeeper checks that you are a member of the thread's channel, then runs the step. The workflow continues by itself.",
+				"Your click also approves this workflow run's other ChatKeeper steps in the same channel for 24 hours. Deleting always asks again.",
+			},
+			Mistakes: []string{
+				"Someone else clicking the buttons: only the person named in the step can confirm.",
+				"Not a member of the channel: join it first, or ChatKeeper refuses to share or delete its threads.",
+			}},
+		{Key: HelpWorkflowOutputs, Title: "Use ChatKeeper outputs in the next step", Image: "workflow_outputs.png", Illustration: true,
+			Alt: "Illustration: Google Sheets Add a spreadsheet row with the Insert a variable menu listing ChatKeeper's outputs such as Title and Thread link.",
+			Steps: []string{
+				"Add the next step, for example Google Sheets **Add a spreadsheet row** or **Send a message to a channel**.",
+				"In any text field click **{} Insert a variable** and pick a ChatKeeper output, for example **Thread Markdown**, **Title**, **Thread link** or **Message count**.",
+				"For long threads, also insert **Full JSON link**: text outputs keep the first messages when **Truncated** is true.",
+			}},
+		{Key: HelpWorkflowPublish, Title: "Publish and test", Image: "workflow_publish.png", Illustration: true,
+			Alt: "Illustration: the workflow's Publish button (1) and its Activity list with a completed Export thread step (2).",
+			Steps: []string{
+				"Click **Publish**. React with the emoji on a message in that channel.",
+				"Confirm the direct message from ChatKeeper.",
+				"Open the workflow > **Activity** to see each step. A ChatKeeper error message says what to fix.",
 			}},
 	}
 }

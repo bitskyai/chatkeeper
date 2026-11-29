@@ -231,3 +231,74 @@ func (s *Store) Prune(prefix string, keep ...string) error {
 	}
 	return nil
 }
+
+// Names lists locally stored credential names starting with prefix.
+func (s *Store) Names(prefix string) ([]string, error) {
+	s.mu.Lock()
+	refs, err := s.backends()
+	s.mu.Unlock()
+	if err != nil {
+		return nil, err
+	}
+	out := []string{}
+	for ref := range refs {
+		if strings.HasPrefix(ref, prefix) {
+			out = append(out, ref)
+		}
+	}
+	sort.Strings(out)
+	return out, nil
+}
+
+// vaultPrefix marks plugin-held short-lived secrets in the store.
+const vaultPrefix = "CHATKEEPER_VAULT_"
+
+// Vault scopes plugin secrets to one workspace: names become
+// CHATKEEPER_VAULT_<hash of workspace>_<name>.
+func (s *Store) Vault(workspace string) *Vault {
+	sum := sha256.Sum256([]byte(workspace))
+	return &Vault{store: s, prefix: fmt.Sprintf("%s%x_", vaultPrefix, sum[:8])}
+}
+
+// Vault implements pluginapi.Vault over a Store.
+type Vault struct {
+	store  *Store
+	prefix string
+}
+
+var vaultName = regexp.MustCompile(`^[A-Za-z0-9_]{1,96}$`)
+
+func (v *Vault) Get(name string) (string, error) {
+	if !vaultName.MatchString(name) {
+		return "", errors.New("invalid credential")
+	}
+	value, _, e := v.store.Get(v.prefix + name)
+	return value, e
+}
+func (v *Vault) Set(name, value string) error {
+	if !vaultName.MatchString(name) {
+		return errors.New("invalid credential")
+	}
+	return v.store.Set(v.prefix+name, value)
+}
+func (v *Vault) Delete(name string) error {
+	if !vaultName.MatchString(name) {
+		return errors.New("invalid credential")
+	}
+	return v.store.Delete(v.prefix + name)
+}
+
+// List returns this workspace's vault names starting with prefix.
+func (v *Vault) List(prefix string) ([]string, error) {
+	if prefix != "" && !vaultName.MatchString(prefix) {
+		return nil, errors.New("invalid credential")
+	}
+	all, err := v.store.Names(v.prefix + prefix)
+	if err != nil {
+		return nil, err
+	}
+	for i := range all {
+		all[i] = strings.TrimPrefix(all[i], v.prefix)
+	}
+	return all, nil
+}

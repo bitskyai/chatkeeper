@@ -1,0 +1,628 @@
+package web
+
+import (
+	"context"
+	"crypto/rand"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"github.com/bitskyai/chatkeeper/internal/cleanup"
+	"github.com/bitskyai/chatkeeper/internal/config"
+	"github.com/bitskyai/chatkeeper/internal/core"
+	"github.com/bitskyai/chatkeeper/internal/export"
+	"github.com/bitskyai/chatkeeper/internal/search"
+	"github.com/bitskyai/chatkeeper/internal/storage"
+	"github.com/bitskyai/chatkeeper/pkg/pluginapi"
+	"log/slog"
+	"net"
+	"net/url"
+	"os"
+	"path/filepath"
+	"regexp"
+	"slices"
+	"strings"
+	"time"
+)
+
+// actionTimeout bounds one workflow step; a delete paces its API calls.
+const actionTimeout = 10 * time.Minute
+
+// maxActionJobs bounds concurrently running workflow steps across all
+// workspaces; more are rejected with a "busy" error so a burst of workflow
+// runs cannot exhaust goroutines, API quota or the archive.
+const maxActionJobs = 4
+
+var errBusy = errors.New("ChatKeeper is busy running other workflow steps; retry the workflow in a minute")
+
+// actionHost runs workflow-step actions for one workspace. It owns the
+// goroutine so a delete can suspend capture (stopping the session that
+// received the request) and still report its result.
+type actionHost struct {
+	a  *App
+	id string
+}
+
+func (h actionHost) Dispatch(req pluginapi.ActionRequest, complete pluginapi.ActionComplete) {
+	select {
+	case h.a.actionSlots <- struct{}{}:
+	default:
+		slog.Warn("workflow step rejected: busy", "workspace", h.id, "action", req.Action)
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		defer cancel()
+		complete(ctx, pluginapi.ActionResult{}, errBusy)
+		return
+	}
+	h.a.actionJobs.Add(1)
+	go func() {
+		defer h.a.actionJobs.Done()
+		defer func() { <-h.a.actionSlots }()
+		result, err := pluginapi.ActionResult{}, error(nil)
+		func() {
+			defer func() {
+				if v := recover(); v != nil {
+					err = errors.New("ChatKeeper hit an internal error running this step")
+				}
+			}()
+			ctx, cancel := context.WithTimeout(h.a.ctx, actionTimeout)
+			defer cancel()
+			result, err = h.a.runAction(ctx, h.id, req)
+		}()
+		status := "ok"
+		if _, ok := pluginapi.NeedsConfirmation(err); ok {
+			status = "confirm"
+		} else if err != nil {
+			status = "error"
+		}
+		slog.Info("workflow step result", "workspace", h.id, "action", req.Action, "channel", req.Thread.Channel, "root", req.Thread.RootTS, "status", status, "error", errText(err))
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		defer cancel()
+		complete(ctx, result, err)
+	}()
+}
+
+func errText(e error) string {
+	if e == nil {
+		return ""
+	}
+	return pluginapi.Redact(e.Error())
+}
+
+func (a *App) runAction(ctx context.Context, id string, req pluginapi.ActionRequest) (pluginapi.ActionResult, error) {
+	entry, ok := a.Manager.Entry(id)
+	if !ok {
+		return pluginapi.ActionResult{}, errors.New("this ChatKeeper workspace is not running; check Settings")
+	}
+	if !entry.Workspace.WorkflowSteps {
+		return pluginapi.ActionResult{}, errors.New("workflow steps are turned off in ChatKeeper Settings")
+	}
+	switch req.Action {
+	case pluginapi.ActionExportThread:
+		return a.exportAction(ctx, entry, req)
+	case pluginapi.ActionArchiveThread:
+		return a.archiveAction(ctx, entry, req)
+	case pluginapi.ActionSaveFile:
+		return a.saveFileAction(ctx, entry, req)
+	case pluginapi.ActionDeleteThread:
+		return a.deleteAction(ctx, entry, req)
+	case pluginapi.ActionSearchArchive:
+		return a.searchAction(ctx, entry, req)
+	}
+	return pluginapi.ActionResult{}, errors.New("this step is not supported by this ChatKeeper version; update ChatKeeper")
+}
+
+func validThread(k pluginapi.Key) error {
+	if k.Channel == "" || k.RootTS == "" {
+		return errors.New("no message given: set the step's message link (or channel and message)")
+	}
+	return nil
+}
+
+// configured reports whether the workspace is set to capture channel.
+func configured(ws pluginapi.Workspace, channel string) bool {
+	return ws.AutoChannels || slices.Contains(ws.Channels, channel)
+}
+
+// channelAccess caches one step's membership answers.
+type channelAccess struct {
+	req    pluginapi.ActionRequest
+	ws     pluginapi.Workspace
+	member map[string]bool
+}
+
+func newChannelAccess(ws pluginapi.Workspace, req pluginapi.ActionRequest) *channelAccess {
+	return &channelAccess{req: req, ws: ws, member: map[string]bool{}}
+}
+
+// readable decides whether a step may return content from channel: only to
+// a platform-attested person (VerifiedActor) who is a member of it, public
+// or private. The step's Person input is chosen by whoever built the
+// workflow, and Slack lets guests run workflows ("A guest can only run
+// workflows they have permission to use",
+// https://slack.com/help/articles/202518103), so neither the Person nor a
+// public channel proves the reader may see it. Every unknown answer denies.
+func (c *channelAccess) readable(ctx context.Context, channel string) (bool, error) {
+	if !configured(c.ws, channel) || c.req.Access == nil || c.req.VerifiedActor == "" {
+		return false, nil
+	}
+	if v, ok := c.member[channel]; ok {
+		return v, nil
+	}
+	m, e := c.req.Access.Member(ctx, c.req.VerifiedActor, channel)
+	if e != nil {
+		return false, e
+	}
+	c.member[channel] = m
+	return m, nil
+}
+
+var errAccessUnknown = errors.New("ChatKeeper could not check who may read this channel; try again shortly")
+
+// confirmReader asks the step's person to confirm, once, who is reading.
+func confirmReader(req pluginapi.ActionRequest, prompt string) error {
+	if req.Actor == "" {
+		return errors.New("set the step's Person running the workflow to the person who reacted: ChatKeeper asks them to confirm with one click before it shares archived threads")
+	}
+	return &pluginapi.ConfirmError{Prompt: prompt}
+}
+
+// requireReadable admits a thread step on channel only for a confirmed
+// person who is a member of it, asking the step's person to confirm first.
+func requireReadable(ctx context.Context, ws pluginapi.Workspace, req pluginapi.ActionRequest) error {
+	if !configured(ws, req.Thread.Channel) {
+		return core.ErrNotCaptured
+	}
+	if req.Access == nil {
+		return errAccessUnknown
+	}
+	if req.VerifiedActor == "" {
+		return confirmReader(req, "let this workflow read this thread, from a conversation you are a member of")
+	}
+	ok, e := newChannelAccess(ws, req).readable(ctx, req.Thread.Channel)
+	switch {
+	case e != nil:
+		return errAccessUnknown
+	case !ok:
+		return errors.New("the person who confirmed is not a member of this conversation, so ChatKeeper will not act on it")
+	}
+	return nil
+}
+
+// archiveThread captures the thread now (the step is the trigger) and builds
+// its export from the stored, verified archive.
+func (a *App) archiveThread(ctx context.Context, entry config.Entry, req pluginapi.ActionRequest) (export.Thread, error) {
+	ws := entry.Workspace
+	if e := validThread(req.Thread); e != nil {
+		return export.Thread{}, e
+	}
+	if e := requireReadable(ctx, ws, req); e != nil {
+		return export.Thread{}, e
+	}
+	// requireReadable only admits a confirmed person.
+	if ws.Trigger.Who == "owner" && !slices.Contains(ws.Trigger.Owners, req.VerifiedActor) {
+		return export.Thread{}, errors.New("only the archive owners set in ChatKeeper can archive")
+	}
+	snap, e := a.Manager.ArchiveNow(ctx, ws.ID, req.Thread)
+	if e != nil {
+		return export.Thread{}, e
+	}
+	t, e := export.Build(ctx, ws.ID, snap, entry.Plugin.Content(), a.archiveURL(ws.ID, req.Thread), time.Now())
+	if e != nil {
+		return export.Thread{}, errors.New("ChatKeeper could not read the archived thread")
+	}
+	return t, nil
+}
+
+// exportDir is the workspace's export folder.
+func (a *App) exportDir(ws pluginapi.Workspace) string {
+	if ws.ExportDir != "" {
+		return ws.ExportDir
+	}
+	return filepath.Join(a.opts.Home, "exports", fileSafe(ws.ID))
+}
+
+// writeFile atomically writes a private file at rel inside dir. Every
+// operation goes through an os.Root opened on dir, so no symlink (in a parent
+// folder or planted at the file or temporary name) can make it write outside
+// dir. The temporary file is created exclusively with a random name in the
+// same folder, mode 0600, then renamed over rel; a symlink at rel itself is
+// replaced, never followed.
+func writeFile(dir, rel string, data []byte) (string, error) {
+	rel = filepath.Clean(rel)
+	if !filepath.IsLocal(rel) {
+		return "", errors.New("path escapes the export folder")
+	}
+	if e := os.MkdirAll(dir, 0o700); e != nil {
+		return "", e
+	}
+	root, e := os.OpenRoot(dir)
+	if e != nil {
+		return "", e
+	}
+	defer root.Close()
+	parent := filepath.Dir(rel)
+	if parent != "." {
+		if e := root.MkdirAll(parent, 0o700); e != nil {
+			return "", e
+		}
+	}
+	var suffix [8]byte
+	if _, e := rand.Read(suffix[:]); e != nil {
+		return "", e
+	}
+	tmp := filepath.Join(parent, "."+filepath.Base(rel)+"."+hex.EncodeToString(suffix[:])+".tmp")
+	f, e := root.OpenFile(tmp, os.O_WRONLY|os.O_CREATE|os.O_EXCL|syscallNoFollow, 0o600)
+	if e != nil {
+		return "", e
+	}
+	_, e = f.Write(data)
+	if e == nil {
+		e = f.Sync()
+	}
+	if c := f.Close(); e == nil {
+		e = c
+	}
+	if e == nil {
+		e = root.Rename(tmp, rel)
+	}
+	if e != nil {
+		_ = root.Remove(tmp)
+		return "", e
+	}
+	return filepath.Join(dir, rel), nil
+}
+
+// saveExport writes the full JSON export to the export folder so local tools
+// (or a synced cloud folder) pick it up.
+func (a *App) saveExport(ws pluginapi.Workspace, t export.Thread) (string, error) {
+	return writeFile(a.exportDir(ws), filepath.Join("json", fileSafe(t.Channel), fileSafe(t.RootTS)+".json"), []byte(t.JSON()))
+}
+
+func (a *App) saveFileAction(ctx context.Context, entry config.Entry, req pluginapi.ActionRequest) (pluginapi.ActionResult, error) {
+	format := strings.ToLower(strings.TrimSpace(req.Format))
+	ext := map[string]string{"": ".json", pluginapi.FormatJSON: ".json", pluginapi.FormatMarkdown: ".md", pluginapi.FormatText: ".txt"}[format]
+	if ext == "" {
+		return pluginapi.ActionResult{}, errors.New("format must be json, markdown or text")
+	}
+	sub := ""
+	if f := strings.TrimSpace(req.Folder); f != "" {
+		sub = fileSafe(f)
+		if len(sub) > 80 {
+			sub = sub[:80]
+		}
+	}
+	t, e := a.archiveThread(ctx, entry, req)
+	if e != nil {
+		return pluginapi.ActionResult{}, e
+	}
+	render := map[string]func(export.Thread) string{".json": export.Thread.JSON, ".md": export.Thread.Markdown, ".txt": export.Thread.Text}[ext]
+	data := []byte(render(t))
+	name := suggestedName(t) + " " + fileSafe(t.RootTS) + ext
+	path, e := writeFile(a.exportDir(entry.Workspace), filepath.Join(sub, name), data)
+	if e != nil {
+		return pluginapi.ActionResult{}, errors.New("the thread is archived, but ChatKeeper could not write the file; check the export folder in Settings > Workflow steps")
+	}
+	return pluginapi.ActionResult{Outputs: map[string]any{"file_path": path, "file_name": name, "bytes": len(data), "title": t.Title, "message_count": t.MessageCount, "archive_link": t.ArchiveLink}}, nil
+}
+
+var unsafeName = regexp.MustCompile(`[^A-Za-z0-9._ -]+`)
+
+func fileSafe(s string) string {
+	s = unsafeName.ReplaceAllString(s, "_")
+	for strings.Contains(s, "..") {
+		s = strings.ReplaceAll(s, "..", "_")
+	}
+	s = strings.Trim(s, ". ")
+	if s == "" {
+		return "_"
+	}
+	return s
+}
+
+// suggestedName is "YYYY-MM-DD title", safe as a file name on any system.
+func suggestedName(t export.Thread) string {
+	name := strings.TrimSpace(unsafeName.ReplaceAllString(t.Title, " "))
+	if r := []rune(name); len(r) > 80 {
+		name = strings.TrimSpace(string(r[:80]))
+	}
+	if name == "" {
+		name = "thread " + t.RootTS
+	}
+	if len(t.Messages) > 0 && len(t.Messages[0].Time) >= 10 {
+		name = t.Messages[0].Time[:10] + " " + name
+	}
+	return name
+}
+
+func (a *App) archiveAction(ctx context.Context, entry config.Entry, req pluginapi.ActionRequest) (pluginapi.ActionResult, error) {
+	t, e := a.archiveThread(ctx, entry, req)
+	if e != nil {
+		return pluginapi.ActionResult{}, e
+	}
+	path, e := a.saveExport(entry.Workspace, t)
+	if e != nil {
+		return pluginapi.ActionResult{}, errors.New("the thread is archived, but ChatKeeper could not write its JSON file")
+	}
+	return pluginapi.ActionResult{Outputs: map[string]any{
+		"archive_link":  t.ArchiveLink,
+		"archive_id":    t.Workspace + "/" + t.Channel + "/" + t.RootTS,
+		"thread_link":   t.Permalink,
+		"thread_title":  t.Title,
+		"message_count": t.MessageCount,
+		"json_path":     path,
+	}}, nil
+}
+
+// fit applies the platform's output limit to one rendering.
+func fit(t export.Thread, limit int, render func(export.Thread) string) (string, bool) {
+	if limit <= 0 {
+		return render(t), false
+	}
+	return export.Fit(t, limit, render)
+}
+
+func (a *App) exportAction(ctx context.Context, entry config.Entry, req pluginapi.ActionRequest) (pluginapi.ActionResult, error) {
+	format := strings.ToLower(strings.TrimSpace(req.Format))
+	if format == "" {
+		format = pluginapi.FormatAll
+	}
+	if !slices.Contains([]string{pluginapi.FormatAll, pluginapi.FormatJSON, pluginapi.FormatMarkdown, pluginapi.FormatText}, format) {
+		return pluginapi.ActionResult{}, errors.New("format must be all, json, markdown or text")
+	}
+	t, e := a.archiveThread(ctx, entry, req)
+	if e != nil {
+		return pluginapi.ActionResult{}, e
+	}
+	if _, e := a.saveExport(entry.Workspace, t); e != nil {
+		slog.Warn("workflow export file not written", "workspace", t.Workspace)
+	}
+	out := map[string]any{
+		"thread_json": "", "thread_markdown": "", "thread_text": "",
+		"title":         t.Title,
+		"file_name":     suggestedName(t),
+		"message_count": t.MessageCount,
+		"participants":  t.ParticipantIDs(),
+		"permalink":     t.Permalink,
+		"channel_id":    t.Channel,
+		"root_ts":       t.RootTS,
+		"archive_link":  t.ArchiveLink,
+		"export_link":   t.ArchiveLink + "/export.json",
+	}
+	truncated := false
+	for _, f := range []struct {
+		format, name string
+		render       func(export.Thread) string
+	}{{pluginapi.FormatJSON, "thread_json", export.Thread.JSON}, {pluginapi.FormatMarkdown, "thread_markdown", export.Thread.Markdown}, {pluginapi.FormatText, "thread_text", export.Thread.Text}} {
+		if format != pluginapi.FormatAll && format != f.format {
+			continue
+		}
+		s, cut := fit(t, req.OutputLimit, f.render)
+		out[f.name], truncated = s, truncated || cut
+	}
+	out["truncated"] = truncated
+	return pluginapi.ActionResult{Outputs: out}, nil
+}
+
+func (a *App) deleteAction(ctx context.Context, entry config.Entry, req pluginapi.ActionRequest) (pluginapi.ActionResult, error) {
+	ws := entry.Workspace
+	k := req.Thread
+	if e := validThread(k); e != nil {
+		return pluginapi.ActionResult{}, e
+	}
+	if !ws.Cleanup.Enabled {
+		return pluginapi.ActionResult{}, errors.New("cleanup is turned off for this workspace; turn it on in ChatKeeper Settings > Cleanup")
+	}
+	// The step's person only says whom to ask: platform automations let
+	// the workflow's author fill it with anyone. Deletion needs that person,
+	// a cleanup owner, to confirm in the platform (VerifiedActor).
+	approval := ws.CleanupApproval()
+	if req.Actor == "" || !slices.Contains(approval.Owners, req.Actor) {
+		return pluginapi.ActionResult{}, errors.New("only the cleanup owners set in ChatKeeper can delete; set the step's person to the person who reacted")
+	}
+	if req.VerifiedActor == "" {
+		return pluginapi.ActionResult{}, &pluginapi.ConfirmError{Prompt: "delete this archived thread from the source"}
+	}
+	if !slices.Contains(approval.Owners, req.VerifiedActor) {
+		return pluginapi.ActionResult{}, errors.New("only the cleanup owners set in ChatKeeper can delete")
+	}
+	// Owning cleanup is not enough: the confirmed person must also be able
+	// to read the conversation, public or private, so an owner outside a
+	// private channel cannot authorize deleting its threads.
+	if e := requireReadable(ctx, ws, req); e != nil {
+		return pluginapi.ActionResult{}, e
+	}
+	runID, e := a.claimCleanupRun(ws.ID, "Workflow step: delete thread")
+	if e != nil {
+		return pluginapi.ActionResult{}, errors.New("cannot start cleanup")
+	}
+	if runID == 0 {
+		return pluginapi.ActionResult{}, errors.New("another cleanup is running; run the workflow again when it finishes")
+	}
+	report := cleanup.Report{Workspace: ws.ID, Reason: "Workflow step: cannot suspend capture"}
+	defer func() {
+		b, _ := json.Marshal(report)
+		_, _ = a.db.Exec("UPDATE cleanup_runs SET report=?,status='complete' WHERE id=?", string(b), runID)
+	}()
+	resume, e := a.Manager.SuspendCapture(ws.ID)
+	if e != nil {
+		return pluginapi.ActionResult{}, errors.New("cannot pause capture for cleanup")
+	}
+	defer resume()
+	store, e := storage.Open(ws.Storage)
+	if e != nil {
+		report.Reason = "Workflow step: archive unavailable"
+		return pluginapi.ActionResult{}, errors.New("the archive is unavailable")
+	}
+	defer store.Close()
+	if snap, e := store.Read(ctx, k); e != nil || snap == nil {
+		report.Reason = "Workflow step: thread not archived"
+		return pluginapi.ActionResult{}, errors.New("this thread is not archived: add the ChatKeeper Archive thread step before this one")
+	}
+	preview := cleanup.RunThread(ctx, ws, store, k)
+	report = preview
+	thread, found := reportThread(preview, k)
+	if !found {
+		return pluginapi.ActionResult{}, errors.New("this thread is not archived: add the ChatKeeper Archive thread step before this one")
+	}
+	before := deletedCount(thread)
+	outputs := map[string]any{"status": thread.Status, "deleted_count": 0, "archive_link": a.archiveURL(ws.ID, k)}
+	switch thread.Status {
+	case "cleaned":
+		return pluginapi.ActionResult{Outputs: outputs}, nil
+	case "dry-run":
+	default:
+		return pluginapi.ActionResult{}, threadError(thread)
+	}
+	token, _, e := a.Secrets.Get(ws.Cleanup.TokenEnv)
+	if e != nil || token == "" {
+		report.Reason = "Workflow step: deletion credential missing"
+		return pluginapi.ActionResult{}, errors.New("the deletion credential is missing or invalid; fix it in ChatKeeper Settings > Cleanup")
+	}
+	driver, e := entry.Plugin.NewCleanupDriver(ctx, ws, pluginapi.Env{Credentials: pluginapi.Credentials{"cleanup_token": token}, HTTP: a.opts.HTTP})
+	if e != nil {
+		report.Reason = "Workflow step: deletion credential invalid"
+		return pluginapi.ActionResult{}, errors.New("the deletion credential is missing or invalid; fix it in ChatKeeper Settings > Cleanup")
+	}
+	report = cleanup.ApplyBoundThread(ctx, ws, store, driver, k, preview, func(progress cleanup.Report) {
+		b, _ := json.Marshal(progress)
+		_, _ = a.db.Exec("UPDATE cleanup_runs SET report=? WHERE id=?", string(b), runID)
+	})
+	if a.Manager.Search != nil {
+		_ = a.Manager.Search.Sync(a.ctx, ws.ID, k)
+	}
+	thread, found = reportThread(report, k)
+	if !found {
+		return pluginapi.ActionResult{}, errors.New("cleanup did not report this thread: " + report.Reason)
+	}
+	if thread.Status != "deleted" && thread.Status != "cleaned" {
+		return pluginapi.ActionResult{}, threadError(thread)
+	}
+	outputs["status"] = thread.Status
+	outputs["deleted_count"] = deletedCount(thread) - before
+	return pluginapi.ActionResult{Outputs: outputs}, nil
+}
+
+func reportThread(r cleanup.Report, k pluginapi.Key) (cleanup.Thread, bool) {
+	for _, t := range r.Threads {
+		if t.Channel == k.Channel && t.RootTS == k.RootTS {
+			return t, true
+		}
+	}
+	return cleanup.Thread{}, false
+}
+
+func deletedCount(t cleanup.Thread) int {
+	n := 0
+	for _, r := range t.Results {
+		if r.Status == "deleted" {
+			n++
+		}
+	}
+	return n
+}
+
+func threadError(t cleanup.Thread) error {
+	reason := t.Reason
+	if reason == "" {
+		reason = "see ChatKeeper > Cleanup for details"
+	}
+	return fmt.Errorf("not deleted (%s): %s", t.Status, pluginapi.Redact(reason))
+}
+
+const maxSearchResults = 20
+
+// searchFetch is how many hits a search step reads before access filtering.
+const searchFetch = 100
+
+type searchResult struct {
+	Title       string `json:"title"`
+	Snippet     string `json:"snippet"`
+	Channel     string `json:"channel"`
+	RootTS      string `json:"root_ts"`
+	ArchiveLink string `json:"archive_link"`
+}
+
+func (a *App) searchAction(ctx context.Context, entry config.Entry, req pluginapi.ActionRequest) (pluginapi.ActionResult, error) {
+	q := strings.TrimSpace(req.Query)
+	if q == "" {
+		return pluginapi.ActionResult{}, errors.New("enter words to search for")
+	}
+	limit := req.Limit
+	if limit <= 0 {
+		limit = 5
+	}
+	limit = min(limit, maxSearchResults)
+	if a.Manager.Search == nil {
+		return pluginapi.ActionResult{}, errors.New("search is unavailable")
+	}
+	if req.Access == nil {
+		return pluginapi.ActionResult{}, errAccessUnknown
+	}
+	if req.VerifiedActor == "" {
+		return pluginapi.ActionResult{}, confirmReader(req, "let this workflow search ChatKeeper's archive of the conversations you are a member of")
+	}
+	// Fetch extra hits: results outside the channels the caller may read are
+	// dropped below, never returned.
+	page, e := a.Manager.Search.Search(ctx, search.Query{Q: q, Workspace: entry.Workspace.ID, Limit: searchFetch})
+	if errors.Is(e, search.ErrQuery) {
+		return pluginapi.ActionResult{}, errors.New("ChatKeeper could not read that search; try simpler words")
+	}
+	if e != nil {
+		return pluginapi.ActionResult{}, errors.New("search is unavailable right now; try again shortly")
+	}
+	lines, results := []string{}, []searchResult{}
+	access := newChannelAccess(entry.Workspace, req)
+	for _, hit := range page.Results {
+		if len(results) >= limit {
+			break
+		}
+		if ok, e := access.readable(ctx, hit.Channel); e != nil {
+			return pluginapi.ActionResult{}, errAccessUnknown
+		} else if !ok {
+			continue
+		}
+		i := len(results)
+		r := searchResult{Title: firstLine(hit.Snippet), Snippet: hit.Snippet, Channel: hit.Channel, RootTS: hit.RootTS, ArchiveLink: a.archiveURL(entry.Workspace.ID, pluginapi.Key{Channel: hit.Channel, RootTS: hit.RootTS})}
+		line := fmt.Sprintf("%d. %s %s", i+1, r.Title, r.ArchiveLink)
+		lines, results = append(lines, line), append(results, r)
+	}
+	text := strings.Join(lines, "\n")
+	if text == "" {
+		text = "No archived threads match \"" + firstLine(q) + "\"."
+	}
+	b, _ := json.Marshal(results)
+	return pluginapi.ActionResult{Outputs: map[string]any{"results_text": text, "results_json": string(b), "result_count": len(lines)}}, nil
+}
+
+func firstLine(s string) string {
+	s = strings.TrimSpace(s)
+	if i := strings.IndexByte(s, '\n'); i >= 0 {
+		s = strings.TrimSpace(s[:i])
+	}
+	if r := []rune(s); len(r) > 120 {
+		s = string(r[:119]) + "…"
+	}
+	return s
+}
+
+// archiveURL links to the thread in this ChatKeeper's viewer. Desktop links
+// work on the computer running ChatKeeper; a server uses its public host.
+func (a *App) archiveURL(id string, k pluginapi.Key) string {
+	host := net.JoinHostPort(a.opts.Host, "8787")
+	if cfg, e := config.Load(a.opts.Config, false); e == nil {
+		host = cfg.Address()
+	}
+	if a.opts.Mode == "server" {
+		for _, h := range a.opts.AllowedHosts {
+			if h != "" && h != "localhost" && !config.Loopback(h) {
+				host = h
+				break
+			}
+		}
+	}
+	scheme := "http"
+	if a.opts.SecureCookies {
+		scheme = "https"
+	}
+	return scheme + "://" + host + "/view/" + url.PathEscape(id) + "/" + url.PathEscape(k.Channel) + "/" + url.PathEscape(k.RootTS)
+}

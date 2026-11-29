@@ -220,7 +220,7 @@ func loadConfig(name string, requireSecrets bool, resolve func(string) string, r
 		if json.Unmarshal(schema, &sch) != nil || json.Unmarshal(credSchema, &cs) != nil {
 			return nil, ErrConfig
 		}
-		allowed := []string{"id", "platform", "channels", "storage", "trigger", "poll_interval", "cleanup"}
+		allowed := []string{"id", "platform", "channels", "storage", "trigger", "poll_interval", "cleanup", "workflow_steps", "export_dir"}
 		for key := range sch.Properties {
 			allowed = append(allowed, key)
 		}
@@ -303,6 +303,20 @@ func loadConfig(name string, requireSecrets bool, resolve func(string) string, r
 			}
 		}
 		ws.Storage = location
+		if v, has := raw["workflow_steps"]; has {
+			b, ok := v.(bool)
+			if !ok {
+				return nil, ErrConfig
+			}
+			ws.WorkflowSteps = b
+		}
+		if v, has := raw["export_dir"]; has {
+			dir, ok := v.(string)
+			if !ok || !filepath.IsAbs(dir) || strings.ContainsRune(dir, 0) {
+				return nil, ErrConfig
+			}
+			ws.ExportDir = filepath.Clean(dir)
+		}
 		if v, has := raw["cleanup"]; has {
 			cleanup, ok := mapping(v)
 			if !ok || !keys(cleanup, "enabled", "token_env", "allow_others", "min_age_hours", "buffer_max_age_seconds", "own_only", "allow_zero_age", "approval", "scope", "every_hours", "schedule_since") {

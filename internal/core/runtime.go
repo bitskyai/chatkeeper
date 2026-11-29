@@ -40,6 +40,7 @@ type Runtime struct {
 	lastFull                          time.Time
 	lastPoll                          time.Time
 	checks                            chan checkRequest
+	archives                          chan archiveRequest
 	activity                          []Activity
 	realtimeUp                        bool
 	// failures remembers the last reported cause per thread so a persistent
@@ -57,7 +58,7 @@ func New(ws pluginapi.Workspace, p pluginapi.Plugin, env pluginapi.Env, store st
 	}
 	env.Credentials = scoped
 	env.Log = pluginapi.RedactingLogger(env.Log, scoped)
-	return &Runtime{Workspace: ws, Plugin: p, Env: env, Store: store, Queue: NewQueue(1024), HookTimeout: 30 * time.Second, StopTimeout: 10 * time.Second, Backoff: 5 * time.Second, marked: map[pluginapi.Key]bool{}, failures: map[pluginapi.Key]string{}, gaps: map[pluginapi.Key][]pluginapi.Gap{}, active: map[string]bool{}, watermarks: map[string]time.Time{}, checks: make(chan checkRequest)}
+	return &Runtime{Workspace: ws, Plugin: p, Env: env, Store: store, Queue: NewQueue(1024), HookTimeout: 30 * time.Second, StopTimeout: 10 * time.Second, Backoff: 5 * time.Second, marked: map[pluginapi.Key]bool{}, failures: map[pluginapi.Key]string{}, gaps: map[pluginapi.Key][]pluginapi.Gap{}, active: map[string]bool{}, watermarks: map[string]time.Time{}, checks: make(chan checkRequest), archives: make(chan archiveRequest)}
 }
 func (r *Runtime) Health() Health { r.mu.RLock(); defer r.mu.RUnlock(); return r.health }
 
@@ -203,6 +204,12 @@ func (r *Runtime) triggered(ctx context.Context, s pluginapi.Session, k pluginap
 	return Matches(r.Workspace.Trigger, pluginapi.Root{TS: k.RootTS, Reactions: reply.Reactions})
 }
 func (r *Runtime) capture(ctx context.Context, s pluginapi.Session, k pluginapi.Key, item string) (bool, error) {
+	return r.captureWith(ctx, s, k, item, false)
+}
+
+// captureWith archives k; force replaces the reaction rule with an explicit
+// request (a workflow step), every other check is unchanged.
+func (r *Runtime) captureWith(ctx context.Context, s pluginapi.Session, k pluginapi.Key, item string, force bool) (bool, error) {
 	root, e := Call(ctx, r.HookTimeout, func(c context.Context) (pluginapi.Root, error) { return s.Root(c, k.Channel, k.RootTS) })
 	if e != nil {
 		return false, e
@@ -218,6 +225,7 @@ func (r *Runtime) capture(ctx context.Context, s pluginapi.Session, k pluginapi.
 	if e != nil {
 		return false, e
 	}
+	matched = matched || force
 	if !matched && previous == nil {
 		delete(r.marked, k)
 		return false, nil
@@ -241,6 +249,7 @@ func (r *Runtime) capture(ctx context.Context, s pluginapi.Session, k pluginapi.
 	if e != nil {
 		return false, e
 	}
+	matched = matched || force
 	if !matched && previous == nil {
 		delete(r.marked, k)
 		return false, nil
@@ -606,6 +615,12 @@ func (r *Runtime) runOnce(ctx context.Context) error {
 		case req := <-r.checks:
 			report, e := r.check(child, s, req)
 			req.done <- report
+			if fatal(e) {
+				return e
+			}
+			continue
+		case req := <-r.archives:
+			e := r.archiveNow(child, s, req)
 			if fatal(e) {
 				return e
 			}

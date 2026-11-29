@@ -69,11 +69,22 @@ func (h *helper) view(key string) *helpView {
 		return nil
 	}
 	h.n++
-	v := &helpView{ID: "help-" + key + "-" + strconv.Itoa(h.n), Key: key, Title: t.Title, Illustration: t.Illustration, Steps: spans(t.Steps), Mistakes: spans(t.Mistakes)}
+	v := &helpView{ID: "help-" + idSafe(key) + "-" + strconv.Itoa(h.n), Key: key, Title: t.Title, Illustration: t.Illustration, Steps: spans(t.Steps), Mistakes: spans(t.Mistakes)}
 	for _, img := range t.Images() {
 		v.Images = append(v.Images, pluginapi.HelpImage{Image: "/help/" + h.plugin + "/" + img.Image, Alt: img.Alt})
 	}
 	return v
+}
+
+// idSafe keeps a help key usable in an element id and a CSS #selector:
+// keys may contain dots (for example "workflow.confirm").
+func idSafe(key string) string {
+	return strings.Map(func(r rune) rune {
+		if r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' || r == '_' || r == '-' {
+			return r
+		}
+		return '-'
+	}, key)
 }
 
 func (h *helper) views(keys []string) []*helpView {

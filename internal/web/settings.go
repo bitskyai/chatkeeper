@@ -42,6 +42,12 @@ func (a *App) dashboard(w http.ResponseWriter, r *http.Request, csrf string, set
 		if _, ok := running.Entry.Plugin.(pluginapi.CleanupConfigurator); ok {
 			wr.CleanupTitle = "Delete from " + running.Entry.Plugin.Manifest().Name + " after archiving"
 		}
+		if _, ok := running.Entry.Plugin.(pluginapi.ActionSetup); ok {
+			wr.WorkflowSteps = "Off"
+			if running.Entry.Workspace.WorkflowSteps {
+				wr.WorkflowSteps = "On"
+			}
+		}
 		if len(wr.Activity) > 10 {
 			wr.Activity = wr.Activity[:10]
 		}
@@ -82,6 +88,10 @@ func (a *App) dashboard(w http.ResponseWriter, r *http.Request, csrf string, set
 func (a *App) settings(w http.ResponseWriter, r *http.Request, csrf string) {
 	if r.URL.Path == "/settings/cleanup" {
 		a.cleanupSettings(w, r, csrf, false)
+		return
+	}
+	if r.URL.Path == "/settings/workflow" {
+		a.workflowSettings(w, r, csrf)
 		return
 	}
 	if r.URL.Path == "/settings/upgrade" {

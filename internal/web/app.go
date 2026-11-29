@@ -51,6 +51,8 @@ type App struct {
 	cancel            context.CancelFunc
 	maintenanceDone   chan struct{}
 	cleanupJobs       sync.WaitGroup
+	actionJobs        sync.WaitGroup
+	actionSlots       chan struct{}
 	cleanupSettingsMu sync.Mutex
 	mu, authMu        sync.Mutex
 	viewerMu          sync.Mutex
@@ -94,12 +96,12 @@ type card struct {
 	Ready    bool
 }
 type workspaceRow struct {
-	ID, State, Error, Transport, LastCapture, CleanupTitle string
-	Paused                                                 bool
-	Fields                                                 []field
-	Activity                                               []core.Activity
-	Report                                                 *core.CheckReport
-	Upgrades                                               []pluginapi.Link
+	ID, State, Error, Transport, LastCapture, CleanupTitle, WorkflowSteps string
+	Paused                                                                bool
+	Fields                                                                []field
+	Activity                                                              []core.Activity
+	Report                                                                *core.CheckReport
+	Upgrades                                                              []pluginapi.Link
 }
 type page struct {
 	Title, Kind, Body, CSRF, Error, Storage, Workspace, Reaction string
@@ -162,13 +164,16 @@ func NewApp(o Options) (*App, error) {
 		return nil, e
 	}
 	ctx, cancel := context.WithCancel(context.Background())
-	a := &App{opts: o, db: db, ctx: ctx, cancel: cancel, launchToken: o.LaunchToken, attempts: map[string]attempts{}, wizards: map[string]*wizard{}, reports: map[string]*core.CheckReport{}}
+	a := &App{opts: o, db: db, ctx: ctx, cancel: cancel, launchToken: o.LaunchToken, attempts: map[string]attempts{}, wizards: map[string]*wizard{}, reports: map[string]*core.CheckReport{}, actionSlots: make(chan struct{}, maxActionJobs)}
 	if o.Mode == "desktop" {
 		_, _ = db.Exec("DELETE FROM sessions; DELETE FROM setup_sessions")
 	}
 	a.Secrets = &secrets.Store{Home: o.Home, Desktop: o.Mode == "desktop"}
 	a.Manager = app.New(ctx, o.Config, a.Secrets, o.HTTP)
 	a.Manager.Search = search.New(o.Home)
+	a.Manager.Actions = func(id string) pluginapi.ActionDispatcher { return actionHost{a: a, id: id} }
+	a.Manager.StateDir = func(id string) string { return filepath.Join(o.Home, "state", "plugins", fileSafe(id)) }
+	a.Manager.Vault = func(id string) pluginapi.Vault { return a.Secrets.Vault(id) }
 	a.protocol = a.newProtocol()
 	a.Manager.OnCapture = func(wid string, k pluginapi.Key) {
 		_, _ = a.db.Exec("INSERT OR IGNORE INTO events(workspace,channel,root,at) VALUES(?,?,?,?)", wid, k.Channel, k.RootTS, time.Now().Unix())
@@ -230,6 +235,7 @@ func (a *App) Close() {
 		<-a.maintenanceDone
 	}
 	a.cleanupJobs.Wait()
+	a.actionJobs.Wait()
 	a.Manager.Close()
 	_ = a.db.Close()
 }

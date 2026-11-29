@@ -37,6 +37,6 @@ described in [docs/setup-help.md](../../../../docs/setup-help.md).
 ## Illustrations
 
 Screens that cannot be captured read-only or without personal data
-(`invite_bot.png`, `find_admin.png`) are HTML mocks in `illustrations/`,
+(`invite_bot.png`, `find_admin.png` and the `workflow_*.png` Workflow Builder screens) are HTML mocks in `illustrations/`,
 rendered with `illustrations/render.sh` and marked `Illustration: true`, so the
 popover labels them "Illustration".

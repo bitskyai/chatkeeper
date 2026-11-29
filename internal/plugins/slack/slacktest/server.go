@@ -16,6 +16,12 @@ import (
 )
 
 type request struct{ Method, Token string }
+
+// Completion is one functions.completeSuccess or functions.completeError call.
+type Completion struct {
+	Method, Token string
+	Body          map[string]any
+}
 type Server struct {
 	server         *httptest.Server
 	mu             sync.Mutex
@@ -31,6 +37,65 @@ type Server struct {
 	cancel         context.CancelFunc
 	Overrides      map[string]func(http.ResponseWriter, *http.Request)
 	thread         []map[string]any
+	completions    []Completion
+	posts          []Completion
+	gates          map[string]chan struct{}
+	rejected       map[string]string
+}
+
+// RejectToken makes step completions with token fail with code (recorded).
+func (s *Server) RejectToken(token, code string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.rejected == nil {
+		s.rejected = map[string]string{}
+	}
+	s.rejected[token] = code
+}
+
+// Hold makes calls to method wait until release is called.
+func (s *Server) Hold(method string) (release func()) {
+	ch := make(chan struct{})
+	s.mu.Lock()
+	if s.gates == nil {
+		s.gates = map[string]chan struct{}{}
+	}
+	s.gates[method] = ch
+	s.mu.Unlock()
+	var once sync.Once
+	return func() { once.Do(func() { close(ch) }) }
+}
+
+// Posts returns chat.postMessage and chat.update calls (Method, Token, Body).
+func (s *Server) Posts() []Completion {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return append([]Completion{}, s.posts...)
+}
+
+// EmitInteractive sends one interactive (block_actions) envelope.
+func (s *Server) EmitInteractive(payload map[string]any) {
+	s.mu.Lock()
+	c := s.conn
+	s.sequence++
+	seq := s.sequence
+	s.mu.Unlock()
+	if c == nil {
+		return
+	}
+	b, _ := json.Marshal(map[string]any{"envelope_id": fmt.Sprintf("synthetic-%d", seq), "type": "interactive", "payload": payload})
+	s.writeMu.Lock()
+	defer s.writeMu.Unlock()
+	ctx, cancel := context.WithTimeout(s.ctx, time.Second)
+	defer cancel()
+	_ = c.Write(ctx, websocket.MessageText, b)
+}
+
+// Completions returns the workflow step results reported so far.
+func (s *Server) Completions() []Completion {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return append([]Completion{}, s.completions...)
 }
 
 // SetThread replaces the synthetic thread: the first message is the root and
@@ -123,6 +188,9 @@ func (s *Server) AssertCredentials(t testing.TB) {
 		if r.Method == "apps.connections.open" {
 			want = "Bearer xapp-synthetic"
 		}
+		if strings.HasPrefix(r.Method, "functions.") {
+			want = "Bearer xwfp-synthetic"
+		}
 		if r.Token != want {
 			t.Errorf("wrong credential for %s", r.Method)
 		}
@@ -183,6 +251,12 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request) {
 	s.mu.Unlock()
 	if reaction == "" {
 		reaction = "white_check_mark"
+	}
+	s.mu.Lock()
+	gate := s.gates[method]
+	s.mu.Unlock()
+	if gate != nil {
+		<-gate
 	}
 	if override := s.Overrides[method]; override != nil {
 		override(w, r)
@@ -267,6 +341,40 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		doc["url"] = "wss://socket.slack.com/socket"
+	case "conversations.members":
+		doc["members"] = []any{"UOWNER", "UBOT"}
+	case "chat.postMessage", "chat.update":
+		var body map[string]any
+		if r.Method != "POST" || json.NewDecoder(r.Body).Decode(&body) != nil {
+			doc["ok"] = false
+			doc["error"] = "invalid_arguments"
+			break
+		}
+		s.mu.Lock()
+		s.posts = append(s.posts, Completion{Method: method, Token: strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer "), Body: body})
+		n := len(s.posts)
+		s.mu.Unlock()
+		doc["channel"] = "DFIXTURE"
+		doc["ts"] = fmt.Sprintf("2000000000.%06d", n)
+		if method == "chat.update" {
+			doc["ts"] = body["ts"]
+		}
+	case "functions.completeSuccess", "functions.completeError":
+		var body map[string]any
+		if r.Method != "POST" || json.NewDecoder(r.Body).Decode(&body) != nil || body["function_execution_id"] == nil {
+			doc["ok"] = false
+			doc["error"] = "invalid_arguments"
+			break
+		}
+		token := strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")
+		s.mu.Lock()
+		s.completions = append(s.completions, Completion{Method: method, Token: token, Body: body})
+		code := s.rejected[token]
+		s.mu.Unlock()
+		if code != "" {
+			doc["ok"] = false
+			doc["error"] = code
+		}
 	case "download":
 		w.Header().Set("Content-Type", "application/octet-stream")
 		_, _ = w.Write([]byte("\x00test"))

@@ -17,7 +17,7 @@ import (
 )
 
 func TestGuide(t *testing.T) {
-	extra := append([]string{HelpUserScopes}, cleanupHelp...)
+	extra := append(append([]string{HelpUserScopes}, cleanupHelp...), Plugin{}.ActionSetup(pluginapi.Actions()).Help...)
 	for _, l := range AppLinks("TFIXTURE", "AFIXTURE") {
 		extra = append(extra, l.Help)
 	}
@@ -29,7 +29,7 @@ func TestGuide(t *testing.T) {
 		keys[topic.Key] = true
 	}
 	// Every action done on Slack's own pages has a "?".
-	for _, k := range []string{HelpCreateApp, HelpInstallApp, HelpCopyBotToken, HelpBotScopes, HelpUserScopes, HelpCopyUserToken, HelpAppToken, HelpSocketMode, HelpInviteBot, HelpFindAdmin} {
+	for _, k := range []string{HelpCreateApp, HelpInstallApp, HelpCopyBotToken, HelpBotScopes, HelpUserScopes, HelpCopyUserToken, HelpAppToken, HelpSocketMode, HelpInviteBot, HelpFindAdmin, HelpWorkflowEnable, HelpWorkflowNew, HelpWorkflowAddStep, HelpWorkflowConfirm, HelpWorkflowOutputs, HelpWorkflowPublish} {
 		if !keys[k] {
 			t.Errorf("missing help topic %s", k)
 		}

@@ -45,6 +45,18 @@ Optional cleanup. Uses the bot token; chat:write is included in the manifest.
 | --- | --- | --- |
 | `chat:write` | Bot Token Scopes | Delete ChatKeeper's own messages after archiving, if you turn on cleanup. |
 
+### Workflow steps (Optional)
+
+Optional. Adds ChatKeeper steps to Slack Workflow Builder (paid plans). Turn it on in Settings > Workflow steps and replace the app manifest with the one shown there.
+
+| Permission | Where | Why |
+| --- | --- | --- |
+| `function_executed` | Event Subscriptions (bot events) | Receive each workflow step run over the live connection. |
+| `Interactivity` | Interactivity & Shortcuts | Receive the Confirm and Cancel clicks on ChatKeeper's confirmation messages. |
+| `chat:write` | Bot Token Scopes | Delete ChatKeeper's own messages after archiving, if you turn on cleanup. Also sends the person running a step a confirmation message. |
+| `channels:read` | Bot Token Scopes | Check that the person who confirms is a member of the thread's public channel. |
+| `groups:read` | Bot Token Scopes | Check that the person who confirms is a member of the thread's private channel. |
+
 ### Delete other people's posts (Optional)
 
 Optional cleanup. Needs a User OAuth Token (xoxp-) from a workspace admin or owner. Not in the manifest; add these by hand only if you want it.
@@ -209,4 +221,69 @@ Common mistakes:
 
 ![Illustration: a member's Slack profile showing the Workspace Admin label. (illustration)](../internal/plugins/slack/help/find_admin.png)
 
-Help keys: `app_token`, `bot_scopes`, `copy_bot_token`, `copy_user_token`, `create_app`, `find_admin`, `install_app`, `invite_bot`, `socket_mode`, `user_scopes`. See [internal/plugins/slack/help/README.md](../internal/plugins/slack/help/README.md) to add one.
+### Add the workflow steps to your Slack app
+
+1. Open **api.slack.com/apps** and choose your ChatKeeper app.
+2. Click **App Manifest** in the left menu, select everything in the editor and paste the manifest from this page (**App manifest with workflow steps (YAML)**).
+3. Click **Save Changes**. If a yellow banner asks, click **Reinstall to Workspace** and **Allow**.
+4. Check **Event Subscriptions**: **function_executed** is listed under bot events, and **Socket Mode** is on.
+
+Common mistakes:
+
+- Workflow steps need a paid Slack plan: on the Free plan Slack rejects a manifest with **functions**.
+- Steps run only while ChatKeeper is running with its app-level token (xapp-).
+
+![Illustration: Slack's App Manifest page with the manifest editor (1) and the Save Changes button (2) highlighted. (illustration)](../internal/plugins/slack/help/workflow_manifest.png)
+
+### Start a workflow from an emoji reaction
+
+1. In Slack click **Tools** (or **More**) > **Workflows** > **New** > **Build Workflow**.
+2. Click **Choose an event** > **When an emoji reaction is used**.
+3. Pick the channel ChatKeeper captures and the emoji (for example **:tv:**), then **Save**.
+
+![Illustration: Workflow Builder's Choose an event list with When an emoji reaction is used (1) and the Save button (2) highlighted. (illustration)](../internal/plugins/slack/help/workflow_new.png)
+
+### Add a ChatKeeper step
+
+1. Click **Add steps** and search **ChatKeeper** (listed under **Custom** or **Steps from apps**).
+2. Choose the step, for example **Export thread**.
+3. In **Message link** click **{} Insert a variable** and choose the trigger's **Link to message** (or the message reacted to).
+4. In **Person running the workflow** insert **Person who reacted**. Click **Save**.
+
+Common mistakes:
+
+- Leaving **Person running the workflow** empty: ChatKeeper has no one to ask, so the step fails.
+
+![Illustration: the Steps panel with ChatKeeper's Export thread step (1), its Message link set to Link to message (2) and Person running the workflow set to Person who reacted (3). (illustration)](../internal/plugins/slack/help/workflow_add_step.png)
+
+### Confirm a ChatKeeper step in Slack
+
+1. When the workflow runs, the person in **Person running the workflow** gets a direct message from **ChatKeeper**.
+2. Click **Confirm** (or **Delete thread** for a delete) within 10 minutes. Click **Cancel** if you did not start this workflow.
+3. ChatKeeper checks that you are a member of the thread's channel, then runs the step. The workflow continues by itself.
+4. Your click also approves this workflow run's other ChatKeeper steps in the same channel for 24 hours. Deleting always asks again.
+
+Common mistakes:
+
+- Someone else clicking the buttons: only the person named in the step can confirm.
+- Not a member of the channel: join it first, or ChatKeeper refuses to share or delete its threads.
+
+![Illustration: a direct message from ChatKeeper asking to confirm a workflow step, with the Confirm button highlighted. (illustration)](../internal/plugins/slack/help/workflow_confirm.png)
+
+### Use ChatKeeper outputs in the next step
+
+1. Add the next step, for example Google Sheets **Add a spreadsheet row** or **Send a message to a channel**.
+2. In any text field click **{} Insert a variable** and pick a ChatKeeper output, for example **Thread Markdown**, **Title**, **Thread link** or **Message count**.
+3. For long threads, also insert **Full JSON link**: text outputs keep the first messages when **Truncated** is true.
+
+![Illustration: Google Sheets Add a spreadsheet row with the Insert a variable menu listing ChatKeeper's outputs such as Title and Thread link. (illustration)](../internal/plugins/slack/help/workflow_outputs.png)
+
+### Publish and test
+
+1. Click **Publish**. React with the emoji on a message in that channel.
+2. Confirm the direct message from ChatKeeper.
+3. Open the workflow > **Activity** to see each step. A ChatKeeper error message says what to fix.
+
+![Illustration: the workflow's Publish button (1) and its Activity list with a completed Export thread step (2). (illustration)](../internal/plugins/slack/help/workflow_publish.png)
+
+Help keys: `app_token`, `bot_scopes`, `copy_bot_token`, `copy_user_token`, `create_app`, `find_admin`, `install_app`, `invite_bot`, `socket_mode`, `user_scopes`, `workflow.add_step`, `workflow.confirm`, `workflow.enable_steps`, `workflow.new_workflow`, `workflow.publish`, `workflow.use_outputs`. See [internal/plugins/slack/help/README.md](../internal/plugins/slack/help/README.md) to add one.

@@ -89,17 +89,29 @@ func validProgress(j *journal, targets []string) bool {
 // Run performs no driver calls during preview. Network calls never hold archive locks.
 func Run(ctx context.Context, w pluginapi.Workspace, s *storage.Folder, d pluginapi.CleanupDriver, apply bool, progress ...func(Report)) Report {
 	slog.Info("cleanup step", "workspace", w.ID, "apply", apply)
-	return run(ctx, w, s, d, apply, nil, progress...)
+	return run(ctx, w, s, d, apply, nil, nil, progress...)
+}
+
+// RunThread previews one archived thread (no driver calls) with every gate of Run.
+func RunThread(ctx context.Context, w pluginapi.Workspace, s *storage.Folder, k pluginapi.Key) Report {
+	slog.Info("cleanup step", "workspace", w.ID, "apply", false, "channel", k.Channel, "root", k.RootTS)
+	return run(ctx, w, s, nil, false, nil, &k)
+}
+
+// ApplyBoundThread deletes one thread, refusing any proof absent from its preview.
+func ApplyBoundThread(ctx context.Context, w pluginapi.Workspace, s *storage.Folder, d pluginapi.CleanupDriver, k pluginapi.Key, preview Report, progress func(Report)) Report {
+	slog.Info("cleanup step", "workspace", w.ID, "apply", true, "channel", k.Channel, "root", k.RootTS)
+	return run(ctx, w, s, d, true, &preview, &k, progress)
 }
 
 // ApplyBound refuses any snapshot proof absent from the approved offline preview.
 func ApplyBound(ctx context.Context, w pluginapi.Workspace, s *storage.Folder, d pluginapi.CleanupDriver, preview Report) Report {
-	return run(ctx, w, s, d, true, &preview)
+	return run(ctx, w, s, d, true, &preview, nil)
 }
 func ApplyBoundProgress(ctx context.Context, w pluginapi.Workspace, s *storage.Folder, d pluginapi.CleanupDriver, preview Report, progress func(Report)) Report {
-	return run(ctx, w, s, d, true, &preview, progress)
+	return run(ctx, w, s, d, true, &preview, nil, progress)
 }
-func run(ctx context.Context, w pluginapi.Workspace, s *storage.Folder, d pluginapi.CleanupDriver, apply bool, expected *Report, progress ...func(Report)) Report {
+func run(ctx context.Context, w pluginapi.Workspace, s *storage.Folder, d pluginapi.CleanupDriver, apply bool, expected *Report, only *pluginapi.Key, progress ...func(Report)) Report {
 	r := Report{Workspace: w.ID, Enabled: w.Cleanup.Enabled, Applied: w.Cleanup.Enabled && apply, Threads: []Thread{}}
 	if !w.Cleanup.Enabled {
 		r.Reason = "cleanup disabled"
@@ -113,6 +125,9 @@ func run(ctx context.Context, w pluginapi.Workspace, s *storage.Folder, d plugin
 	if e != nil {
 		r.Reason = "cannot enumerate archive"
 		return r
+	}
+	if only != nil {
+		keys = slices.DeleteFunc(keys, func(k pluginapi.Key) bool { return k != *only })
 	}
 	for _, k := range keys {
 		t := Thread{Channel: k.Channel, RootTS: k.RootTS, Status: "blocked", Results: []Result{}}
@@ -177,6 +192,9 @@ func run(ctx context.Context, w pluginapi.Workspace, s *storage.Folder, d plugin
 		}
 	}
 	for _, f := range s.Failures() {
+		if only != nil && f.Key != *only {
+			continue
+		}
 		found := false
 		for _, t := range r.Threads {
 			if t.Channel == f.Key.Channel && t.RootTS == f.Key.RootTS {

@@ -88,6 +88,10 @@ type Workspace struct {
 	Trigger               Trigger
 	PollInterval          time.Duration
 	Settings              Settings
+	// WorkflowSteps exposes Actions() to the platform's automation tool.
+	WorkflowSteps bool
+	// ExportDir is where workflow steps save thread files (default: app home/exports).
+	ExportDir string
 }
 type Env struct {
 	Credentials Credentials
@@ -95,6 +99,21 @@ type Env struct {
 	HTTP        *http.Client
 	StateDir    string
 	Now         func() time.Time
+	// Actions is set when the workspace enables workflow steps.
+	Actions ActionDispatcher
+	// Vault, when set, keeps short-lived secrets in the app's credential
+	// store (keychain or the private secrets file), scoped to the workspace.
+	Vault Vault
+}
+
+// Vault stores secrets a plugin must keep across a restart, never in its
+// state folder. Names match [A-Za-z0-9_]+; Get returns "" for a missing name.
+type Vault interface {
+	Get(name string) (string, error)
+	Set(name, value string) error
+	Delete(name string) error
+	// List returns the stored names that start with prefix.
+	List(prefix string) ([]string, error)
 }
 type Identity struct{ TeamID, UserID string }
 type Channel struct{ ID, Name string }
