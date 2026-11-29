@@ -45,6 +45,9 @@ func TestHelpPopoverEscapes(t *testing.T) {
 			t.Fatalf("missing %q in %s", want, out)
 		}
 	}
+	if d := (&helper{topics: map[string]pluginapi.HelpTopic{"workflow.confirm": {Key: "workflow.confirm"}}}).view("workflow.confirm"); d.ID != "help-workflow-confirm-1" || d.Key != "workflow.confirm" {
+		t.Fatal("dotted keys need selector-safe ids", d.ID)
+	}
 	if v2 := h.view("k"); v2.ID == v.ID {
 		t.Fatal("popover ids must be unique per page")
 	}
