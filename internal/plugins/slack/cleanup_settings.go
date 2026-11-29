@@ -129,15 +129,19 @@ func (Plugin) TestCleanupCredential(ctx context.Context, w pluginapi.Workspace, 
 
 func testCleanupCredential(ctx context.Context, w pluginapi.Workspace, env pluginapi.Env, token string, others, pasted bool) error {
 	if token == "" {
+		//lint:ignore ST1005 shown to the user verbatim as a full sentence
 		return errors.New("No token pasted and none saved. Paste the User OAuth Token (xoxp-) from OAuth & Permissions, or a bot token (xoxb-) for the bot's own posts only")
 	}
 	if !validToken(token, "xoxp-") && !validToken(token, "xoxb-") {
+		//lint:ignore ST1005 shown to the user verbatim as a full sentence
 		return errors.New("That does not look like a Slack token. Paste the User OAuth Token (xoxp-) from OAuth & Permissions, or a bot token (xoxb-) for own posts only")
 	}
 	if others && !validToken(token, "xoxp-") {
 		if !pasted {
+			//lint:ignore ST1005 shown to the user verbatim as a full sentence
 			return errors.New("No new token pasted — tested the saved bot token (xoxb-). To delete other people's messages, paste the User OAuth Token (xoxp-) from the OAuth & Permissions page, or turn off “Delete messages posted by others” for bot-only cleanup.")
 		}
+		//lint:ignore ST1005 shown to the user verbatim as a full sentence
 		return errors.New("You pasted a Bot User OAuth Token (xoxb-). To delete other people's messages, paste the User OAuth Token (xoxp-) from the same page.")
 	}
 	c := NewClient(token, env.HTTP)
