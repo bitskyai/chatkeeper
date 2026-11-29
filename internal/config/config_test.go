@@ -215,7 +215,7 @@ func TestBuiltinWorkflowConfig(t *testing.T) {
 		t.Fatal(e)
 	}
 	ws := c.Workspaces[0].Workspace
-	if !ws.Builtin() || ws.WorkflowSteps || ws.Workflow.SaveFile.Enabled || ws.Workflow.Notify.Enabled || ws.Workflow.Delete.Enabled || ws.Workflow.SaveFile.Format != "markdown" || ws.Workflow.Delete.Undo != DefaultUndo {
+	if !ws.Builtin() || ws.WorkflowSteps || ws.Workflow.SaveFile.Enabled || ws.Workflow.Notify.Enabled || ws.Workflow.Delete.Enabled || ws.Workflow.SaveFile.Format != "markdown" || ws.Workflow.Delete.Undo != DefaultUndo || ws.Workflow.Delete.Marker != "" || ws.Workflow.Delete.InThread || ws.ApprovalInThread() {
 		t.Fatalf("defaults: %+v", ws.Workflow)
 	}
 	if c, e = load(t, valid+"    workflow_steps: true\n", true); e != nil || c.Workspaces[0].Workspace.Builtin() {
@@ -224,6 +224,10 @@ func TestBuiltinWorkflowConfig(t *testing.T) {
 	full := valid + approval + "    workflow: {mode: builtin, save_file: {enabled: true, format: txt, folder: \"{channel}/{yyyy}\"}, notify: {enabled: true, reaction: inbox_tray}, delete: {enabled: true, undo_minutes: 2.5}}\n"
 	if c, e = load(t, full, true); e != nil {
 		t.Fatal(e)
+	}
+	marked := valid + approval + "    workflow: {notify: {enabled: true, reaction: inbox_tray}, delete: {enabled: true, undo_minutes: 1, marker: hourglass_flowing_sand, in_thread: true}}\n"
+	if c, e := load(t, marked, true); e != nil || c.Workspaces[0].Workspace.Workflow.Delete.Marker != "hourglass_flowing_sand" || !c.Workspaces[0].Workspace.ApprovalInThread() {
+		t.Fatal("marker and in_thread", e)
 	}
 	wf := c.Workspaces[0].Workspace.Workflow
 	if wf.SaveFile.Format != "text" || wf.SaveFile.Folder != "{channel}/{yyyy}" || wf.Notify.Reaction != "inbox_tray" || !wf.Delete.Enabled || wf.Delete.Undo.Seconds() != 150 {
@@ -245,6 +249,11 @@ func TestBuiltinWorkflowConfig(t *testing.T) {
 		"undo too long":      valid + "    workflow: {delete: {undo_minutes: 1441}}\n",
 		"undo negative":      valid + "    workflow: {delete: {undo_minutes: -1}}\n",
 		"enabled not bool":   valid + "    workflow: {delete: {enabled: yes}}\n",
+		"marker is trigger":  valid + "    workflow: {delete: {marker: white_check_mark}}\n",
+		"marker is approval": valid + approval + "    workflow: {delete: {marker: wastebasket}}\n",
+		"marker is notify":   valid + "    workflow: {notify: {reaction: inbox_tray}, delete: {marker: inbox_tray}}\n",
+		"bad marker name":    valid + "    workflow: {delete: {marker: \"has space\"}}\n",
+		"in_thread not bool": valid + "    workflow: {delete: {in_thread: 1}}\n",
 	} {
 		t.Run(name, func(t *testing.T) {
 			if _, e := load(t, s, true); e == nil {

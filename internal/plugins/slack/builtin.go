@@ -40,6 +40,17 @@ func (Plugin) Notify(ctx context.Context, ws pluginapi.Workspace, env pluginapi.
 	client := NewClient(token, env.HTTP)
 	c, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
+	if n.Remove {
+		if n.Text != "" || !reactionPattern.MatchString(n.Reaction) {
+			return pluginapi.ErrInvalid
+		}
+		_, e := postJSON(c, client, "reactions.remove", map[string]any{"channel": k.Channel, "timestamp": k.RootTS, "name": n.Reaction})
+		var api apiError
+		if e != nil && !(errors.As(e, &api) && (api.code == "no_reaction" || api.code == "message_not_found" || api.code == "thread_not_found")) {
+			return errors.New("Slack did not remove the reaction: " + pluginapi.Redact(e.Error()))
+		}
+		return nil
+	}
 	if n.Reaction != "" {
 		if !reactionPattern.MatchString(n.Reaction) {
 			return pluginapi.ErrInvalid
@@ -64,6 +75,15 @@ func (Plugin) Notify(ctx context.Context, ws pluginapi.Workspace, env pluginapi.
 		}
 	}
 	return nil
+}
+
+// TriggerScope: over Socket Mode a reaction on any message of a thread is
+// seen; polling reads only the first message's reactions.
+func (Plugin) TriggerScope(realtime bool) (bool, string) {
+	if realtime {
+		return true, ""
+	}
+	return false, "ChatKeeper checks Slack every two minutes without instant mode, and then only sees reactions on the first message of a thread: react there."
 }
 
 const builtinRequirements = `Works on every Slack plan, including Free: nothing is built in Slack. ChatKeeper runs the steps itself whenever the archive reaction is used, while it is running and connected.`

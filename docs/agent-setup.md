@@ -74,7 +74,7 @@ older `api.slack.com/apps/<app>/socket-mode` links return 404.
 ## 4. Validate without saving
 
 ```sh
-chatkeeper setup slack --dry-run --channels auto --reactions white_check_mark
+chatkeeper setup slack --dry-run --channels auto --reactions file_cabinet
 ```
 
 This runs exactly the wizard's checks: the bot token (`auth.test`, workspace,
@@ -93,9 +93,19 @@ invited to); `--reactions` takes emoji names without colons, comma-separated.
 
 ## 5. Save
 
+Ask the user what happens after a thread is archived, and pass their answer;
+setup never chooses:
+
+- `--after-archive delete`: a thread the user marks is saved, then deleted
+  from Slack one minute later (an hourglass reaction shows during that
+  minute; removing the reaction cancels). Needs `SLACK_USER_TOKEN`. Only the
+  installer's reactions save and delete, and threads marked before setup are
+  saved but never deleted.
+- `--after-archive keep`: archive only.
+
 ```sh
-chatkeeper setup slack --workspace-name team \
-  --channels auto --reactions tv,white_check_mark
+chatkeeper setup slack --workspace-name team --after-archive delete \
+  --channels auto --reactions file_cabinet
 ```
 
 Optional flags: `--storage PATH` (archive folder), `--match all` (require all
@@ -113,7 +123,7 @@ The result looks like this (ids shortened):
   "config": "/home/me/.config/chatkeeper/config.yaml",
   "storage": "/home/me/ChatKeeper/team",
   "credentials": {"app_token": "stored as CHATKEEPER_..._APP_TOKEN", "bot_token": "stored as CHATKEEPER_..._BOT_TOKEN"},
-  "settings": {"team_id": "T...", "app_id": "A...", "channels": "auto", "trigger": {"reactions": ["tv", "white_check_mark"], "match": "any", "who": "any"}},
+  "settings": {"team_id": "T...", "app_id": "A...", "channels": "auto", "trigger": {"reactions": ["file_cabinet"], "match": "any", "who": "any"}},
   "steps": [{"id": "bot_token", "ok": true, "checks": [...]}, {"id": "app_token", "ok": true}, {"id": "channels", "ok": true}, {"id": "trigger", "ok": true}]
 }
 ```
