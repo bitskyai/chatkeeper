@@ -131,6 +131,18 @@ var escape = strings.NewReplacer("&", "&amp;", "<", "&lt;", ">", "&gt;")
 // channels and broadcasts, each with an optional label.
 var angled = regexp.MustCompile(`<([^<>|]+)\|([^<>]*)>`)
 
+// styleRuns match one styled run written with message-text marks, one
+// pattern per mark: the mark follows the start, a space or an opening
+// bracket, encloses text that neither starts nor ends with a space or that
+// mark, and the same mark is followed by the end, a space or punctuation.
+var styleRuns = func() []*regexp.Regexp {
+	var out []*regexp.Regexp
+	for _, mark := range []string{`\*`, `_`, `~`, "`"} {
+		out = append(out, regexp.MustCompile(`(^|[\s(\[{"'])`+mark+`([^\s`+mark+`](?:[^`+mark+`]*[^\s`+mark+`])?)`+mark+`([\s.,;:!?)\]}"']|$)`))
+	}
+	return out
+}()
+
 var unescape = strings.NewReplacer("&lt;", "<", "&gt;", ">", "&amp;", "&")
 
 // normal reduces a text to what it says, for comparing a plain copy with what
@@ -148,7 +160,17 @@ func normal(s string, styled bool) string {
 	})
 	s = unescape.Replace(s)
 	if styled {
-		s = strings.NewReplacer("*", "", "_", "", "~", "", "`", "").Replace(s)
+		// Only a mark that opens and closes a styled run at word edges is
+		// dropped (*bold*, _italic_, ~strike~, `code`). A mark inside a word,
+		// an address or a token stays, so /a_b and /ab never compare equal.
+		for changed := true; changed; {
+			changed = false
+			for _, run := range styleRuns {
+				if next := run.ReplaceAllString(s, "$1$2$3"); next != s {
+					s, changed = next, true
+				}
+			}
+		}
 	}
 	return strings.Join(strings.Fields(s), " ")
 }
