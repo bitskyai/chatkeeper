@@ -62,7 +62,7 @@ func TestSetupCommandEndToEnd(t *testing.T) {
 		t.Fatal("channel name not mapped to id", settings)
 	}
 
-	res, raw, e = setupRun(t, home, "slack", "--workspace-name", "agent", "--bot-token-env", "AGENT_BOT", "--app-token-env=AGENT_APP", "--channels", "auto", "--reactions", "tv,white_check_mark")
+	res, raw, e = setupRun(t, home, "slack", "--workspace-name", "agent", "--after-archive", "keep", "--bot-token-env", "AGENT_BOT", "--app-token-env=AGENT_APP", "--channels", "auto", "--reactions", "tv,white_check_mark")
 	if e != nil || res["ok"] != true || res["workspace"] != "agent" {
 		t.Fatal(e, raw)
 	}
@@ -87,10 +87,10 @@ func TestSetupCommandEndToEnd(t *testing.T) {
 	}
 
 	// Existing names need --replace; --skip drops the optional token.
-	if res, _, e := setupRun(t, home, "slack", "--workspace-name", "agent", "--bot-token-env", "AGENT_BOT", "--channels", "auto"); e == nil || !strings.Contains(res["error"].(string), "--replace") {
+	if res, _, e := setupRun(t, home, "slack", "--workspace-name", "agent", "--after-archive", "keep", "--bot-token-env", "AGENT_BOT", "--channels", "auto"); e == nil || !strings.Contains(res["error"].(string), "--replace") {
 		t.Fatal("overwrote existing workspace", res)
 	}
-	res, raw, e = setupRun(t, home, "slack", "--workspace-name", "agent", "--replace", "--bot-token-env", "AGENT_BOT", "--app-token-env", "AGENT_APP", "--skip", "app_token", "--channels", "auto")
+	res, raw, e = setupRun(t, home, "slack", "--workspace-name", "agent", "--after-archive", "keep", "--replace", "--bot-token-env", "AGENT_BOT", "--app-token-env", "AGENT_APP", "--skip", "app_token", "--channels", "auto")
 	if e != nil || res["steps"].([]any)[1].(map[string]any)["skipped"] != true {
 		t.Fatal(e, raw)
 	}
@@ -155,5 +155,83 @@ func TestSetupPrintManifestAndHelp(t *testing.T) {
 	out.Reset()
 	if e := execute([]string{"setup", "slack", "--print-agent-prompt"}, &out); e != nil || !strings.Contains(out.String(), "--dry-run") {
 		t.Fatal(e)
+	}
+}
+
+// An agent never turns deletion on by default: --after-archive is required
+// and names both choices; delete needs the installer's own token and then
+// writes the safe-by-default rule with the installer as the only owner.
+func TestSetupAfterArchive(t *testing.T) {
+	fake := slacktest.New(t)
+	before := setupHTTP
+	setupHTTP = fake.Client()
+	defer func() { setupHTTP = before }()
+	user := func(r *http.Request) bool { return strings.HasPrefix(r.Header.Get("Authorization"), "Bearer xoxp-") }
+	fake.Overrides["auth.test"] = func(w http.ResponseWriter, r *http.Request) {
+		if user(r) {
+			w.Header().Set("X-OAuth-Scopes", "chat:write,users:read,channels:history,groups:history")
+			_, _ = w.Write([]byte(`{"ok":true,"team_id":"TFIXTURE","team":"Fixture","user_id":"UOWNER","user":"owner"}`))
+			return
+		}
+		w.Header().Set("X-OAuth-Scopes", "channels:history,channels:read,groups:history,groups:read,reactions:read,reactions:write,users:read,files:read")
+		_, _ = w.Write([]byte(`{"ok":true,"team_id":"TFIXTURE","team":"Fixture","user_id":"UBOT","user":"fixturebot","bot_id":"BFIXTURE"}`))
+	}
+	fake.Overrides["users.info"] = func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(`{"ok":true,"user":{"id":"UOWNER","name":"owner","is_admin":true}}`))
+	}
+	home := t.TempDir()
+	t.Setenv("CHATKEEPER_HOME", home)
+	t.Setenv("CHATKEEPER_MODE", "server")
+	t.Setenv("SLACK_BOT_TOKEN", "")
+	t.Setenv("SLACK_APP_TOKEN", "")
+	t.Setenv("SLACK_USER_TOKEN", "")
+	t.Setenv("AGENT_BOT", "xoxb-synthetic")
+	t.Setenv("AGENT_USER", "xoxp-synthetic-user")
+
+	res, raw, e := setupRun(t, home, "slack", "--workspace-name", "agent", "--bot-token-env", "AGENT_BOT", "--channels", "auto")
+	if e == nil || !strings.Contains(raw, "--after-archive delete") || !strings.Contains(raw, "--after-archive keep") {
+		t.Fatal("setup chose for the human", res)
+	}
+	if _, _, e := setupRun(t, home, "slack", "--workspace-name", "agent", "--after-archive", "maybe", "--bot-token-env", "AGENT_BOT"); e == nil {
+		t.Fatal("accepted an unknown choice")
+	}
+	if _, raw, e := setupRun(t, home, "slack", "--workspace-name", "agent", "--after-archive", "delete", "--bot-token-env", "AGENT_BOT", "--channels", "auto"); e == nil || !strings.Contains(raw, "your own token") {
+		t.Fatal("delete without the installer's token", raw)
+	}
+	if _, err := os.Stat(filepath.Join(home, "config.yaml")); err == nil {
+		t.Fatal("a failed setup wrote config")
+	}
+	res, raw, e = setupRun(t, home, "slack", "--workspace-name", "agent", "--after-archive", "delete", "--bot-token-env", "AGENT_BOT", "--cleanup-token-env", "AGENT_USER", "--channels", "auto")
+	if e != nil || res["ok"] != true {
+		t.Fatal(e, raw)
+	}
+	if strings.Contains(raw, "xoxp-synthetic-user") {
+		t.Fatal("token printed")
+	}
+	c, e := config.Load(filepath.Join(home, "config.yaml"), false)
+	if e != nil || len(c.Workspaces) != 1 {
+		t.Fatal(e)
+	}
+	ws := c.Workspaces[0].Workspace
+	if ws.Trigger.Who != "owner" || len(ws.Trigger.Owners) != 1 || ws.Trigger.Owners[0] != "UOWNER" || ws.Trigger.Reactions[0] != "file_cabinet" || ws.Trigger.Match != "any" {
+		t.Fatal("trigger", ws.Trigger)
+	}
+	wf := ws.Workflow
+	if !ws.Builtin() || !wf.SaveFile.Enabled || !wf.Notify.Enabled || wf.Notify.Reaction != "inbox_tray" || !wf.Delete.Enabled || wf.Delete.Undo.Minutes() != 1 || wf.Delete.Marker != "hourglass_flowing_sand" || !wf.Delete.InThread {
+		t.Fatal("workflow defaults", wf)
+	}
+	ap := ws.CleanupApproval()
+	if !ws.Cleanup.Enabled || ws.Cleanup.MinAge != 0 || !ws.Cleanup.AllowOthers || ws.Cleanup.Scope != "thread" || ap.Who != "owner" || ap.Owners[0] != "UOWNER" || ap.Reactions[0] != "file_cabinet" {
+		t.Fatal("cleanup defaults", ws.Cleanup, ap)
+	}
+
+	// keep: same rule, nothing deleted.
+	res, raw, e = setupRun(t, home, "slack", "--workspace-name", "agent", "--replace", "--after-archive", "keep", "--bot-token-env", "AGENT_BOT", "--cleanup-token-env", "AGENT_USER", "--channels", "auto")
+	if e != nil || res["ok"] != true {
+		t.Fatal(e, raw)
+	}
+	c, _ = config.Load(filepath.Join(home, "config.yaml"), false)
+	if ws := c.Workspaces[0].Workspace; ws.Workflow.Delete.Enabled || ws.Cleanup.Enabled || !ws.Workflow.SaveFile.Enabled || ws.Trigger.Owners[0] != "UOWNER" {
+		t.Fatal("keep", ws.Workflow, ws.Cleanup)
 	}
 }

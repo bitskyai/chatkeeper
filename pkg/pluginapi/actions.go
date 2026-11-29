@@ -259,21 +259,37 @@ type NotifyStep struct {
 }
 
 // DeleteStep deletes the archived thread from the source after Undo, through
-// every cleanup gate.
+// every cleanup gate. Marker, when set, is a reaction the host adds to the
+// thread's root while the delete waits for its undo window and removes when
+// the delete is called off. InThread lets a cleanup owner's approval reaction
+// on any message of the thread count, not only on the root.
 type DeleteStep struct {
-	Enabled bool
-	Undo    time.Duration
+	Enabled  bool
+	Undo     time.Duration
+	Marker   string
+	InThread bool
 }
 
 // Builtin reports whether the host runs the built-in workflow.
 func (w Workspace) Builtin() bool { return w.Workflow.Mode != WorkflowBuilder }
 
-// Notice is what the built-in workflow's notify step posts.
-type Notice struct{ Reaction, Text string }
+// ApprovalInThread reports whether a cleanup owner's approval on any message
+// of a thread authorizes deleting the whole thread (the built-in Delete step
+// with InThread); otherwise only an approval on the root does.
+func (w Workspace) ApprovalInThread() bool {
+	return w.Builtin() && w.Workflow.Delete.Enabled && w.Workflow.Delete.InThread
+}
+
+// Notice is what the built-in workflow's notify step posts. Remove takes
+// Reaction off the root instead of adding it (Text must be empty).
+type Notice struct {
+	Reaction, Text string
+	Remove         bool
+}
 
 // Notifier is an optional Plugin extension: it adds Reaction to the thread's
 // root and/or posts Text as a reply in the thread. An already present
-// reaction is success.
+// reaction is success; so is removing a reaction or message that is gone.
 type Notifier interface {
 	Notify(ctx context.Context, ws Workspace, env Env, k Key, n Notice) error
 }

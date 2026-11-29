@@ -14,7 +14,7 @@ func init() { pluginapi.Register(Plugin{}) }
 type Plugin struct{}
 
 func (Plugin) Manifest() pluginapi.Manifest {
-	return pluginapi.Manifest{ID: "slack", Name: "Slack", Version: "0.1.0", APIVersion: 1, Capabilities: pluginapi.Capabilities{ReadHistory: true, Realtime: true, Delete: true}, ClaimsLegacy: true, DefaultReactions: []string{"white_check_mark"}}
+	return pluginapi.Manifest{ID: "slack", Name: "Slack", Version: "0.1.0", APIVersion: 1, Capabilities: pluginapi.Capabilities{ReadHistory: true, Realtime: true, Delete: true}, ClaimsLegacy: true, DefaultReactions: []string{"white_check_mark"}, Defaults: pluginapi.InstallDefaults{Trigger: "file_cabinet", Notify: "inbox_tray", Marker: "hourglass_flowing_sand"}}
 }
 func (Plugin) ConfigSchema() json.RawMessage {
 	return json.RawMessage(`{"type":"object","properties":{"team_id":{"type":"string","pattern":"^T[A-Z0-9]+$"},"app_id":{"type":"string","pattern":"^A[A-Z0-9]+$"}},"required":["team_id"]}`)

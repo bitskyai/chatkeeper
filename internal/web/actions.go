@@ -615,6 +615,9 @@ func (a *App) deleteArchivedThread(ctx context.Context, entry config.Entry, k pl
 	if !found {
 		return nil, errors.New("cleanup did not report this thread: " + report.Reason)
 	}
+	if thread.Status == "kept" {
+		return nil, &errKept{reason: pluginapi.Redact(thread.Reason)}
+	}
 	if thread.Status != "deleted" && thread.Status != "cleaned" {
 		return nil, threadError(thread)
 	}
@@ -622,6 +625,12 @@ func (a *App) deleteArchivedThread(ctx context.Context, entry config.Entry, k pl
 	outputs["deleted_count"] = deletedCount(thread) - before
 	return outputs, nil
 }
+
+// errKept: nothing was deleted because not every message of the thread can
+// be deleted with the current access; the thread stays whole.
+type errKept struct{ reason string }
+
+func (e *errKept) Error() string { return "not deleted: " + e.reason }
 
 func reportThread(r cleanup.Report, k pluginapi.Key) (cleanup.Thread, bool) {
 	for _, t := range r.Threads {

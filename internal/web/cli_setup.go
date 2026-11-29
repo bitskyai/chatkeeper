@@ -76,6 +76,9 @@ type SetupOptions struct {
 	Replace bool
 	// WorkflowSteps turns on workflow steps for the saved workspace.
 	WorkflowSteps bool
+	// AfterArchive is "delete" or "keep": whether threads are deleted from
+	// the source after they are archived. Required unless DryRun.
+	AfterArchive string
 }
 
 // SetupCheck is a redacted connection check in the JSON result.
@@ -176,6 +179,9 @@ func RunSetup(ctx context.Context, o SetupOptions) SetupResult {
 		} else if o.Values[f.Name] != "" {
 			return fail(f.Step, "environment variable "+env+" (--"+f.Flag+") is empty")
 		}
+	}
+	if o.AfterArchive != "" && o.AfterArchive != AfterArchiveDelete && o.AfterArchive != AfterArchiveKeep || !o.DryRun && o.AfterArchive == "" {
+		return fail("", "--after-archive is required: --after-archive delete (delete marked threads from the source one minute after they are archived) or --after-archive keep (archive only)")
 	}
 	if !o.DryRun {
 		if !workspacePattern.MatchString(o.Workspace) {
@@ -309,6 +315,17 @@ func RunSetup(ctx context.Context, o SetupOptions) SetupResult {
 		res.Settings[k] = value
 	}
 	if o.DryRun {
+		if o.AfterArchive != "" {
+			entry := map[string]any{}
+			for k, v := range state {
+				var value any
+				_ = json.Unmarshal(v, &value)
+				entry[k] = value
+			}
+			if e := applyInstallDefaults(ctx, p, entry, creds, o.HTTP, o.AfterArchive); e != nil {
+				return fail("", e.Error())
+			}
+		}
 		res.OK = true
 		return res
 	}
@@ -324,8 +341,12 @@ func RunSetup(ctx context.Context, o SetupOptions) SetupResult {
 	if e != nil {
 		return fail("", "workspace settings are invalid")
 	}
+	if e := applyInstallDefaults(ctx, p, entry, creds, o.HTTP, o.AfterArchive); e != nil {
+		return fail("", e.Error())
+	}
 	if o.WorkflowSteps {
 		entry["workflow_steps"] = true
+		entry["workflow"].(map[string]any)["mode"] = pluginapi.WorkflowBuilder
 	}
 	if e := SaveEntry(o.Config, o.Secrets, p, draft, entry); e != nil {
 		return fail("", "could not save workspace: check configuration, folder permissions and the secret store")

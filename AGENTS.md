@@ -8,9 +8,12 @@ Follow [docs/agent-setup.md](docs/agent-setup.md). In short:
 chatkeeper setup slack --print-manifest > chatkeeper-manifest.yaml   # create the app from it
 # human: Install App > Install to <workspace>; export SLACK_BOT_TOKEN=xoxb-...; export SLACK_USER_TOKEN=xoxp-...
 # human, optional: Basic Information > App-Level Tokens, scope connections:write; export SLACK_APP_TOKEN=xapp-...
-chatkeeper setup slack --dry-run --channels auto --reactions white_check_mark
-chatkeeper setup slack --workspace-name team --channels auto --reactions white_check_mark
+chatkeeper setup slack --dry-run --channels auto --reactions file_cabinet
+# human chooses: delete marked threads from Slack one minute after archiving, or keep them
+chatkeeper setup slack --workspace-name team --after-archive delete|keep --channels auto --reactions file_cabinet
 ```
+
+`--after-archive` is required; never pick it for the human.
 
 Never print, log or commit tokens; pass them only through environment
 variables. Slack has no API for app-level tokens and installing needs the

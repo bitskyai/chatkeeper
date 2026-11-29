@@ -357,7 +357,7 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request) {
 		doc["url"] = "wss://socket.slack.com/socket"
 	case "conversations.members":
 		doc["members"] = []any{"UOWNER", "UBOT"}
-	case "chat.postMessage", "chat.update", "reactions.add":
+	case "chat.postMessage", "chat.update", "reactions.add", "reactions.remove":
 		var body map[string]any
 		if r.Method != "POST" || json.NewDecoder(r.Body).Decode(&body) != nil {
 			doc["ok"] = false

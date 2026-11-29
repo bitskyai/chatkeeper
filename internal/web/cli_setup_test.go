@@ -48,7 +48,7 @@ func TestSetupStatusAndValidate(t *testing.T) {
 	store := &secrets.Store{Home: home}
 	cfg := filepath.Join(home, "config.yaml")
 	env := map[string]string{"B": bot}
-	res := RunSetup(context.Background(), SetupOptions{Platform: "slack", Workspace: "status", Config: cfg, Home: home, Mode: "server", Values: map[string]string{"bot_token": "B", "channels": "auto"}, Getenv: func(k string) string { return env[k] }, Secrets: store, HTTP: fake.Client()})
+	res := RunSetup(context.Background(), SetupOptions{Platform: "slack", AfterArchive: AfterArchiveKeep, Workspace: "status", Config: cfg, Home: home, Mode: "server", Values: map[string]string{"bot_token": "B", "channels": "auto"}, Getenv: func(k string) string { return env[k] }, Secrets: store, HTTP: fake.Client()})
 	if !res.OK || res.Steps[1].Skipped != true {
 		t.Fatal(res)
 	}
@@ -77,7 +77,7 @@ func TestValidateAfterBotTokenRotation(t *testing.T) {
 	store := &secrets.Store{Home: home}
 	cfg := filepath.Join(home, "config.yaml")
 	env := map[string]string{"B": "xoxb-synthetic-rotate", "X": "xapp-synthetic-rotate"}
-	res := RunSetup(context.Background(), SetupOptions{Platform: "slack", Workspace: "rot", Config: cfg, Home: home, Mode: "server", Values: map[string]string{"bot_token": "B", "app_token": "X", "channels": "auto"}, Getenv: func(k string) string { return env[k] }, Secrets: store, HTTP: fake.Client()})
+	res := RunSetup(context.Background(), SetupOptions{Platform: "slack", AfterArchive: AfterArchiveKeep, Workspace: "rot", Config: cfg, Home: home, Mode: "server", Values: map[string]string{"bot_token": "B", "app_token": "X", "channels": "auto"}, Getenv: func(k string) string { return env[k] }, Secrets: store, HTTP: fake.Client()})
 	if !res.OK {
 		t.Fatal(res)
 	}
@@ -119,7 +119,7 @@ func TestSetupStoresUserTokenAsCleanupCredential(t *testing.T) {
 	home := t.TempDir()
 	store := &secrets.Store{Home: home}
 	cfg := filepath.Join(home, "config.yaml")
-	res := RunSetup(context.Background(), SetupOptions{Platform: "slack", Workspace: "user", Config: cfg, Home: home, Mode: "server", Values: map[string]string{"channels": "auto"}, Getenv: func(k string) string {
+	res := RunSetup(context.Background(), SetupOptions{Platform: "slack", AfterArchive: AfterArchiveKeep, Workspace: "user", Config: cfg, Home: home, Mode: "server", Values: map[string]string{"channels": "auto"}, Getenv: func(k string) string {
 		return map[string]string{"SLACK_BOT_TOKEN": "xoxb-synthetic", "SLACK_USER_TOKEN": userToken}[k]
 	}, Secrets: store, HTTP: fake.Client()})
 	resultJSON, err := json.Marshal(res)

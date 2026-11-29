@@ -538,8 +538,15 @@ func parseWorkflow(v any, ws *pluginapi.Workspace, legacy bool) error {
 		}
 		if v, has := m["delete"]; has {
 			d, ok := mapping(v)
-			if !ok || !keys(d, "enabled", "undo_minutes") || flag(d, "enabled", &wf.Delete.Enabled) != nil {
+			if !ok || !keys(d, "enabled", "undo_minutes", "marker", "in_thread") || flag(d, "enabled", &wf.Delete.Enabled) != nil || flag(d, "in_thread", &wf.Delete.InThread) != nil {
 				return ErrConfig
+			}
+			if r, has := d["marker"]; has {
+				s, ok := r.(string)
+				if !ok || s != "" && !reactionName.MatchString(s) {
+					return ErrConfig
+				}
+				wf.Delete.Marker = s
 			}
 			if u, has := d["undo_minutes"]; has {
 				n, ok := seconds(u)
@@ -552,6 +559,13 @@ func parseWorkflow(v any, ws *pluginapi.Workspace, legacy bool) error {
 	}
 	if r := wf.Notify.Reaction; r != "" {
 		if slices.Contains(ws.Trigger.Reactions, r) || slices.Contains(ws.CleanupApproval().Reactions, r) {
+			return ErrConfig
+		}
+	}
+	// The marker is the host's own reaction: it must never trigger, approve
+	// or be mistaken for the notify reaction.
+	if r := wf.Delete.Marker; r != "" {
+		if slices.Contains(ws.Trigger.Reactions, r) || slices.Contains(ws.CleanupApproval().Reactions, r) || r == wf.Notify.Reaction {
 			return ErrConfig
 		}
 	}

@@ -91,6 +91,8 @@ func TestBuiltinDeleteRevalidatesPolicy(t *testing.T) {
 		{"unchanged", "", ""},
 		{"builder mode", "workflow: {delete: {enabled: true, undo_minutes: 10}}", "workflow: {mode: builder}"},
 		{"delete step off", "delete: {enabled: true,", "delete: {enabled: false,"},
+		{"approval anywhere in the thread", "delete: {enabled: true,", "delete: {enabled: true, in_thread: true,"},
+		{"marker added", "delete: {enabled: true,", "delete: {enabled: true, marker: hourglass_flowing_sand,"},
 	}, policyChanges...)
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
