@@ -12,7 +12,7 @@ variables.
 | Question | Answer | Source |
 |---|---|---|
 | Can it run over Socket Mode with no public URL? | **Yes, in practice.** Slack's own Bolt tutorial sets `socket_mode_enabled: true`, `org_deploy_enabled: true` and `function_runtime: remote`, and subscribes to the bot event `function_executed`. No page says it outright. | https://docs.slack.dev/tools/bolt-js/tutorials/random-fact-generator, https://docs.slack.dev/workflows/workflow-steps |
-| Manifest | Use `function_runtime: remote` for self-hosted apps. `org_deploy_enabled` "Must be `true` if the manifest includes functions". A `callback_id` can be up to 100 characters, a title up to 255, and a manifest can declare up to 250 functions. | https://docs.slack.dev/reference/app-manifest |
+| Manifest | Use `function_runtime: remote` for self-hosted apps. `org_deploy_enabled` "Must be `true` if the manifest includes functions". A `callback_id` can be up to 100 characters, a title up to 255, and a manifest can declare up to 250 functions. Each function's `input_parameters` and `output_parameters` are a map from parameter name to its definition, with `is_required: true` on required ones; `apps.manifest.validate` rejects the coded-SDK `{properties, required}` shape ("missing required field: type" at `.../input_parameters/properties`, verified November 2026). | https://docs.slack.dev/reference/app-manifest |
 | Scopes | None are needed. `function_executed`, `functions.completeSuccess` and `functions.completeError` all say "No scopes required". | https://docs.slack.dev/reference/events/function_executed, https://docs.slack.dev/reference/methods/functions.completeSuccess |
 | Plan | You need a **paid plan**: "you cannot: Develop custom workflow steps using a Free plan". Workflows themselves are "available on paid plans". Slack doesn't say which paid tiers. On Enterprise Grid the app must be installed at org level. In a standalone workspace it installs there and is used there. | https://docs.slack.dev/workflows/workflow-steps, https://slack.com/help/articles/17542172840595 |
 | Event and completion | The event carries `function_execution_id` (`Fx…`), `inputs`, `bot_access_token` (`xwfp-`) and `workflow_execution_id`. `functions.completeSuccess` takes `function_execution_id` and `outputs`. `functions.completeError` takes `function_execution_id` and `error`; the error text is shown to the user. | https://docs.slack.dev/reference/events/function_executed, https://docs.slack.dev/reference/methods/functions.completeError |
@@ -115,7 +115,7 @@ Do this once first:
 ### (1) :tv: → Export thread (markdown) → Google Drive
 
 1. Slack **Tools > Workflows > New > Build Workflow > Choose an event > When an emoji reaction is used**. Pick the captured channel and **:tv:**, then **Save**.
-2. **Add steps** > search **ChatKeeper** > **Save thread file**. For **Message link**, choose **{} Insert a variable > Link to message**. For **Person running the workflow**, choose **Person who reacted**. Set **Format** = `markdown` and **Subfolder** = `slack`, then **Save**.
+2. **Add steps** > search **ChatKeeper** > **Save thread file**. For **Message link**, choose **{} Insert a variable > Link to the message that was reacted to**. For **Person running the workflow**, choose **User who reacted to the message**. Set **Format** = `markdown` and **Subfolder** = `slack`, then **Save**.
 3. In ChatKeeper, set **Export folder** to your Google Drive for desktop folder, for example `/Users/you/Google Drive/My Drive/ChatKeeper`. The `.md` file appears in Drive.
 4. Alternative without a sync folder: use **Export thread** with **Format** = `markdown`, then a Zapier, Make or Notion **Create a page** step whose content is **{} ChatKeeper > Thread Markdown** and whose title is **Title**.
 5. Optional: **Send a message to a channel** with "Saved {File name}: {Archive link}". Then **Publish**.
@@ -147,4 +147,5 @@ These are text now. Annotated images are added once `feat/guided-slack-help` lan
 - Workflow Builder steps never run on the Free plan.
 - Output strings are capped by us at 39,000 bytes. Slack documents no limit for step strings.
 - Archive links point to the computer or server running ChatKeeper. A desktop link only opens on that machine.
-- The no-code trigger's exact variable names are undocumented. The test workspace should confirm them after the manifest change.
+- The no-code emoji trigger's variables, as Workflow Builder labels them (checked live, November 2026): *Link to the message that was reacted to*, *Link to the parent message*, *Reference to the message that was reacted to*, *API timestamp of the reacted message*, *The channel where the reacted message is in*, *The reaction used*, *User who reacted to the message*, *User who sent the message that was reacted to*, *Time when the reacted message was sent*, *Time when workflow started*.
+- Workflow Builder does not show the `message_ts` (**Message**) input on the step form; use **Message link**.

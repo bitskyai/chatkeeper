@@ -18,7 +18,7 @@ import (
 
 func TestWorkflowManifestDeclaresTypedOutputs(t *testing.T) {
 	m := Plugin{}.ActionSetup(pluginapi.Actions()).Manifest
-	for _, want := range []string{"function_runtime: remote", "org_deploy_enabled: true", "- function_executed", "  export_thread:", "  save_thread_file:", "thread_json:", "participants:\n          type: array", "items:\n            type: slack#/types/user_id", "truncated:\n          type: boolean", "enum:\n            - \"all\"", "root_ts:\n          type: slack#/types/message_ts"} {
+	for _, want := range []string{"function_runtime: remote", "org_deploy_enabled: true", "- function_executed", "  export_thread:", "  save_thread_file:", "thread_json:", "participants:\n        type: array", "items:\n          type: slack#/types/user_id", "truncated:\n        type: boolean", "enum:\n          - \"all\"", "root_ts:\n        type: slack#/types/message_ts", "user_id:\n        type: slack#/types/user_id"} {
 		if !strings.Contains(m, want) {
 			t.Fatalf("manifest missing %q", want)
 		}
@@ -39,10 +39,53 @@ func TestWorkflowManifestIsValidYAML(t *testing.T) {
 		if len(id) > 100 || len(fn["title"].(string)) > 255 {
 			t.Fatal("manifest limits", id)
 		}
-		outs := fn["output_parameters"].(map[string]any)["properties"].(map[string]any)
+		outs := fn["output_parameters"].(map[string]any)
 		for name, p := range outs {
 			if p.(map[string]any)["type"] == "object" {
 				t.Fatal("Workflow Builder cannot use object outputs", id, name)
+			}
+		}
+	}
+}
+
+// Slack's apps.manifest.validate takes a function's parameters as a map from
+// name to definition (with is_required), and rejects the coded-SDK
+// {properties, required} shape with "missing required field: type" at
+// /functions/<id>/input_parameters/properties. Verified live, November 2026.
+func TestWorkflowManifestParameterShape(t *testing.T) {
+	var doc struct {
+		Functions map[string]struct {
+			Input  map[string]map[string]any `yaml:"input_parameters"`
+			Output map[string]map[string]any `yaml:"output_parameters"`
+		} `yaml:"functions"`
+	}
+	acts := pluginapi.Actions()
+	if e := yaml.Unmarshal([]byte(WorkflowManifest(acts)), &doc); e != nil {
+		t.Fatal(e)
+	}
+	for _, a := range acts {
+		fn := doc.Functions[a.ID]
+		for _, side := range []struct {
+			got  map[string]map[string]any
+			want []pluginapi.ActionParam
+		}{{fn.Input, a.Inputs}, {fn.Output, a.Outputs}} {
+			if _, bad := side.got["properties"]; bad {
+				t.Fatalf("%s: parameters nested under properties", a.ID)
+			}
+			if _, bad := side.got["required"]; bad {
+				t.Fatalf("%s: required list instead of is_required", a.ID)
+			}
+			if len(side.got) != len(side.want) {
+				t.Fatalf("%s: %d parameters, want %d", a.ID, len(side.got), len(side.want))
+			}
+			for _, p := range side.want {
+				def, ok := side.got[p.Name]
+				if !ok || def["type"] != stepTypes[p.Type] {
+					t.Fatalf("%s.%s: %v", a.ID, p.Name, def)
+				}
+				if req, _ := def["is_required"].(bool); req != p.Required {
+					t.Fatalf("%s.%s: is_required %v, want %v", a.ID, p.Name, def["is_required"], p.Required)
+				}
 			}
 		}
 	}
@@ -265,9 +308,7 @@ func TestEveryStepHasUserID(t *testing.T) {
 	acts := pluginapi.Actions()
 	var doc struct {
 		Functions map[string]struct {
-			Input struct {
-				Properties map[string]any `yaml:"properties"`
-			} `yaml:"input_parameters"`
+			Input map[string]any `yaml:"input_parameters"`
 		} `yaml:"functions"`
 	}
 	if e := yaml.Unmarshal([]byte(WorkflowManifest(acts)), &doc); e != nil {
@@ -281,7 +322,7 @@ func TestEveryStepHasUserID(t *testing.T) {
 		if !has {
 			t.Errorf("step %s has no user_id input", a.ID)
 		}
-		if _, ok := doc.Functions[a.ID].Input.Properties["user_id"]; !ok {
+		if _, ok := doc.Functions[a.ID].Input["user_id"]; !ok {
 			t.Errorf("manifest step %s has no user_id", a.ID)
 		}
 	}
