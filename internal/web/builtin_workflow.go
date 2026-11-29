@@ -73,6 +73,9 @@ type builtinRunner struct {
 	queued map[builtinItem]bool
 	// now is replaceable in tests.
 	now func() time.Time
+	// afterSnapshot, when set (tests), runs right after a worker read the
+	// thread's archive.
+	afterSnapshot func(pluginapi.Key)
 }
 
 func newBuiltinRunner() *builtinRunner {
@@ -165,13 +168,14 @@ func (a *App) loadRun(ws string, k pluginapi.Key) (*runState, error) {
 }
 
 func (a *App) saveRun(ws string, k pluginapi.Key, r *runState, now time.Time) error {
-	return a.saveRunTx(ws, k, r, now, false)
+	return a.saveRunTx(ws, k, r, now, nil)
 }
 
 // saveRunTx saves r and, when dropBaseline is set, removes k's baseline row
-// in the same transaction: the baseline is only forgotten once the run
-// state that acts on it (a kept delete above all) is stored.
-func (a *App) saveRunTx(ws string, k pluginapi.Key, r *runState, now time.Time, dropBaseline bool) error {
+// at that generation in the same transaction: the baseline is only
+// forgotten once the run state that acts on it (a kept delete above all) is
+// stored, and only if no newer archive refreshed it meanwhile.
+func (a *App) saveRunTx(ws string, k pluginapi.Key, r *runState, now time.Time, dropBaseline *int64) error {
 	b, e := json.Marshal(r)
 	if e != nil {
 		return e
@@ -184,8 +188,8 @@ func (a *App) saveRunTx(ws string, k pluginapi.Key, r *runState, now time.Time, 
 	if _, e = tx.Exec("INSERT INTO builtin_workflow_runs(workspace,channel,root,state,due,created,updated) VALUES(?,?,?,?,?,?,?) ON CONFLICT(workspace,channel,root) DO UPDATE SET state=excluded.state,due=excluded.due,updated=excluded.updated", ws, k.Channel, k.RootTS, string(b), r.due(), now.Unix(), now.Unix()); e != nil {
 		return e
 	}
-	if dropBaseline {
-		if _, e = tx.Exec("DELETE FROM delete_baseline WHERE workspace=? AND channel=? AND root=?", ws, k.Channel, k.RootTS); e != nil {
+	if dropBaseline != nil {
+		if e = consumeBaselineTx(tx, ws, k, *dropBaseline); e != nil {
 			return e
 		}
 	}
@@ -515,7 +519,20 @@ func (a *App) builtinProcess(ctx context.Context, it builtinItem) {
 	if !anyStep(ws) {
 		return
 	}
+	// Gate 8 (below) reads the baseline generation before the archive, so
+	// it never consumes a row a newer archive refreshed.
+	base, gen := false, int64(0)
+	if stepEnabled(ws, stepDelete) {
+		var e error
+		if base, gen, e = a.baselineGen(ws.ID, k); e != nil {
+			slog.Warn("delete baseline unreadable", "workspace", ws.ID, "error", errText(e))
+			return
+		}
+	}
 	snap, e := readSnapshot(ctx, ws, k)
+	if a.builtin.afterSnapshot != nil {
+		a.builtin.afterSnapshot(k)
+	}
 	if e != nil || snap == nil || len(snap.Messages) == 0 {
 		return
 	}
@@ -536,13 +553,6 @@ func (a *App) builtinProcess(ctx context.Context, it builtinItem) {
 	// baseline row goes only with the run state saved below, and stays
 	// while the archive has gaps: a message read later may carry an old
 	// reaction.
-	base := false
-	if stepEnabled(ws, stepDelete) {
-		if base, e = a.hasBaseline(ws.ID, k); e != nil {
-			slog.Warn("delete baseline unreadable", "workspace", ws.ID, "error", errText(e))
-			return
-		}
-	}
 	kept := base && matched && approved(ws, snap.Messages)
 	drop := base && (kept || len(snap.Manifest.Gaps) == 0)
 	if kept {
@@ -566,7 +576,7 @@ func (a *App) builtinProcess(ctx context.Context, it builtinItem) {
 		} else {
 			// Nothing to do: nothing to keep either.
 			if drop {
-				_, _ = a.db.Exec("DELETE FROM delete_baseline WHERE workspace=? AND channel=? AND root=?", ws.ID, k.Channel, k.RootTS)
+				_ = consumeBaselineTx(a.db, ws.ID, k, gen)
 			}
 			return
 		}
@@ -575,7 +585,11 @@ func (a *App) builtinProcess(ctx context.Context, it builtinItem) {
 		if after, _ := json.Marshal(run); !created && !drop && string(after) == string(before) {
 			return
 		}
-		if e := a.saveRunTx(ws.ID, k, run, now, drop); e != nil {
+		var dropGen *int64
+		if drop {
+			dropGen = &gen
+		}
+		if e := a.saveRunTx(ws.ID, k, run, now, dropGen); e != nil {
 			slog.Warn("built-in workflow state not saved", "workspace", ws.ID, "error", errText(e))
 		}
 	}()

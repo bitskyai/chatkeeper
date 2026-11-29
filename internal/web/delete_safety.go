@@ -23,7 +23,8 @@ import (
 // from an unarmed channel is recorded in delete_baseline, and if it is
 // already approved when the workflow first sees it, it is saved but kept:
 // the reaction predates the rule. Installs that deleted before this gate
-// existed start armed (migration 008), so they behave as before.
+// existed start armed (migration 008) with no known capture view; the first
+// capture view reported starts a fresh epoch for them (see deleteView).
 //
 // Brake. When more than deleteBrakeLimit threads are waiting to be deleted
 // at once, deletes pause until a person chooses Delete them or Keep them all.
@@ -133,6 +134,11 @@ func (a *App) deleteArchived(wid string, k pluginapi.Key) {
 	}
 	a.epochMu.Lock()
 	defer a.epochMu.Unlock()
+	// A new archive of a baselined thread makes every worker that read an
+	// older one unable to consume the row (consumeBaselineTx).
+	if _, e := a.db.Exec("UPDATE delete_baseline SET gen=gen+1 WHERE workspace=? AND channel=? AND root=?", wid, k.Channel, k.RootTS); e != nil {
+		slog.Warn("delete baseline not refreshed", "workspace", wid, "error", errText(e))
+	}
 	ep, on, e := a.syncEpochLocked(entry.Workspace)
 	if e != nil {
 		slog.Warn("delete baseline unavailable", "workspace", wid, "error", errText(e))
@@ -147,6 +153,16 @@ func (a *App) deleteArchived(wid string, k pluginapi.Key) {
 	if _, e = a.db.Exec("INSERT OR IGNORE INTO delete_baseline(workspace,channel,root,at) VALUES(?,?,?,?)", wid, k.Channel, k.RootTS, a.builtin.now().Unix()); e != nil {
 		slog.Warn("delete baseline not recorded", "workspace", wid, "error", errText(e))
 	}
+}
+
+// anyArmedLocked reports whether ep has armed any channel.
+func (a *App) anyArmedLocked(wid string, ep epochState) (bool, error) {
+	if ep.all {
+		return true, nil
+	}
+	var n int
+	e := a.db.QueryRow("SELECT count(*) FROM delete_armed WHERE workspace=?", wid).Scan(&n)
+	return n > 0, e
 }
 
 func (a *App) armedLocked(wid, channel string) (bool, error) {
@@ -166,7 +182,10 @@ func (a *App) armedLocked(wid, channel string) (bool, error) {
 // epoch is tied to the view its channels were armed under: when the view
 // changes, a new epoch starts, every channel is unarmed, and the next
 // complete scan under the new view baselines every thread it archives
-// (deleteView runs before that scan archives anything).
+// (deleteView runs before that scan archives anything). An epoch whose view
+// is unknown (none reported yet, or stored before views were recorded) is
+// never adopted while anything is armed: its channels may have been armed
+// under either view, so it starts afresh too.
 
 // deleteView runs on the capture goroutine when a runtime starts and before
 // each scan, with the view that runtime captures under.
@@ -181,9 +200,12 @@ func (a *App) deleteView(ws pluginapi.Workspace, view string) {
 	if e != nil || !on || ep.view == view {
 		return
 	}
-	if ep.view == "" || !cur.Workspace.Workflow.Delete.InThread {
-		// First view seen, or only first-message reactions count: both
-		// views see those, so the channels armed so far stay armed.
+	var keep bool
+	if keep, e = a.keepArmingLocked(ws.ID, ep, cur.Workspace); e != nil {
+		slog.Warn("delete capture view not recorded", "workspace", ws.ID, "error", errText(e))
+		return
+	}
+	if keep {
 		_, e = a.db.Exec("UPDATE delete_epochs SET view=? WHERE workspace=?", view, ws.ID)
 	} else {
 		_, e = a.startEpochLocked(ws.ID, epochSignature(cur.Workspace), view)
@@ -194,6 +216,19 @@ func (a *App) deleteView(ws pluginapi.Workspace, view string) {
 	if e != nil {
 		slog.Warn("delete capture view not recorded", "workspace", ws.ID, "error", errText(e))
 	}
+}
+
+// keepArmingLocked reports whether ep may take another capture view and
+// keep its arming: its view is known and only first-message reactions
+// count, which every view sees; or its view is unknown and nothing is armed
+// yet, so recording the view is the same as a fresh epoch. An unknown view
+// with armed channels is never adopted.
+func (a *App) keepArmingLocked(wid string, ep epochState, ws pluginapi.Workspace) (bool, error) {
+	if ep.view != "" {
+		return !ws.Workflow.Delete.InThread, nil
+	}
+	armed, e := a.anyArmedLocked(wid, ep)
+	return e == nil && !armed, e
 }
 
 // deleteScanned arms channel once capture under the current rule and view
@@ -207,16 +242,32 @@ func (a *App) deleteScanned(ws pluginapi.Workspace, channel, view string) {
 	a.epochMu.Lock()
 	defer a.epochMu.Unlock()
 	ep, on, e := a.syncEpochLocked(cur.Workspace)
-	if e != nil || !on || ep.all {
+	if e != nil || !on {
 		return
 	}
 	if ep.view != view {
-		if ep.view != "" && cur.Workspace.Workflow.Delete.InThread {
+		keep, e := a.keepArmingLocked(ws.ID, ep, cur.Workspace)
+		switch {
+		case e != nil:
+			return
+		case keep:
+			if _, e = a.db.Exec("UPDATE delete_epochs SET view=? WHERE workspace=?", view, ws.ID); e != nil {
+				return
+			}
+		case ep.view == "":
+			// Armed under an unknown view: this scan baselined nothing, so
+			// it arms nothing either; the next one, under a fresh epoch,
+			// does.
+			if _, e = a.startEpochLocked(ws.ID, epochSignature(cur.Workspace), view); e == nil {
+				slog.Info("capture mode unknown; threads marked earlier are kept", "workspace", ws.ID, "view", view)
+			}
+			return
+		default:
 			return
 		}
-		if _, e = a.db.Exec("UPDATE delete_epochs SET view=? WHERE workspace=?", view, ws.ID); e != nil {
-			return
-		}
+	}
+	if ep.all {
+		return
 	}
 	if channel == "" {
 		_, e = a.db.Exec("UPDATE delete_epochs SET all_armed=1 WHERE workspace=?", ws.ID)
@@ -232,9 +283,30 @@ func (a *App) deleteScanned(ws pluginapi.Workspace, channel, view string) {
 // row is only removed together with the run state that acts on it
 // (saveRunTx), so a crash in between never loses the protection.
 func (a *App) hasBaseline(ws string, k pluginapi.Key) (bool, error) {
-	var n int
-	e := a.db.QueryRow("SELECT count(*) FROM delete_baseline WHERE workspace=? AND channel=? AND root=?", ws, k.Channel, k.RootTS).Scan(&n)
-	return n > 0, e
+	base, _, e := a.baselineGen(ws, k)
+	return base, e
+}
+
+// baselineGen is hasBaseline with the row's generation, which every new
+// archive of the thread advances (deleteArchived). A worker reads it before
+// it reads the archive, and may consume the row only at that generation.
+func (a *App) baselineGen(ws string, k pluginapi.Key) (bool, int64, error) {
+	var gen int64
+	e := a.db.QueryRow("SELECT gen FROM delete_baseline WHERE workspace=? AND channel=? AND root=?", ws, k.Channel, k.RootTS).Scan(&gen)
+	if errors.Is(e, sql.ErrNoRows) {
+		return false, 0, nil
+	}
+	return e == nil, gen, e
+}
+
+// consumeBaselineTx removes k's baseline row only if it is still at gen: a
+// row refreshed by a newer archive (perhaps one showing an old approval)
+// stays for the worker that reads that archive.
+func consumeBaselineTx(tx interface {
+	Exec(string, ...any) (sql.Result, error)
+}, ws string, k pluginapi.Key, gen int64) error {
+	_, e := tx.Exec("DELETE FROM delete_baseline WHERE workspace=? AND channel=? AND root=? AND gen=?", ws, k.Channel, k.RootTS, gen)
+	return e
 }
 
 // deleteAllowedNow is the last epoch check, made with capture suspended
