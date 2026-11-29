@@ -49,31 +49,31 @@ func stepTitle(a pluginapi.ActionSpec) string {
 
 func yamlQuote(s string) string { b, _ := json.Marshal(s); return string(b) }
 
+// stepParams writes a function's parameters the way Slack's app manifest
+// takes them: a map from parameter name to its definition, with
+// is_required on required ones. The coded-SDK shape ({properties,
+// required}) is rejected by apps.manifest.validate ("missing required field:
+// type" at .../properties).
 func stepParams(b *strings.Builder, key string, params []pluginapi.ActionParam) {
-	fmt.Fprintf(b, "    %s:\n      properties:\n", key)
-	required := []string{}
+	if len(params) == 0 {
+		fmt.Fprintf(b, "    %s: {}\n", key)
+		return
+	}
+	fmt.Fprintf(b, "    %s:\n", key)
 	for _, p := range params {
-		fmt.Fprintf(b, "        %s:\n          type: %s\n          title: %s\n          description: %s\n", p.Name, stepTypes[p.Type], yamlQuote(p.Title), yamlQuote(p.Description))
+		fmt.Fprintf(b, "      %s:\n        type: %s\n        title: %s\n        description: %s\n", p.Name, stepTypes[p.Type], yamlQuote(p.Title), yamlQuote(p.Description))
 		if p.Type == pluginapi.ParamUsers {
-			fmt.Fprintf(b, "          items:\n            type: slack#/types/user_id\n")
+			fmt.Fprintf(b, "        items:\n          type: slack#/types/user_id\n")
 		}
 		if len(p.Choices) > 0 {
-			fmt.Fprintf(b, "          enum:\n")
+			fmt.Fprintf(b, "        enum:\n")
 			for _, c := range p.Choices {
-				fmt.Fprintf(b, "            - %s\n", yamlQuote(c))
+				fmt.Fprintf(b, "          - %s\n", yamlQuote(c))
 			}
 		}
 		if p.Required {
-			required = append(required, p.Name)
+			fmt.Fprintf(b, "        is_required: true\n")
 		}
-	}
-	if len(required) == 0 {
-		fmt.Fprintf(b, "      required: []\n")
-		return
-	}
-	fmt.Fprintf(b, "      required:\n")
-	for _, r := range required {
-		fmt.Fprintf(b, "        - %s\n", r)
 	}
 }
 
