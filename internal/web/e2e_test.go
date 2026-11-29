@@ -32,6 +32,12 @@ func TestBrowserWizard(t *testing.T) {
 			fake := slacktest.New(t)
 			var authMode atomic.Int32
 			fake.Overrides["auth.test"] = func(w http.ResponseWriter, r *http.Request) {
+				if strings.HasPrefix(r.Header.Get("Authorization"), "Bearer xoxp-") {
+					w.Header().Set("X-OAuth-Scopes", "chat:write,users:read,channels:history,groups:history")
+					fmt.Fprint(w, `{"ok":true,"team":"Fixture","team_id":"TFIXTURE","user_id":"UOWNER"}`)
+					return
+				}
+
 				if r.Header.Get("Authorization") == "Bearer xoxb-invalid" {
 					fmt.Fprint(w, `{"ok":false,"error":"invalid_auth"}`)
 					return
@@ -42,6 +48,9 @@ func TestBrowserWizard(t *testing.T) {
 				}
 				w.Header().Set("X-OAuth-Scopes", scopes)
 				fmt.Fprint(w, `{"ok":true,"team":"Fixture","team_id":"TFIXTURE","user":"fixturebot","user_id":"UBOT","bot_id":"BFIXTURE"}`)
+			}
+			fake.Overrides["users.info"] = func(w http.ResponseWriter, r *http.Request) {
+				fmt.Fprint(w, `{"ok":true,"user":{"id":"UOWNER","name":"fixture","is_admin":true}}`)
 			}
 			fake.Overrides["apps.connections.open"] = func(w http.ResponseWriter, r *http.Request) {
 				switch r.Header.Get("Authorization") {
@@ -79,7 +88,9 @@ func TestBrowserWizard(t *testing.T) {
 			run := func(actions ...chromedp.Action[chromedp.Void]) {
 				t.Helper()
 				if e := chromedp.Do(ctx, actions...); e != nil {
-					t.Fatal(e)
+					var body string
+					_ = chromedp.Do(ctx, browserCapture(&body, chromedp.Text("main")))
+					t.Fatalf("%v\n%s", e, body)
 				}
 			}
 			title := func(s string) chromedp.Action[chromedp.Void] {
@@ -121,61 +132,36 @@ func TestBrowserWizard(t *testing.T) {
 			} else {
 				run(chromedp.Navigate(a.LaunchURL(server.URL)), title("What would you like to connect?"))
 			}
+			pasteTokens := func(value string) chromedp.Action[chromedp.Void] {
+				return chromedp.Evaluate[chromedp.Void](fmt.Sprintf(`document.querySelector('#token-paste').value = %q; document.querySelector('#token-paste').dispatchEvent(new Event('input'));`, value))
+			}
 			capture("platforms")
 			click("form:has(input[value=slack]) button")
-			run(title("Create your Slack app"), has("only shows the bot token"), has("App manifest (YAML)"))
-			run(chromedp.Poll[chromedp.Void](`document.querySelector('a[href^="https://api.slack.com/apps?new_app=1&manifest_yaml="]') !== null`))
-			capture("create-app")
-			run(chromedp.Click(chromedp.CSS("details.agent summary")))
-			run(chromedp.Poll[chromedp.Void](`document.querySelector('details.agent').open && document.getElementById('agent-prompt').innerText.includes('chatkeeper setup slack')`))
-			capture("agent-setup")
-			run(chromedp.Click(chromedp.CSS("details.agent summary")))
-			next("Paste your bot token")
-			capture("tokens")
-			// Item 3: Test connection reports itemized results without advancing.
-			run(chromedp.SendKeys("input[name=bot_token]", "xoxb-invalid"))
-			click(`button[value=test]`)
-			run(title("Paste your bot token"), has("Bot token is invalid"))
-			capture("bad-token")
-			run(chromedp.SendKeys("input[name=bot_token]", "xoxb-synthetic"))
-			authMode.Store(1)
-			click(`button[value=test]`)
-			run(has("Missing scopes"), has("files:read"))
-			capture("missing-scopes")
-			authMode.Store(0)
-			click(`button[value=test]`)
-			run(has("@fixturebot (UBOT)"), has("Fixture (TFIXTURE)"), has("Saved · leave blank"))
-			capture("test-connection")
-			next("Add the app-level token")
-			// Item 1: the app-level token guidance deep-links the app's settings.
-			run(chromedp.Poll[chromedp.Void](`document.querySelector('a[href="https://app.slack.com/app-settings/TFIXTURE/AFIXTURE/general"]') !== null`), has("App-Level Tokens"), has("connections:write"))
-			run(chromedp.Poll[chromedp.Void](`document.querySelector('a[href="https://app.slack.com/app-settings/TFIXTURE/AFIXTURE/socket-mode"]') !== null && document.querySelector('[data-copy="inline-1"]') !== null`))
-			// Only this step's content: a one-line bot summary, no scope checklist.
-			run(has("Bot token OK · Fixture"), chromedp.Poll[chromedp.Void](`!document.body.innerText.includes('Scope reactions:read') && document.querySelector('.checks') === null`))
-			capture("app-token")
-			// Item 2: Back keeps the bot token server-side.
-			back("Paste your bot token")
-			run(has("Saved · leave blank"))
-			next("Add the app-level token")
-			if mode == "desktop" {
-				click(`button[value=skip]`)
-				run(title("Choose channels"), has("Polling only"))
-			} else {
-				// Wrong scope and wrong app show the exact fix before the good token.
-				run(chromedp.SendKeys("input[name=app_token]", "xapp-no-scope"))
-				click(`button[value=test]`)
-				run(has("lacks connections:write"))
-				capture("app-token-scope")
-				run(chromedp.SendKeys("input[name=app_token]", "xapp-other-app"))
-				click(`button[value=test]`)
-				run(has("different Slack app (AOTHER)"))
-				capture("app-token-other-app")
-				run(chromedp.SendKeys("input[name=app_token]", "xapp-synthetic"))
-				click(`button[value=test]`)
-				run(has("connected (hello received)"))
-				capture("socket-test")
-				next("Choose channels")
+			run(title("Connect Slack"), has("App manifest (YAML)"))
+			run(chromedp.Poll[chromedp.Void](`document.querySelectorAll('[data-paste] textarea').length === 1 && document.querySelector('button[value="continue"]').disabled`))
+			if mode == "server" {
+				run(pasteTokens("xapp-synthetic"), has("Paste ChatKeeper's token"))
 			}
+			run(pasteTokens("xoxb-invalid"), has("Bot token is invalid"))
+			authMode.Store(1)
+			run(pasteTokens("xoxb-synthetic"), has("Missing scopes"))
+			authMode.Store(0)
+			if mode == "desktop" {
+				run(pasteTokens("User OAuth Token: xoxp-synthetic"), has("pending: will be checked against ChatKeeper's token"))
+			}
+			paste := "xoxb-synthetic"
+			if mode == "server" {
+				paste = "xoxp-synthetic\n" + paste
+			}
+			if mode == "server" {
+				paste += "\nxapp-synthetic"
+			}
+			run(pasteTokens(paste), has("✓ ChatKeeper's token · Fixture"), has("✓ Your token · @fixture · admin — can delete everyone's messages"))
+			if mode == "server" {
+				run(has("✓ Instant mode · connected"))
+			}
+			run(chromedp.Poll[chromedp.Void](`!document.querySelector('button[value="continue"]').disabled && document.querySelector('#token-paste').value === ''`))
+			next("Choose channels")
 			capture("channels")
 			run(chromedp.SetAttributeValue("input[name=channels][value=COTHER]", "checked", "checked"))
 			next("Choose channels")
@@ -272,6 +258,10 @@ func TestBrowserWizard(t *testing.T) {
 			c, e := config.LoadWithResolver(cfgPath, true, func(k string) string { v, _, _ := a.Secrets.Get(k); return v })
 			if e != nil || len(c.Workspaces) != 1 {
 				t.Fatal(c, e)
+			}
+			savedUser, _, userErr := a.Secrets.Get(c.Workspaces[0].Workspace.Cleanup.TokenEnv)
+			if userErr != nil || savedUser != "xoxp-synthetic" {
+				t.Fatal("user token not stored as cleanup credential", userErr)
 			}
 			_, source, err := a.Secrets.Get("CHATKEEPER_66697874757265_BOT_TOKEN")
 			wantSource := "file"

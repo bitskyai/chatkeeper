@@ -33,7 +33,7 @@ func TestSetupValidation(t *testing.T) {
 					_, _ = w.Write([]byte(`{"ok":true,"team_id":"TFIXTURE","user_id":"UBOT"}`))
 				}
 			}
-			bot := step(t, "bot_token")
+			bot := step(t, "connect")
 			if bot.Test == nil {
 				t.Fatal("bot token step has no Test connection action")
 			}
@@ -57,15 +57,10 @@ func TestSetupValidation(t *testing.T) {
 			if !res.OK || !strings.Contains(string(res.Data), `"app_id":"AFIXTURE"`) {
 				t.Fatal(res)
 			}
-			text := ""
-			for _, c := range res.Checks {
-				text += c.Label + "=" + c.Detail + ";"
+			if !strings.Contains(strings.Join(res.Messages, " "), "✓ ChatKeeper's token · Fixture") {
+				t.Fatal(res.Messages)
 			}
-			for _, want := range []string{"Workspace=Fixture (TFIXTURE)", "Bot user=@fixturebot (UBOT)", "Scope reactions:read=granted", "Scope emoji:read=missing (optional"} {
-				if !strings.Contains(text, want) {
-					t.Fatal(want, text)
-				}
-			}
+
 		})
 	}
 }
@@ -211,7 +206,7 @@ func TestAppTokenSameAppAndFixes(t *testing.T) {
 }
 
 func TestCreateAppLinkCarriesManifest(t *testing.T) {
-	create := step(t, "create_app")
+	create := step(t, "connect")
 	u, e := url.Parse(create.Links[0].URL)
 	if e != nil || u.Host != "api.slack.com" || u.Query().Get("new_app") != "1" || u.Query().Get("manifest_yaml") != slack.AppManifest {
 		t.Fatal("prefilled create link", create.Links[0].URL)

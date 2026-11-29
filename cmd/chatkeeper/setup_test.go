@@ -119,7 +119,7 @@ func TestSetupCommandFailures(t *testing.T) {
 		_, _ = w.Write([]byte(`{"ok":false,"error":"invalid_auth"}`))
 	}
 	res, raw, e := setupRun(t, home, "slack", "--dry-run", "--bot-token-env", "AGENT_BOT", "--app-token-env", "AGENT_APP", "--channels", "auto")
-	if e == nil || res["ok"] != false || res["failed_step"] != "app_token" || !strings.Contains(raw, "rejected the app-level token") || strings.Contains(raw, app) {
+	if e == nil || res["ok"] != false || res["failed_step"] != "connect" || !strings.Contains(raw, "rejected the app-level token") || strings.Contains(raw, app) {
 		t.Fatal(e, raw)
 	}
 	if !strings.Contains(raw, "https://app.slack.com/app-settings/TFIXTURE/AFIXTURE/general") {

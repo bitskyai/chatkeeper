@@ -123,10 +123,12 @@ func ValidateWorkspace(ctx context.Context, configPath string, store *secrets.St
 				continue
 			}
 			missing := false
+			hasCredential := false
 			for _, f := range secretsIn {
-				missing = missing || creds[f.Name] == ""
+				hasCredential = hasCredential || creds[f.Name] != ""
+				missing = missing || f.Required && creds[f.Name] == ""
 			}
-			if missing {
+			if missing || !hasCredential {
 				r := SetupStepResult{ID: step.ID, Title: step.Title, OK: step.Skip != "", Skipped: true, Messages: []string{"credential not set"}}
 				res.OK = res.OK && r.OK
 				res.Steps = append(res.Steps, r)

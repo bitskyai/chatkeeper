@@ -97,12 +97,12 @@ func TestEnvironmentCredentialsAreWriteOnly(t *testing.T) {
 	if w.Code != 303 {
 		t.Fatal(w.Code)
 	}
-	a.wizards[id].Step = 1
+	a.wizards[id].Step = 0
 	r = httptest.NewRequest("GET", "http://127.0.0.1/setup/step", nil)
 	r.AddCookie(cookie)
 	w = httptest.NewRecorder()
 	a.ServeHTTP(w, r)
-	if strings.Contains(w.Body.String(), "xoxb-environment-synthetic") || !strings.Contains(w.Body.String(), "Provided by environment") {
+	if strings.Contains(w.Body.String(), "xoxb-environment-synthetic") || !strings.Contains(w.Body.String(), "data-paste") {
 		t.Fatal("credential field leaked or asked for environment value")
 	}
 	var data string

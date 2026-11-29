@@ -36,17 +36,13 @@ func TestSetupHelpAndPermissions(t *testing.T) {
 	c := &wizardClient{t: t, base: server.URL, http: &http.Client{Jar: jar}}
 	c.do("GET", "/login?token=synthetic-launch", nil)
 	c.do("POST", "/setup/start", url.Values{"platform": {"slack"}})
-	c.expect("Create your Slack app", "What ChatKeeper needs from Slack", "Archive threads", "Required", "Instant capture", "Delete other people's posts", "User Token Scopes", "connections:write", "emoji:read",
+	c.expect("Connect Slack", "What ChatKeeper needs from Slack", "Archive threads", "Required", "Instant capture", "Delete other people's posts", "User Token Scopes", "connections:write", "emoji:read",
 		`data-help-key="create_app"`, `data-help-key="install_app"`, `data-help-key="copy_bot_token"`, `src="/help/slack/create_app.png"`, `aria-controls="help-create_app-`, "Paste a manifest")
-	if !strings.Contains(c.body, `<details class="panel perms" open>`) {
-		t.Fatal("permission summary must be open on the first step")
+	if strings.Contains(c.body, `<details class="panel perms" open>`) {
+		t.Fatal("permission summary must be collapsed on connect")
 	}
 	checkCSPSafe(t, c)
-	c.do("POST", "/setup/step", nil)
-	c.expect("Paste your bot token", `data-help-key="copy_bot_token"`, `data-help-key="bot_scopes"`, "xoxb-")
-	if strings.Contains(c.body, "What ChatKeeper needs from Slack") {
-		t.Fatal("permission summary only on the first step")
-	}
+	c.expect("Connect Slack", `data-help-key="copy_bot_token"`, `data-help-key="bot_scopes"`, "xoxb-")
 	checkCSPSafe(t, c)
 	c.do("GET", "/settings/", nil)
 	if !strings.Contains(c.body, "What ChatKeeper needs from Slack") || strings.Contains(c.body, `<details class="panel perms" open>`) {

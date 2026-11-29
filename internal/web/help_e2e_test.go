@@ -129,8 +129,8 @@ func TestBrowserHelpPopovers(t *testing.T) {
 		return e
 	}))
 	run(chromedp.Navigate(a.LaunchURL(server.URL)), title("What would you like to connect?"))
-	nav("form:has(input[value=slack]) button", "Create your Slack app")
-	run(chromedp.Poll[chromedp.Void](`document.querySelector('details.perms[open]') !== null`))
+	nav("form:has(input[value=slack]) button", "Connect Slack")
+	run(chromedp.Poll[chromedp.Void](`document.querySelector('details.perms[open]') === null`), chromedp.Click(chromedp.CSS("details.perms > summary")))
 	if artifacts != "" {
 		var b []byte
 		run(browserCapture(&b, chromedp.FullScreenshot(80)))
@@ -277,13 +277,10 @@ func TestBrowserHelpPopovers(t *testing.T) {
 		away()
 	}
 
-	// Later steps: the field "?" next to the token and the invite help.
-	nav("main .actions button[type=submit]:last-of-type", "Paste your bot token")
-	run(chromedp.SendKeys(chromedp.CSS("input[name=bot_token]"), "xoxb-synthetic"))
-	run(chromedp.Poll[chromedp.Void](`document.querySelector('.field [data-help] .help-toggle[data-help-key=copy_bot_token]') !== null`))
-	nav("main .actions button[type=submit]:last-of-type", "Add the app-level token")
-	run(chromedp.Poll[chromedp.Void](`document.querySelector('.field [data-help] .help-toggle[data-help-key=app_token]') !== null`))
-	nav(`button[value=skip]`, "Choose channels")
+	// Continue directly from the single paste box to channels.
+	run(chromedp.Evaluate[chromedp.Void](`document.querySelector('#token-paste').value = "xoxb-synthetic"; document.querySelector('#token-paste').dispatchEvent(new Event('input'));`))
+	run(chromedp.Poll[chromedp.Void](`!document.querySelector('button[value="continue"]').disabled`))
+	nav("main .actions button[type=submit]:last-of-type", "Choose channels")
 	for n, k := range keys() {
 		if k == "invite_bot" && !shot[k] {
 			shot[k] = true
