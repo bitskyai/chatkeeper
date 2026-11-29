@@ -123,41 +123,26 @@ func configured(ws pluginapi.Workspace, channel string) bool {
 	return ws.AutoChannels || slices.Contains(ws.Channels, channel)
 }
 
-// channelAccess caches one step's visibility answers.
+// channelAccess caches one step's membership answers.
 type channelAccess struct {
 	req    pluginapi.ActionRequest
 	ws     pluginapi.Workspace
-	public map[string]bool
 	member map[string]bool
 }
 
 func newChannelAccess(ws pluginapi.Workspace, req pluginapi.ActionRequest) *channelAccess {
-	return &channelAccess{req: req, ws: ws, public: map[string]bool{}, member: map[string]bool{}}
+	return &channelAccess{req: req, ws: ws, member: map[string]bool{}}
 }
 
-// readable decides whether a step may return content from channel. The
-// step's Person input is chosen by whoever built the workflow, so it never
-// grants access: a configured public channel is readable by every member,
-// anything else needs a platform-attested person who is a member of it.
-// Every unknown answer denies.
+// readable decides whether a step may return content from channel: only to
+// a platform-attested person (VerifiedActor) who is a member of it, public
+// or private. The step's Person input is chosen by whoever built the
+// workflow, and Slack lets guests run workflows ("A guest can only run
+// workflows they have permission to use",
+// https://slack.com/help/articles/202518103), so neither the Person nor a
+// public channel proves the reader may see it. Every unknown answer denies.
 func (c *channelAccess) readable(ctx context.Context, channel string) (bool, error) {
-	if !configured(c.ws, channel) || c.req.Access == nil {
-		return false, nil
-	}
-	if v, ok := c.public[channel]; ok && v {
-		return true, nil
-	}
-	if _, ok := c.public[channel]; !ok {
-		public, e := c.req.Access.Public(ctx, channel)
-		if e != nil {
-			return false, e
-		}
-		c.public[channel] = public
-		if public {
-			return true, nil
-		}
-	}
-	if c.req.VerifiedActor == "" {
+	if !configured(c.ws, channel) || c.req.Access == nil || c.req.VerifiedActor == "" {
 		return false, nil
 	}
 	if v, ok := c.member[channel]; ok {
@@ -173,26 +158,34 @@ func (c *channelAccess) readable(ctx context.Context, channel string) (bool, err
 
 var errAccessUnknown = errors.New("ChatKeeper could not check who may read this channel; try again shortly")
 
-// requireReadable admits a thread step on channel, asking the step's person
-// to confirm when only an attested member may read it.
+// confirmReader asks the step's person to confirm, once, who is reading.
+func confirmReader(req pluginapi.ActionRequest, prompt string) error {
+	if req.Actor == "" {
+		return errors.New("set the step's Person running the workflow to the person who reacted: ChatKeeper asks them to confirm with one click before it shares archived threads")
+	}
+	return &pluginapi.ConfirmError{Prompt: prompt}
+}
+
+// requireReadable admits a thread step on channel only for a confirmed
+// person who is a member of it, asking the step's person to confirm first.
 func requireReadable(ctx context.Context, ws pluginapi.Workspace, req pluginapi.ActionRequest) error {
 	if !configured(ws, req.Thread.Channel) {
 		return core.ErrNotCaptured
+	}
+	if req.Access == nil {
+		return errAccessUnknown
+	}
+	if req.VerifiedActor == "" {
+		return confirmReader(req, "let this workflow read this thread, from a conversation you are a member of")
 	}
 	ok, e := newChannelAccess(ws, req).readable(ctx, req.Thread.Channel)
 	switch {
 	case e != nil:
 		return errAccessUnknown
-	case ok:
-		return nil
-	case req.Access == nil:
-		return errAccessUnknown
-	case req.VerifiedActor != "":
-		return errors.New("the person who confirmed is not a member of this conversation, so ChatKeeper will not share it")
-	case req.Actor == "":
-		return errors.New("this thread is in a private conversation: set the step's person to the person who reacted, who must confirm")
+	case !ok:
+		return errors.New("the person who confirmed is not a member of this conversation, so ChatKeeper will not act on it")
 	}
-	return &pluginapi.ConfirmError{Prompt: "let this workflow read a thread from a private conversation you are a member of"}
+	return nil
 }
 
 // archiveThread captures the thread now (the step is the trigger) and builds
@@ -205,15 +198,9 @@ func (a *App) archiveThread(ctx context.Context, entry config.Entry, req plugina
 	if e := requireReadable(ctx, ws, req); e != nil {
 		return export.Thread{}, e
 	}
-	if ws.Trigger.Who == "owner" {
-		switch {
-		case req.VerifiedActor != "" && !slices.Contains(ws.Trigger.Owners, req.VerifiedActor):
-			return export.Thread{}, errors.New("only the archive owners set in ChatKeeper can archive")
-		case req.VerifiedActor == "" && !slices.Contains(ws.Trigger.Owners, req.Actor):
-			return export.Thread{}, errors.New("only the archive owners set in ChatKeeper can archive; set the step's person to the person who reacted")
-		case req.VerifiedActor == "":
-			return export.Thread{}, &pluginapi.ConfirmError{Prompt: "archive this thread as a ChatKeeper archive owner"}
-		}
+	// requireReadable only admits a confirmed person.
+	if ws.Trigger.Who == "owner" && !slices.Contains(ws.Trigger.Owners, req.VerifiedActor) {
+		return export.Thread{}, errors.New("only the archive owners set in ChatKeeper can archive")
 	}
 	snap, e := a.Manager.ArchiveNow(ctx, ws.ID, req.Thread)
 	if e != nil {
@@ -438,6 +425,12 @@ func (a *App) deleteAction(ctx context.Context, entry config.Entry, req pluginap
 	if !slices.Contains(approval.Owners, req.VerifiedActor) {
 		return pluginapi.ActionResult{}, errors.New("only the cleanup owners set in ChatKeeper can delete")
 	}
+	// Owning cleanup is not enough: the confirmed person must also be able
+	// to read the conversation, public or private, so an owner outside a
+	// private channel cannot authorize deleting its threads.
+	if e := requireReadable(ctx, ws, req); e != nil {
+		return pluginapi.ActionResult{}, e
+	}
 	runID, e := a.claimCleanupRun(ws.ID, "Workflow step: delete thread")
 	if e != nil {
 		return pluginapi.ActionResult{}, errors.New("cannot start cleanup")
@@ -561,6 +554,12 @@ func (a *App) searchAction(ctx context.Context, entry config.Entry, req pluginap
 	limit = min(limit, maxSearchResults)
 	if a.Manager.Search == nil {
 		return pluginapi.ActionResult{}, errors.New("search is unavailable")
+	}
+	if req.Access == nil {
+		return pluginapi.ActionResult{}, errAccessUnknown
+	}
+	if req.VerifiedActor == "" {
+		return pluginapi.ActionResult{}, confirmReader(req, "let this workflow search ChatKeeper's archive of the conversations you are a member of")
 	}
 	// Fetch extra hits: results outside the channels the caller may read are
 	// dropped below, never returned.

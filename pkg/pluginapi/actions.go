@@ -138,7 +138,10 @@ func Actions() []ActionSpec {
 // with it. VerifiedActor is set only when the platform itself attested who
 // acted (for example the person who clicked a confirmation sent to Actor).
 // Access, when set, answers who may read a channel; without it hosts treat
-// every channel as unreadable.
+// every channel as unreadable. Hosts return content only to a VerifiedActor
+// who is a member of the channel, public or private: automation platforms
+// may let guests run automations, so a public channel is not proof that the
+// person running one may read it.
 type ActionRequest struct {
 	Action        string
 	Thread        Key
@@ -152,11 +155,9 @@ type ActionRequest struct {
 	OutputLimit   int
 }
 
-// ActionAccess reports channel visibility from the platform. Errors mean
+// ActionAccess reports channel membership from the platform. Errors mean
 // "unknown" and callers must deny.
 type ActionAccess interface {
-	// Public reports whether every full member of the workspace can read channel.
-	Public(ctx context.Context, channel string) (bool, error)
 	// Member reports whether user is a member of channel.
 	Member(ctx context.Context, user, channel string) (bool, error)
 }
@@ -211,15 +212,7 @@ type ActionGuide struct {
 	Title, Instructions, Requirements, Manifest string
 	Links                                       []Link
 	Steps                                       []ActionSpec
-	// Help is step-by-step guidance for each click in the platform's own UI,
-	// keyed like the setup help topics ("?" popovers).
-	Help []ActionHelp
-}
-
-// ActionHelp is one "?" help topic: a title, the exact steps and an optional
-// annotated image with its alternative text.
-type ActionHelp struct {
-	Key, Title string
-	Steps      []string
-	Image, Alt string
+	// Help lists HelpTopic keys (SetupGuide) with step-by-step guidance for
+	// each click in the platform's own UI, shown as "?" popovers.
+	Help []string
 }

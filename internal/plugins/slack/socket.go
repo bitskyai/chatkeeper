@@ -101,6 +101,7 @@ func (s *Session) Start(ctx context.Context, sink pluginapi.EventSink) error {
 	if s.appToken == "" {
 		return pluginapi.ErrUnsupported
 	}
+	go s.recoverPending(context.WithoutCancel(ctx))
 	delay := time.Second
 	for ctx.Err() == nil {
 		e := s.listen(ctx, sink)

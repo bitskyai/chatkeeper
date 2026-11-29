@@ -11,7 +11,7 @@ import (
 	"strings"
 )
 
-var workflowSettingsTemplate = template.Must(template.ParseFS(templates, "templates/workflow-settings.html"))
+var workflowSettingsTemplate = template.Must(template.Must(adminPages.Clone()).ParseFS(templates, "templates/workflow-settings.html"))
 
 type workflowSettingsPage struct {
 	CSRF, Workspace, Error, Notice string
@@ -20,6 +20,8 @@ type workflowSettingsPage struct {
 	Problems                       []string
 	Actions                        []pluginapi.ActionSpec
 	Guide                          pluginapi.ActionGuide
+	Help                           []*helpView
+	Perms                          *permCard
 }
 
 // workflowProblems lists configuration that keeps steps from working.
@@ -64,17 +66,9 @@ func (a *App) workflowSettings(w http.ResponseWriter, r *http.Request, csrf stri
 	}
 	ws := entry.Workspace
 	pg := workflowSettingsPage{CSRF: csrf, Workspace: ws.ID, Enabled: ws.WorkflowSteps, ExportDir: ws.ExportDir, DefaultExportDir: a.exportDir(pluginapi.Workspace{ID: ws.ID}), Managed: !config.Writable(a.opts.Config), Actions: pluginapi.Actions(), Guide: setup.ActionSetup(pluginapi.Actions())}
-	// Help steps mark labels with ** for the shared "?" renderer; plain here.
-	help := []pluginapi.ActionHelp{}
-	for _, h := range pg.Guide.Help {
-		steps := []string{}
-		for _, step := range h.Steps {
-			steps = append(steps, strings.ReplaceAll(step, "**", ""))
-		}
-		h.Steps = steps
-		help = append(help, h)
-	}
-	pg.Guide.Help = help
+	help := newHelper(entry.Plugin)
+	pg.Help = help.views(pg.Guide.Help)
+	pg.Perms = help.permissions(entry.Plugin)
 	if len(pg.Guide.Steps) > 0 {
 		pg.Actions = pg.Guide.Steps
 	}

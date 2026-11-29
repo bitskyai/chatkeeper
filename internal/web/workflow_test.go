@@ -18,9 +18,12 @@ import (
 	"regexp"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 )
+
+var workflowRuns atomic.Int64
 
 type workflowFixture struct {
 	t       *testing.T
@@ -30,13 +33,18 @@ type workflowFixture struct {
 	mu      sync.Mutex
 	deletes int
 	runs    int
+	// seen counts confirmation messages already used per person.
+	seen map[string]int
+	// workflow, when set, is the workflow run of every step; otherwise each
+	// step is its own run, so cached approvals never carry over.
+	workflow string
 }
 
 // newWorkflowFixture runs a desktop app connected to the fake source over
 // Socket Mode. The root carries only the delete-approval reaction (no archive
 // reaction), so archiving proves the step itself is the trigger.
 func newWorkflowFixture(t *testing.T, steps bool) *workflowFixture {
-	f := &workflowFixture{t: t, fake: slacktest.New(t), home: t.TempDir()}
+	f := &workflowFixture{t: t, fake: slacktest.New(t), home: t.TempDir(), seen: map[string]int{}}
 	msg := pluginapi.Message{"ts": "1000000000.000001", "user": "UBOT", "text": "Deploy notes\nsecond line", "reply_count": 0, "reactions": []any{map[string]any{"name": "wastebasket", "users": []string{"UOWNER"}, "count": 1}}}
 	deleted := false
 	f.fake.Overrides["auth.test"] = func(w http.ResponseWriter, r *http.Request) {
@@ -124,8 +132,13 @@ func (f *workflowFixture) start(callback string, inputs map[string]any) string {
 	f.mu.Lock()
 	f.runs++
 	id := fmt.Sprintf("Fx%d", f.runs)
+	run := f.workflow
+	if run == "" {
+		// Unique across fixtures: approvals are process-wide.
+		run = fmt.Sprintf("Wx%d", workflowRuns.Add(1))
+	}
 	f.mu.Unlock()
-	f.fake.Emit("TFIXTURE", map[string]any{"type": "function_executed", "function": map[string]any{"callback_id": callback}, "inputs": inputs, "function_execution_id": id, "workflow_execution_id": "Wx1", "bot_access_token": "xwfp-synthetic", "event_ts": "1000000000.000002"})
+	f.fake.Emit("TFIXTURE", map[string]any{"type": "function_executed", "function": map[string]any{"callback_id": callback}, "inputs": inputs, "function_execution_id": id, "workflow_execution_id": run, "bot_access_token": "xwfp-synthetic", "event_ts": "1000000000.000002"})
 	return id
 }
 
@@ -168,6 +181,29 @@ func (f *workflowFixture) confirmation(n int, user string) (nonce, ts string) {
 	return "", ""
 }
 
+// confirmNext returns the next unused confirmation sent to user.
+func (f *workflowFixture) confirmNext(user string) (nonce, ts string) {
+	f.t.Helper()
+	f.mu.Lock()
+	f.seen[user]++
+	n := f.seen[user]
+	f.mu.Unlock()
+	return f.confirmation(n, user)
+}
+
+// runAs runs a step whose person is user and confirms it as user.
+func (f *workflowFixture) runAs(user, callback string, inputs map[string]any) slacktest.Completion {
+	f.t.Helper()
+	in := map[string]any{"user_id": user}
+	for k, v := range inputs {
+		in[k] = v
+	}
+	id := f.start(callback, in)
+	nonce, ts := f.confirmNext(user)
+	f.click(user, "chatkeeper_step_confirm", nonce, ts)
+	return f.wait(id)
+}
+
 // click delivers a block_actions interaction as Slack would.
 func (f *workflowFixture) click(user, action, nonce, ts string) {
 	f.fake.EmitInteractive(map[string]any{"type": "block_actions", "team": map[string]any{"id": "TFIXTURE"}, "user": map[string]any{"id": user}, "container": map[string]any{"type": "message", "channel_id": "DFIXTURE", "message_ts": ts}, "actions": []any{map[string]any{"action_id": action, "value": nonce}}})
@@ -203,21 +239,19 @@ func TestWorkflowStepsOverSocketMode(t *testing.T) {
 	link := "https://fixture.slack.com/archives/CFIXTURE/p1000000000000001"
 	key := pluginapi.Key{Channel: "CFIXTURE", RootTS: "1000000000.000001"}
 
-	posts := 0
 	confirmDelete := func(inputs map[string]any) slacktest.Completion {
 		t.Helper()
-		id := f.start(pluginapi.ActionDeleteThread, inputs)
-		posts++
-		nonce, ts := f.confirmation(posts, "UOWNER")
-		f.click("UOWNER", "chatkeeper_step_confirm", nonce, ts)
-		return f.wait(id)
+		return f.runAs("UOWNER", pluginapi.ActionDeleteThread, inputs)
 	}
 	wantError(t, confirmDelete(map[string]any{"message_link": link, "user_id": "UOWNER"}), "not archived")
 	wantError(t, f.run(pluginapi.ActionArchiveThread, map[string]any{"channel_id": "CNOTCAPTURED", "message_ts": "1000000000.000001"}), "does not capture this channel")
 	wantError(t, f.run(pluginapi.ActionArchiveThread, map[string]any{"message_link": "https://example.com/archives/CFIXTURE/p1000000000000001"}), "not a Slack message link")
 	wantError(t, f.run("unknown_step", map[string]any{}), "not supported")
 
-	c := f.run(pluginapi.ActionArchiveThread, map[string]any{"message_link": link, "user_id": "UOTHER"})
+	// Every step that reads a thread needs its person to confirm, even in a
+	// public channel: guests can run workflows.
+	wantError(t, f.run(pluginapi.ActionArchiveThread, map[string]any{"message_link": link}), "Person running the workflow")
+	c := f.runAs("UOWNER", pluginapi.ActionArchiveThread, map[string]any{"message_link": link})
 	if c.Method != "functions.completeSuccess" {
 		t.Fatal("archive failed", c.Body)
 	}
@@ -242,7 +276,8 @@ func TestWorkflowStepsOverSocketMode(t *testing.T) {
 		t.Fatal("archive json file", e)
 	}
 
-	c = f.run(pluginapi.ActionSearchArchive, map[string]any{"query": "Deploy", "limit": 3})
+	wantError(t, f.run(pluginapi.ActionSearchArchive, map[string]any{"query": "Deploy"}), "Person running the workflow")
+	c = f.runAs("UOWNER", pluginapi.ActionSearchArchive, map[string]any{"query": "Deploy", "limit": 3})
 	out, _ = c.Body["outputs"].(map[string]any)
 	var results []map[string]any
 	if c.Method != "functions.completeSuccess" || out["result_count"] != float64(1) || !strings.Contains(fmt.Sprint(out["results_text"]), "/view/fixture/CFIXTURE/1000000000.000001") || json.Unmarshal([]byte(fmt.Sprint(out["results_json"])), &results) != nil || len(results) != 1 || results[0]["root_ts"] != "1000000000.000001" {
@@ -256,8 +291,7 @@ func TestWorkflowStepsOverSocketMode(t *testing.T) {
 	// A workflow author spoofs the owner as Person: the owner is asked, and
 	// clicks by anyone else, replayed or on another message, do nothing.
 	id := f.start(pluginapi.ActionDeleteThread, map[string]any{"message_link": link, "user_id": "UOWNER"})
-	posts++
-	nonce, ts := f.confirmation(posts, "UOWNER")
+	nonce, ts := f.confirmNext("UOWNER")
 	f.click("UATTACKER", "chatkeeper_step_confirm", nonce, ts)
 	f.click("UOWNER", "chatkeeper_step_confirm", nonce, "2000000000.999999")
 	f.click("UOWNER", "chatkeeper_step_confirm", "00000000000000000000000000000000", ts)
@@ -340,7 +374,7 @@ func TestWorkflowSettingsToggle(t *testing.T) {
 		t.Fatal("toggle not saved", string(b))
 	}
 	body := send("GET", "/settings/workflow?workspace=fixture", nil).Body.String()
-	for _, want := range []string{"checked", "Archive thread", "Delete thread from Slack", "Search archive", "function_executed", "function_runtime: remote", "Steps from apps"} {
+	for _, want := range []string{"checked", "Archive thread", "Delete thread from Slack", "Search archive", "function_executed", "function_runtime: remote", "Steps from apps", `data-help-key="workflow.confirm"`, "/help/slack/workflow_add_step.png", "What ChatKeeper needs"} {
 		if !strings.Contains(body, want) {
 			t.Fatal("workflow settings page missing", want)
 		}
@@ -350,7 +384,7 @@ func TestWorkflowSettingsToggle(t *testing.T) {
 	}
 	// Steps answer as enabled once the reload restarts capture.
 	f.waitConnected()
-	c := f.run(pluginapi.ActionSearchArchive, map[string]any{"query": "nothing"})
+	c := f.runAs("UOWNER", pluginapi.ActionSearchArchive, map[string]any{"query": "nothing"})
 	if c.Method != "functions.completeSuccess" {
 		t.Fatal("toggle did not enable steps", c.Body)
 	}
@@ -358,8 +392,10 @@ func TestWorkflowSettingsToggle(t *testing.T) {
 
 func TestWorkflowExportAndSaveFile(t *testing.T) {
 	f := newWorkflowFixture(t, true)
+	// One workflow run: the first confirmation covers its later steps.
+	f.workflow = "WxExport"
 	link := "https://fixture.slack.com/archives/CFIXTURE/p1000000000000001"
-	c := f.run(pluginapi.ActionExportThread, map[string]any{"message_link": link, "user_id": "UOWNER"})
+	c := f.runAs("UOWNER", pluginapi.ActionExportThread, map[string]any{"message_link": link})
 	if c.Method != "functions.completeSuccess" {
 		t.Fatal("export failed", c.Body)
 	}
@@ -375,7 +411,7 @@ func TestWorkflowExportAndSaveFile(t *testing.T) {
 		t.Fatal("export outputs", out)
 	}
 	// One format keeps the other outputs empty.
-	out, _ = f.run(pluginapi.ActionExportThread, map[string]any{"message_link": link, "format": "markdown"}).Body["outputs"].(map[string]any)
+	out, _ = f.run(pluginapi.ActionExportThread, map[string]any{"message_link": link, "format": "markdown", "user_id": "UOWNER"}).Body["outputs"].(map[string]any)
 	if out["thread_json"] != "" || out["thread_text"] != "" || out["thread_markdown"] == "" {
 		t.Fatal("format filter", out)
 	}
@@ -383,7 +419,7 @@ func TestWorkflowExportAndSaveFile(t *testing.T) {
 
 	// Save thread file writes into a subfolder of the export folder; the
 	// subfolder name cannot escape it.
-	c = f.run(pluginapi.ActionSaveFile, map[string]any{"message_link": link, "format": "markdown", "folder": "../../escape"})
+	c = f.run(pluginapi.ActionSaveFile, map[string]any{"message_link": link, "format": "markdown", "folder": "../../escape", "user_id": "UOWNER"})
 	out, _ = c.Body["outputs"].(map[string]any)
 	path := fmt.Sprint(out["file_path"])
 	if c.Method != "functions.completeSuccess" || !strings.HasPrefix(path, filepath.Join(f.home, "exports", "fixture")+string(filepath.Separator)) || !strings.HasSuffix(path, ".md") || strings.Contains(path, "..") {
@@ -421,7 +457,7 @@ func TestWorkflowExportTruncatesLongThreads(t *testing.T) {
 	f.fake.Overrides["conversations.replies"] = func(w http.ResponseWriter, r *http.Request) {
 		json.NewEncoder(w).Encode(map[string]any{"ok": true, "messages": thread})
 	}
-	c := f.run(pluginapi.ActionExportThread, map[string]any{"channel_id": "CFIXTURE", "message_ts": "1000000000.000001"})
+	c := f.runAs("UOWNER", pluginapi.ActionExportThread, map[string]any{"channel_id": "CFIXTURE", "message_ts": "1000000000.000001"})
 	out, _ := c.Body["outputs"].(map[string]any)
 	if c.Method != "functions.completeSuccess" || out["truncated"] != true || out["message_count"] != float64(301) {
 		t.Fatal("long export", c.Method, out["truncated"], out["message_count"])
@@ -440,51 +476,88 @@ func TestWorkflowExportTruncatesLongThreads(t *testing.T) {
 	}
 }
 
-// Private conversations: the step's Person is author-chosen, so search hides
-// them and thread steps need a confirmed member.
+// Private conversations: only a confirmed member reads them, through thread
+// steps or search.
 func TestWorkflowPrivateChannelNeedsConfirmedMember(t *testing.T) {
 	f := newWorkflowFixture(t, true)
 	f.fake.Overrides["conversations.info"] = func(w http.ResponseWriter, r *http.Request) {
 		fmt.Fprintf(w, `{"ok":true,"channel":{"id":%q,"is_private":true,"is_member":true}}`, r.URL.Query().Get("channel"))
 	}
 	link := "https://fixture.slack.com/archives/CFIXTURE/p1000000000000001"
-	posts := map[string]int{}
-	confirmed := func(callback, person, clicker string) slacktest.Completion {
-		t.Helper()
-		id := f.start(callback, map[string]any{"message_link": link, "user_id": person})
-		posts[person]++
-		nonce, ts := f.confirmation(posts[person], person)
-		f.click(clicker, "chatkeeper_step_confirm", nonce, ts)
-		return f.wait(id)
-	}
-	wantError(t, f.run(pluginapi.ActionExportThread, map[string]any{"message_link": link}), "private conversation")
-	if c := confirmed(pluginapi.ActionArchiveThread, "UOWNER", "UOWNER"); c.Method != "functions.completeSuccess" {
+	wantError(t, f.run(pluginapi.ActionExportThread, map[string]any{"message_link": link}), "Person running the workflow")
+	if c := f.runAs("UOWNER", pluginapi.ActionArchiveThread, map[string]any{"message_link": link}); c.Method != "functions.completeSuccess" {
 		t.Fatal("member archive", c.Body)
 	}
-	// Search never returns a private channel without a confirmed member.
-	out, _ := f.run(pluginapi.ActionSearchArchive, map[string]any{"query": "Deploy", "user_id": "UOWNER"}).Body["outputs"].(map[string]any)
+	// Search never returns a channel the confirmed person is not in.
+	out, _ := f.runAs("UOTHER", pluginapi.ActionSearchArchive, map[string]any{"query": "Deploy"}).Body["outputs"].(map[string]any)
 	if out["result_count"] != float64(0) || strings.Contains(fmt.Sprint(out["results_json"]), "Deploy") {
-		t.Fatal("search leaked a private channel", out)
+		t.Fatal("search leaked a channel to a non-member", out)
+	}
+	out, _ = f.runAs("UOWNER", pluginapi.ActionSearchArchive, map[string]any{"query": "Deploy"}).Body["outputs"].(map[string]any)
+	if out["result_count"] != float64(1) {
+		t.Fatal("member search", out)
 	}
 	// A confirmed person who is not a member gets nothing.
-	c := confirmed(pluginapi.ActionExportThread, "UOTHER", "UOTHER")
+	c := f.runAs("UOTHER", pluginapi.ActionExportThread, map[string]any{"message_link": link})
 	wantError(t, c, "not a member")
 	if strings.Contains(fmt.Sprint(c.Body), "Deploy notes") {
 		t.Fatal("export leaked content to a non-member")
 	}
-	c = confirmed(pluginapi.ActionExportThread, "UOWNER", "UOWNER")
+	c = f.runAs("UOWNER", pluginapi.ActionExportThread, map[string]any{"message_link": link})
 	if out, _ := c.Body["outputs"].(map[string]any); c.Method != "functions.completeSuccess" || out["title"] != "Deploy notes" {
 		t.Fatal("member export", c.Body)
 	}
 	if f.fake.Calls("conversations.members") == 0 {
 		t.Fatal("membership never checked")
 	}
-	// Unknown visibility denies.
+	// Unknown membership denies.
 	f2 := newWorkflowFixture(t, true)
-	f2.fake.Overrides["conversations.info"] = func(w http.ResponseWriter, r *http.Request) {
-		fmt.Fprint(w, `{"ok":false,"error":"channel_not_found"}`)
+	f2.fake.Overrides["conversations.members"] = func(w http.ResponseWriter, r *http.Request) {
+		fmt.Fprint(w, `{"ok":false,"error":"internal_error"}`)
 	}
-	wantError(t, f2.run(pluginapi.ActionExportThread, map[string]any{"message_link": link, "user_id": "UOWNER"}), "could not check")
+	wantError(t, f2.runAs("UOWNER", pluginapi.ActionExportThread, map[string]any{"message_link": link}), "could not check")
+}
+
+// Public channels need a confirmed member too, since guests can run
+// workflows; one click approves the rest of that workflow run for 24 hours,
+// never another run, another person or another channel, and never a delete.
+func TestWorkflowPublicChannelConfirmationIsCached(t *testing.T) {
+	f := newWorkflowFixture(t, true)
+	link := "https://fixture.slack.com/archives/CFIXTURE/p1000000000000001"
+	wantError(t, f.runAs("UOTHER", pluginapi.ActionExportThread, map[string]any{"message_link": link}), "not a member")
+	f.workflow = "WxCached"
+	if c := f.runAs("UOWNER", pluginapi.ActionExportThread, map[string]any{"message_link": link}); c.Method != "functions.completeSuccess" {
+		t.Fatal("confirmed export", c.Body)
+	}
+	dms := len(f.fake.Posts())
+	for _, step := range []string{pluginapi.ActionArchiveThread, pluginapi.ActionSaveFile, pluginapi.ActionExportThread} {
+		if c := f.run(step, map[string]any{"message_link": link, "user_id": "UOWNER"}); c.Method != "functions.completeSuccess" {
+			t.Fatal("cached approval not reused", step, c.Body)
+		}
+	}
+	if len(f.fake.Posts()) != dms {
+		t.Fatal("cached approval asked again")
+	}
+	// Delete always asks.
+	id := f.start(pluginapi.ActionDeleteThread, map[string]any{"message_link": link, "user_id": "UOWNER"})
+	nonce, ts := f.confirmNext("UOWNER")
+	f.click("UOWNER", "chatkeeper_step_cancel", nonce, ts)
+	wantError(t, f.wait(id), "cancelled")
+	// Search is its own scope; another run asks again.
+	id = f.start(pluginapi.ActionSearchArchive, map[string]any{"query": "Deploy", "user_id": "UOWNER"})
+	nonce, ts = f.confirmNext("UOWNER")
+	f.click("UOWNER", "chatkeeper_step_confirm", nonce, ts)
+	if c := f.wait(id); c.Method != "functions.completeSuccess" {
+		t.Fatal("search", c.Body)
+	}
+	f.workflow = "WxOther"
+	id = f.start(pluginapi.ActionExportThread, map[string]any{"message_link": link, "user_id": "UOWNER"})
+	nonce, ts = f.confirmNext("UOWNER")
+	f.click("UOWNER", "chatkeeper_step_cancel", nonce, ts)
+	wantError(t, f.wait(id), "cancelled")
+	if f.fake.Calls("chat.delete") != 0 {
+		t.Fatal("cached approval deleted")
+	}
 }
 
 // The Socket Mode reader never waits on step work: while one step's Slack
@@ -515,7 +588,7 @@ func TestWorkflowSlowStepDoesNotBlockReader(t *testing.T) {
 	}
 	acks := f.fake.Acknowledgements()
 	started := time.Now()
-	c := f.run(pluginapi.ActionSearchArchive, map[string]any{"query": "anything"})
+	c := f.runAs("UOWNER", pluginapi.ActionSearchArchive, map[string]any{"query": "anything"})
 	if c.Method != "functions.completeSuccess" || time.Since(started) > 5*time.Second {
 		t.Fatal("a slow step blocked the reader", c.Method, time.Since(started))
 	}
@@ -524,5 +597,27 @@ func TestWorkflowSlowStepDoesNotBlockReader(t *testing.T) {
 	}
 	if _, done := f.completed(slow); done {
 		t.Fatal("slow step finished early")
+	}
+}
+
+// A cleanup owner who confirms but is not a member of the conversation,
+// private or public, cannot authorize deleting its thread.
+func TestWorkflowDeleteNeedsConfirmedMember(t *testing.T) {
+	for _, private := range []bool{true, false} {
+		f := newWorkflowFixture(t, true)
+		f.fake.Overrides["conversations.info"] = func(w http.ResponseWriter, r *http.Request) {
+			fmt.Fprintf(w, `{"ok":true,"channel":{"id":%q,"is_private":%t,"is_member":true}}`, r.URL.Query().Get("channel"), private)
+		}
+		f.fake.Overrides["conversations.members"] = func(w http.ResponseWriter, r *http.Request) {
+			fmt.Fprint(w, `{"ok":true,"members":["UBOT","USOMEONE"]}`)
+		}
+		link := "https://fixture.slack.com/archives/CFIXTURE/p1000000000000001"
+		id := f.start(pluginapi.ActionDeleteThread, map[string]any{"message_link": link, "user_id": "UOWNER"})
+		nonce, ts := f.confirmation(1, "UOWNER")
+		f.click("UOWNER", "chatkeeper_step_confirm", nonce, ts)
+		wantError(t, f.wait(id), "not a member")
+		if f.fake.Calls("chat.delete") != 0 || f.fake.Calls("conversations.members") == 0 {
+			t.Fatal("non-member owner authorized a delete", private)
+		}
 	}
 }

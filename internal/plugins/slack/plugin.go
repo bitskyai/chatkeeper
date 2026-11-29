@@ -121,5 +121,5 @@ func (Plugin) NewSession(_ context.Context, ws pluginapi.Workspace, env pluginap
 	}
 	client := NewClient(env.Credentials["bot_token"], env.HTTP)
 	client.log = pluginapi.RedactingLogger(env.Log, env.Credentials)
-	return &Session{client: client, team: str(m["team_id"]), appToken: env.Credentials["app_token"], triggers: triggers, actions: env.Actions}, nil
+	return &Session{client: client, team: str(m["team_id"]), appToken: env.Credentials["app_token"], triggers: triggers, actions: env.Actions, stateDir: env.StateDir}, nil
 }

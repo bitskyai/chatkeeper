@@ -336,9 +336,11 @@ type Session struct {
 	// actions runs workflow steps; nil when the workspace has them turned off.
 	actions pluginapi.ActionDispatcher
 	// Workflow step pools and the channel access cache (initSteps).
-	stepOnce       sync.Once
-	steps, rejects chan struct{}
-	access         *stepAccess
+	stepOnce sync.Once
+	steps    chan struct{}
+	access   *stepAccess
+	// stateDir keeps waiting confirmations across restarts (Env.StateDir).
+	stateDir string
 }
 
 // rootCache maps a reacted message to its thread root, bounded in size.

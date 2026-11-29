@@ -12,6 +12,7 @@ import (
 	"net/url"
 	"regexp"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -97,45 +98,14 @@ const workflowInstructions = `1. In ChatKeeper, turn on Workflow steps below and
 2. Open your Slack app (Your apps > ChatKeeper) > App Manifest, replace it with the manifest below, and Save Changes. It adds the steps, the function_executed event, Interactivity (for the confirmation buttons), function_runtime: remote and org_deploy_enabled: true.
 3. If Slack asks, reinstall the app (Install App > Reinstall to Workspace > Allow).
 4. In Slack open Tools > Workflows > New workflow > Build Workflow. Choose a start event, for example "When an emoji reaction is used", pick the emoji and channel.
-5. Add a ChatKeeper step (search "ChatKeeper" under Steps from apps). Set Message link to the trigger's message link and Person to the person who reacted.
+5. Add a ChatKeeper step (search "ChatKeeper" under Steps from apps). Set Message link to the trigger's message link and Person running the workflow to the person who reacted: ChatKeeper sends them a Confirm button before it shares or deletes anything.
 6. Chain more steps: every ChatKeeper output (Thread JSON, Thread Markdown, Title, Thread link, Message count, Archive link...) is a variable the next steps can insert, for example Google Sheets "Add a spreadsheet row", "Send a message", or Delete thread from Slack.
 7. Publish. React in that channel to test; the workflow's activity shows each step's result.`
 
 const workflowRequirements = `Custom workflow steps need a paid Slack plan (they cannot be developed or used on the Free plan); on Enterprise Grid the app must be installed at the organization level. Steps only run while ChatKeeper is running and connected: Slack waits for a result and a step's token expires after 15 minutes, so run the workflow again if ChatKeeper was offline.
 Text outputs are capped at 39,000 bytes so they fit in a Slack message; for longer threads, later messages are left out, Truncated is true, and the Full JSON link (or Save thread file) has everything.
-Slack does not tell a step who ran the workflow: the Person input is whatever the workflow's builder chose. So ChatKeeper never trusts it alone. Delete thread from Slack sends the Person a direct message with a Delete button and deletes only when that person, a cleanup owner, clicks it within 10 minutes; private-channel threads and owner-only archiving ask the same way, and the person must be a member of the channel. Search only returns captured public channels.
+Slack does not tell a step who ran the workflow (the Person input is whatever the workflow's builder chose), and guests can run workflows too. So ChatKeeper never trusts the Person alone: every step sends that person a direct message with a Confirm button and runs only when they click it within 10 minutes and are a member of the thread's channel, public or private. One click also approves that workflow run's other ChatKeeper steps in the same channel for 24 hours; Delete thread from Slack always asks again. Search only returns channels the confirming person is a member of. Waiting confirmations survive a ChatKeeper restart.
 Delete thread from Slack also keeps every cleanup safety check: cleanup must be on, the thread must already be archived and complete, and the archived root must carry that owner's delete-approval reaction (make the workflow's emoji your delete-approval reaction).`
-
-// workflowHelp is the "?" guidance for each click in Slack. Same shape as the
-// setup help topics; images are added with the annotated screenshots.
-var workflowHelp = []pluginapi.ActionHelp{
-	{Key: "workflow.enable_steps", Title: "Add the workflow steps to your Slack app", Steps: []string{
-		"Open **api.slack.com/apps** and choose your ChatKeeper app.",
-		"Click **App Manifest** in the left menu, select all and paste the manifest from this page.",
-		"Click **Save Changes**. If a yellow banner asks, click **Reinstall to Workspace** and **Allow**.",
-		"Check **Event Subscriptions**: **function_executed** is listed under bot events, and **Socket Mode** is on.",
-	}},
-	{Key: "workflow.new_workflow", Title: "Start a workflow from an emoji reaction", Steps: []string{
-		"In Slack click **Tools** (or **More**) > **Workflows** > **New** > **Build Workflow**.",
-		"Click **Choose an event** > **When an emoji reaction is used**.",
-		"Pick the channel ChatKeeper captures and the emoji (for example **:tv:**), then **Save**.",
-	}},
-	{Key: "workflow.add_step", Title: "Add a ChatKeeper step", Steps: []string{
-		"Click **Add steps** and search **ChatKeeper** (listed under **Custom** or **Steps from apps**).",
-		"Choose the step, for example **Export thread**.",
-		"In **Message link** click **{} Insert a variable** and choose the trigger's **Link to message** (or the message reacted to).",
-		"In **Person running the workflow** insert **Person who reacted**. Click **Save**.",
-	}},
-	{Key: "workflow.use_outputs", Title: "Use ChatKeeper outputs in the next step", Steps: []string{
-		"Add the next step, for example Google Sheets **Add a spreadsheet row** or **Send a message to a channel**.",
-		"In any text field click **{} Insert a variable** and pick a ChatKeeper output, for example **Thread Markdown**, **Title**, **Thread link** or **Message count**.",
-		"For long threads, also insert **Full JSON link**: text outputs keep the first messages when **Truncated** is true.",
-	}},
-	{Key: "workflow.publish", Title: "Publish and test", Steps: []string{
-		"Click **Publish**. React with the emoji on a message in that channel.",
-		"Open the workflow > **Activity** to see each step. A ChatKeeper error message says what to fix.",
-	}},
-}
 
 // ActionSetup implements pluginapi.ActionSetup.
 func (Plugin) ActionSetup(actions []pluginapi.ActionSpec) pluginapi.ActionGuide {
@@ -183,16 +153,22 @@ type stepEvent struct {
 	} `json:"function"`
 	Inputs      map[string]any `json:"inputs"`
 	ExecutionID string         `json:"function_execution_id"`
+	WorkflowRun string         `json:"workflow_execution_id"`
 	Token       string         `json:"bot_access_token"`
 }
 
 var executionPattern = regexp.MustCompile(`^[A-Za-z0-9_-]{1,64}$`)
 
 const (
-	// maxStepJobs bounds step handlers running off the Socket Mode reader;
-	// maxStepRejects bounds the goroutines that answer "busy" beyond that.
-	maxStepJobs    = 8
-	maxStepRejects = 4
+	// maxStepJobs bounds step handlers running off the Socket Mode reader.
+	maxStepJobs = 8
+	// busySenders answer "busy" for steps beyond that, from a queue the
+	// reader only appends to, so it never waits on Slack.
+	busySenders = 2
+	// maxBusyQueue bounds the queue (a few hundred bytes per entry). Slack
+	// delivers at most 30,000 events per hour per workspace, far less per
+	// minute, so a full queue means Slack itself is unreachable.
+	maxBusyQueue = 4096
 )
 
 var errStepBusy = errors.New("ChatKeeper is busy; retry the workflow in a minute")
@@ -200,7 +176,6 @@ var errStepBusy = errors.New("ChatKeeper is busy; retry the workflow in a minute
 func (s *Session) initSteps() {
 	s.stepOnce.Do(func() {
 		s.steps = make(chan struct{}, maxStepJobs)
-		s.rejects = make(chan struct{}, maxStepRejects)
 		s.access = newStepAccess(s.client)
 	})
 }
@@ -220,27 +195,74 @@ func (s *Session) goStep(f func()) bool {
 	return true
 }
 
+// busyJob is one acknowledged step that must still be answered.
+type busyJob struct {
+	complete pluginapi.ActionComplete
+}
+
+// busyQueue is drained by busySenders long-lived goroutines shared by every
+// session: a completion does not depend on the session that received it.
+var busyQueue = struct {
+	sync.Mutex
+	cond    *sync.Cond
+	jobs    []busyJob
+	started bool
+	dropped int
+}{}
+
+// rejectBusy queues completeError("busy") for an acknowledged step. It never
+// blocks: the Socket Mode reader calls it.
+func rejectBusy(job busyJob) bool {
+	q := &busyQueue
+	q.Lock()
+	defer q.Unlock()
+	if !q.started {
+		q.cond = sync.NewCond(&q.Mutex)
+		q.started = true
+		for i := 0; i < busySenders; i++ {
+			go busySender()
+		}
+	}
+	if len(q.jobs) >= maxBusyQueue {
+		q.dropped++
+		return false
+	}
+	q.jobs = append(q.jobs, job)
+	q.cond.Signal()
+	return true
+}
+
+func busySender() {
+	q := &busyQueue
+	for {
+		q.Lock()
+		for len(q.jobs) == 0 {
+			q.cond.Wait()
+		}
+		job := q.jobs[0]
+		q.jobs[0] = busyJob{}
+		q.jobs = q.jobs[1:]
+		q.Unlock()
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		job.complete(ctx, pluginapi.ActionResult{}, errStepBusy)
+		cancel()
+	}
+}
+
 // spawnStep hands a function_executed event off the Socket Mode reader so it
-// never blocks on Slack API calls. The envelope is already acknowledged.
+// never blocks on Slack API calls. The envelope is already acknowledged, so
+// a step that cannot run now is always answered "busy".
 func (s *Session) spawnStep(ctx context.Context, raw pluginapi.Message) {
 	base := context.WithoutCancel(ctx)
 	if s.goStep(func() { s.functionExecuted(base, raw) }) {
 		return
 	}
-	select {
-	case s.rejects <- struct{}{}:
-		go func() {
-			defer func() { <-s.rejects }()
-			if ev, token, ok := s.parseStep(raw); ok {
-				c, cancel := context.WithTimeout(base, 10*time.Second)
-				defer cancel()
-				s.stepCompleter(ev.ExecutionID, token)(c, pluginapi.ActionResult{}, errStepBusy)
-			}
-		}()
-	default:
-		if s.client.log != nil {
-			s.client.log.Warn("workflow step dropped: overloaded")
-		}
+	ev, token, ok := s.parseStep(raw)
+	if !ok {
+		return
+	}
+	if !rejectBusy(busyJob{complete: s.stepCompleter(ev.ExecutionID, token)}) && s.client.log != nil {
+		s.client.log.Warn("workflow step not answered: Slack unreachable and busy queue full")
 	}
 }
 
@@ -319,7 +341,11 @@ func (s *Session) functionExecuted(ctx context.Context, raw pluginapi.Message) {
 		}
 		req.Thread = pluginapi.Key{Channel: channel, RootTS: root}
 	}
-	s.actions.Dispatch(req, s.confirming(req, complete))
+	meta := stepMeta{execution: ev.ExecutionID}
+	if executionPattern.MatchString(ev.WorkflowRun) {
+		meta.workflow = ev.WorkflowRun
+	}
+	s.actions.Dispatch(req, s.confirming(req, meta, complete))
 }
 
 // stepCompleter reports a step result with the execution's function-scoped

@@ -39,6 +39,20 @@ type Server struct {
 	thread         []map[string]any
 	completions    []Completion
 	posts          []Completion
+	gates          map[string]chan struct{}
+}
+
+// Hold makes calls to method wait until release is called.
+func (s *Server) Hold(method string) (release func()) {
+	ch := make(chan struct{})
+	s.mu.Lock()
+	if s.gates == nil {
+		s.gates = map[string]chan struct{}{}
+	}
+	s.gates[method] = ch
+	s.mu.Unlock()
+	var once sync.Once
+	return func() { once.Do(func() { close(ch) }) }
 }
 
 // Posts returns chat.postMessage and chat.update calls (Method, Token, Body).
@@ -226,6 +240,12 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request) {
 	s.mu.Unlock()
 	if reaction == "" {
 		reaction = "white_check_mark"
+	}
+	s.mu.Lock()
+	gate := s.gates[method]
+	s.mu.Unlock()
+	if gate != nil {
+		<-gate
 	}
 	if override := s.Overrides[method]; override != nil {
 		override(w, r)

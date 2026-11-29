@@ -48,7 +48,9 @@ type Manager struct {
 	closed     bool
 	OnCapture  func(string, pluginapi.Key)
 	// Actions returns the dispatcher for a workspace that enables workflow steps.
-	Actions    func(workspace string) pluginapi.ActionDispatcher
+	Actions func(workspace string) pluginapi.ActionDispatcher
+	// StateDir returns a private folder a workspace's plugin may keep state in.
+	StateDir   func(workspace string) string
 	Search     *search.Service
 	suspended  map[string]int
 	paused     map[string]bool
@@ -167,6 +169,9 @@ func (m *Manager) reload() (err error) {
 			r.SuspensionReason = "cleanup running"
 		}
 		env := pluginapi.Env{Credentials: entry.Credentials, HTTP: m.HTTP}
+		if m.StateDir != nil {
+			env.StateDir = m.StateDir(entry.Workspace.ID)
+		}
 		if entry.Workspace.WorkflowSteps && m.Actions != nil {
 			env.Actions = m.Actions(entry.Workspace.ID)
 		}
