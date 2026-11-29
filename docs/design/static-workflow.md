@@ -98,7 +98,10 @@ re-reads the stored, verified snapshot and does the following.
    removed), the run is marked `trigger removed`. Any scheduled delete goes
    back to waiting, which is the undo. Nothing else runs.
 2. **Save thread file** (#46's `save_thread_file` code). The file goes to
-   `<export_dir>/<expanded folder>/<YYYY-MM-DD title> <root>.<ext>`. It is
+   `<export_dir>/<expanded folder>/<YYYY-MM-DD title> <root>.<ext>`. The
+   name is fixed by the first save: later saves (after the root, and so the
+   title, was edited) reuse the recorded path or the thread's existing file,
+   and remove copies an earlier build left under an older title. It is
    written through `os.Root` with `O_EXCL|O_NOFOLLOW` and a temp file plus
    rename, and each template segment is passed through `fileSafe`. The step is
    **idempotent**: the file name depends only on the thread, and the step
@@ -128,6 +131,17 @@ re-reads the stored, verified snapshot and does the following.
      complete (no gaps), the owner approval on the root, the minimum age, a
      preview bound to its proof (`ApplyBoundThread`), and the deletion
      credential.
+   - **Revalidated under suspension.** Right before anything is deleted, with
+     capture suspended (which also reloads the configuration), ChatKeeper
+     re-reads the running configuration. If the mode, Delete, the undo
+     window, the trigger or cleanup settings, storage or channels changed
+     since the job started, the delete is called off (`waiting`) and checked
+     again under the new settings. The trigger and approval are checked again
+     on the exact snapshot the delete is bound to.
+   - **Export matches the delete.** If Save thread file is on and that
+     snapshot differs from what was saved (replies or edits the final refresh
+     captured), the file is rewritten first; if that fails nothing is
+     deleted.
    - **Minimum age.** `deferred` (the cleanup minimum age) re-schedules the
      step at the eligible time. `cleaned` or `deleted` means done.
 
@@ -163,16 +177,19 @@ afterwards. **Settings > Workflow > Archive > Move archive** changes it safely:
 
 1. The new folder must be an absolute path that doesn't exist yet or is an
    empty folder. It can't overlap this or any other workspace's archive. In
-   server mode it must be inside the data root.
+   server mode it must be inside the data root. Overlap is checked on real
+   paths: symlinks are resolved through the nearest existing ancestor, so a
+   folder that doesn't exist yet below a symlink is still caught.
 2. ChatKeeper claims a `cleanup_runs` slot (so no cleanup runs during the
    move), takes the workflow lock, and **suspends capture**.
 3. It copies the tree into a temporary sibling folder. Symlinks are refused,
-   modes are kept, and every file is fsynced.
+   modes are kept, and every file and folder is fsynced.
 4. It verifies the copy: it opens it as an archive, checks that it has the
    same thread keys, and checks that every thread reads back (digest-verified)
    with the same `manifest.json`.
-5. It renames the copy into place, then updates `storage.path` through the
-   validated config writer. If any step fails, the copy is removed and the
+5. It renames the copy into place and fsyncs the parent folder (and any
+   parents it created), so the move survives a power loss, then updates
+   `storage.path` through the validated config writer. If any step fails, the copy is removed and the
    config is left untouched.
 6. It resumes capture on the new folder. The search index follows on reload.
    **The old folder is kept**, and the notice gives its path so you can delete

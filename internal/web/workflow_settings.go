@@ -85,7 +85,7 @@ func (a *App) fillBuiltin(pg *workflowSettingsPage, entry config.Entry, setup pl
 	pg.Reactions = field{Name: "trigger_reactions", Title: "Trigger reactions", Widget: "reaction-picker", Value: strings.Join(ws.Trigger.Reactions, ","), Options: setup.Reactions}
 	pg.Owners = field{Name: "trigger_owners", Title: "Owners (when only owners may trigger)", Multiple: true, Options: setup.Members, Selected: map[string]bool{}}
 	if len(setup.Members) == 0 {
-		pg.Owners = field{Name: "trigger_owners", Title: "Owner ids (comma separated; when only owners may trigger)", Type: "text", Value: strings.Join(ws.Trigger.Owners, ",")}
+		pg.Owners = field{Name: "trigger_owners", Title: "Owner ids (comma separated; when only owners may trigger)", Type: "text", Value: strings.Join(ws.Trigger.Owners, ","), Selected: map[string]bool{}}
 	}
 	for _, id := range ws.Trigger.Owners {
 		pg.Owners.Selected[id] = true

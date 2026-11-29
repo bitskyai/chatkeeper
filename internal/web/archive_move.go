@@ -51,14 +51,23 @@ func (a *App) moveArchive(ctx context.Context, id, dest string) (int, error) {
 	if a.opts.Mode == "server" && !confined(StorageRoot(a.opts.Home, a.opts.Mode), dest) {
 		return 0, errors.New("choose a folder inside the server data root")
 	}
-	if resolved, e := filepath.EvalSymlinks(filepath.Dir(dest)); e == nil {
-		dest = filepath.Join(resolved, filepath.Base(dest))
+	// Compare real paths: a symlink anywhere above dest, even when the
+	// folders below it do not exist yet, must not hide an overlap.
+	resolved, e := resolveExisting(dest)
+	if e != nil {
+		return 0, errors.New("cannot check the new archive folder")
 	}
-	if overlapPath(current, dest) {
+	dest = resolved
+	if a.opts.Mode == "server" && !confined(StorageRoot(a.opts.Home, a.opts.Mode), dest) {
+		if root, e := resolveExisting(StorageRoot(a.opts.Home, a.opts.Mode)); e != nil || !confined(root, dest) {
+			return 0, errors.New("choose a folder inside the server data root")
+		}
+	}
+	if overlapReal(current, dest) {
 		return 0, errors.New("the new folder must be outside the current archive folder (and not contain it)")
 	}
 	for _, o := range others {
-		if overlapPath(o, dest) {
+		if overlapReal(o, dest) {
 			return 0, errors.New("the new folder overlaps another workspace's archive")
 		}
 	}
@@ -94,6 +103,14 @@ func (a *App) moveArchive(ctx context.Context, id, dest string) (int, error) {
 	}
 	defer resume()
 
+	// Folders MkdirAll creates are synced too, up to the first that existed.
+	existing := filepath.Dir(dest)
+	for {
+		if _, e := os.Lstat(existing); e == nil || filepath.Dir(existing) == existing {
+			break
+		}
+		existing = filepath.Dir(existing)
+	}
 	if e := os.MkdirAll(filepath.Dir(dest), 0o700); e != nil {
 		return 0, errors.New("cannot create the parent folder of the new archive")
 	}
@@ -109,6 +126,11 @@ func (a *App) moveArchive(ctx context.Context, id, dest string) (int, error) {
 	if e := copyTree(current, staging); e != nil {
 		return 0, fmt.Errorf("copy failed, nothing changed: %w", e)
 	}
+	// The copy must survive a power loss before the configuration points at
+	// it: every copied folder is synced (files were synced as written).
+	if e := syncTree(staging); e != nil {
+		return 0, errors.New("cannot flush the copy to disk; nothing changed")
+	}
 	n, e := verifyCopy(ctx, current, staging)
 	if e != nil {
 		return 0, fmt.Errorf("the copy did not verify, nothing changed: %w", e)
@@ -122,6 +144,18 @@ func (a *App) moveArchive(ctx context.Context, id, dest string) (int, error) {
 		return 0, errors.New("cannot move the verified copy into place; nothing changed")
 	}
 	cleanupStaging = false
+	// Make the rename durable before switching the configuration.
+	flushed := error(nil)
+	for d := filepath.Dir(dest); flushed == nil; d = filepath.Dir(d) {
+		flushed = syncDir(d)
+		if d == existing || filepath.Dir(d) == d {
+			break
+		}
+	}
+	if flushed != nil {
+		_ = os.RemoveAll(dest)
+		return 0, errors.New("cannot flush the new archive folder to disk; nothing changed")
+	}
 	store, _ := raw["storage"].(map[string]any)
 	next := map[string]any{}
 	for k, v := range store {
@@ -135,6 +169,76 @@ func (a *App) moveArchive(ctx context.Context, id, dest string) (int, error) {
 	}
 	report.Reason = fmt.Sprintf("Archive move: %d threads verified; old folder kept", n)
 	return n, nil
+}
+
+// resolveExisting resolves symlinks in the longest existing prefix of p and
+// appends the rest, so a path whose last folders do not exist yet still
+// resolves through a symlinked ancestor.
+func resolveExisting(p string) (string, error) {
+	p = filepath.Clean(p)
+	rest := []string{}
+	for {
+		if _, e := os.Lstat(p); e == nil {
+			real, e := filepath.EvalSymlinks(p)
+			if e != nil {
+				return "", e
+			}
+			return filepath.Join(append([]string{real}, rest...)...), nil
+		} else if !os.IsNotExist(e) {
+			return "", e
+		}
+		parent := filepath.Dir(p)
+		if parent == p {
+			return filepath.Join(append([]string{p}, rest...)...), nil
+		}
+		rest = append([]string{filepath.Base(p)}, rest...)
+		p = parent
+	}
+}
+
+// overlapReal compares an existing archive folder with an already resolved
+// path, both by their given and their real path.
+func overlapReal(archive, resolved string) bool {
+	if overlapPath(archive, resolved) {
+		return true
+	}
+	real, e := resolveExisting(archive)
+	return e != nil || overlapPath(real, resolved)
+}
+
+// syncDir flushes a folder's entries to disk. Replaceable in tests.
+var syncDir = func(path string) error {
+	d, e := os.Open(path)
+	if e != nil {
+		return e
+	}
+	e = d.Sync()
+	if c := d.Close(); e == nil {
+		e = c
+	}
+	return e
+}
+
+// syncTree syncs every folder under root, deepest first, then root.
+func syncTree(root string) error {
+	dirs := []string{}
+	if e := filepath.WalkDir(root, func(p string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if d.IsDir() {
+			dirs = append(dirs, p)
+		}
+		return nil
+	}); e != nil {
+		return e
+	}
+	for i := len(dirs) - 1; i >= 0; i-- {
+		if e := syncDir(dirs[i]); e != nil {
+			return e
+		}
+	}
+	return nil
 }
 
 func overlapPath(a, b string) bool {

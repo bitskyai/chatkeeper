@@ -1,6 +1,7 @@
 package web
 
 import (
+	"bytes"
 	"context"
 	"crypto/rand"
 	"encoding/hex"
@@ -19,6 +20,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"reflect"
 	"regexp"
 	"slices"
 	"strings"
@@ -295,7 +297,7 @@ func (a *App) saveFileAction(ctx context.Context, entry config.Entry, req plugin
 	if e != nil {
 		return pluginapi.ActionResult{}, e
 	}
-	f, e := a.saveThreadFile(entry.Workspace, t, format, sub)
+	f, e := a.saveThreadFile(entry.Workspace, t, format, sub, "")
 	if e != nil {
 		return pluginapi.ActionResult{}, e
 	}
@@ -310,21 +312,76 @@ type savedFile struct {
 
 // saveThreadFile renders t in format (json, markdown or text; empty is json)
 // and writes it to sub (already sanitised, relative) inside the export
-// folder. The name depends only on the thread, so saving again replaces the
-// same file. Both workflow modes use it.
-func (a *App) saveThreadFile(ws pluginapi.Workspace, t export.Thread, format, sub string) (savedFile, error) {
+// folder. Both workflow modes use it. The name is fixed by the first save,
+// "YYYY-MM-DD title ROOT_TS.ext": saving again (after the root was edited,
+// say) replaces that same file. prev is the path saved before, if known;
+// otherwise the folder is searched for the thread's earlier file. Earlier
+// copies of the same thread under other titles are removed.
+func (a *App) saveThreadFile(ws pluginapi.Workspace, t export.Thread, format, sub, prev string) (savedFile, error) {
 	ext := map[string]string{"": ".json", pluginapi.FormatJSON: ".json", pluginapi.FormatMarkdown: ".md", pluginapi.FormatText: ".txt"}[format]
 	if ext == "" {
 		return savedFile{}, errors.New("format must be json, markdown or text")
 	}
 	render := map[string]func(export.Thread) string{".json": export.Thread.JSON, ".md": export.Thread.Markdown, ".txt": export.Thread.Text}[ext]
 	data := []byte(render(t))
+	dir := a.exportDir(ws)
 	name := suggestedName(t) + " " + fileSafe(t.RootTS) + ext
-	path, e := writeFile(a.exportDir(ws), filepath.Join(sub, name), data)
+	earlier := threadFiles(dir, sub, t, ext)
+	if prev != "" && filepath.Dir(prev) == filepath.Join(dir, sub) && slices.Contains(earlier, filepath.Base(prev)) {
+		name = filepath.Base(prev)
+	} else if len(earlier) > 0 {
+		name = earlier[0]
+	}
+	path, e := writeFile(dir, filepath.Join(sub, name), data)
 	if e != nil {
 		return savedFile{}, errors.New("the thread is archived, but ChatKeeper could not write the file; check the export folder in Settings > Workflow")
 	}
+	if root, e := os.OpenRoot(dir); e == nil {
+		for _, old := range earlier {
+			// Only a copy of this very thread: it names its channel too.
+			if b, e := root.ReadFile(filepath.Join(sub, old)); old != name && e == nil && bytes.Contains(b, []byte(t.Channel)) {
+				_ = root.Remove(filepath.Join(sub, old))
+			}
+		}
+		_ = root.Close()
+	}
 	return savedFile{Path: path, Name: name, Bytes: len(data)}, nil
+}
+
+// threadFiles lists, oldest name first, the regular files in sub that an
+// earlier save of t wrote: same date prefix, same " ROOT_TS.ext" suffix.
+func threadFiles(dir, sub string, t export.Thread, ext string) []string {
+	root, e := os.OpenRoot(dir)
+	if e != nil {
+		return nil
+	}
+	defer root.Close()
+	folder := sub
+	if folder == "" {
+		folder = "."
+	}
+	f, e := root.Open(folder)
+	if e != nil {
+		return nil
+	}
+	entries, e := f.ReadDir(-1)
+	_ = f.Close()
+	if e != nil {
+		return nil
+	}
+	prefix, suffix := "", " "+fileSafe(t.RootTS)+ext
+	if len(t.Messages) > 0 && len(t.Messages[0].Time) >= 10 {
+		prefix = t.Messages[0].Time[:10] + " "
+	}
+	out := []string{}
+	for _, en := range entries {
+		n := en.Name()
+		if en.Type().IsRegular() && strings.HasPrefix(n, prefix) && strings.HasSuffix(n, suffix) && !strings.HasPrefix(n, ".") {
+			out = append(out, n)
+		}
+	}
+	slices.Sort(out)
+	return out
 }
 
 var unsafeName = regexp.MustCompile(`[^A-Za-z0-9._ -]+`)
@@ -453,7 +510,16 @@ func (a *App) deleteAction(ctx context.Context, entry config.Entry, req pluginap
 	if e := requireReadable(ctx, ws, req); e != nil {
 		return pluginapi.ActionResult{}, e
 	}
-	outputs, e := a.deleteArchivedThread(ctx, entry, k, "Workflow step")
+	// The settings may have been reloaded while the person confirmed: the
+	// delete runs only if this workspace still uses workflow-builder steps
+	// with the same cleanup owners.
+	outputs, e := a.deleteArchivedThread(ctx, entry, k, "Workflow step", func(*pluginapi.Snapshot) error {
+		cur, ok := a.Manager.Entry(ws.ID)
+		if !ok || cur.Workspace.Builtin() || !cur.Workspace.Cleanup.Enabled || !reflect.DeepEqual(cur.Workspace.CleanupApproval(), approval) {
+			return errors.New("the workflow settings changed; nothing deleted, run the workflow again")
+		}
+		return nil
+	})
 	if e != nil {
 		return pluginapi.ActionResult{}, e
 	}
@@ -469,8 +535,10 @@ func (a *App) deleteAction(ctx context.Context, entry config.Entry, req pluginap
 // age, and a delete bound to its preview. Callers authorize the request
 // first. label prefixes the cleanup log entries. Outputs are status
 // (deleted, cleaned or deferred), deleted_count and archive_link; deferred
-// also sets eligible (RFC 3339) when known.
-func (a *App) deleteArchivedThread(ctx context.Context, entry config.Entry, k pluginapi.Key, label string) (map[string]any, error) {
+// also sets eligible (RFC 3339) when known. guard, when set, runs with
+// capture suspended right before anything is deleted, on the archived
+// snapshot the deletion is bound to; an error from it deletes nothing.
+func (a *App) deleteArchivedThread(ctx context.Context, entry config.Entry, k pluginapi.Key, label string, guard func(*pluginapi.Snapshot) error) (map[string]any, error) {
 	ws := entry.Workspace
 	if !ws.Cleanup.Enabled {
 		return nil, errors.New("cleanup is turned off for this workspace; turn it on in ChatKeeper Settings > Cleanup")
@@ -498,7 +566,8 @@ func (a *App) deleteArchivedThread(ctx context.Context, entry config.Entry, k pl
 		return nil, errors.New("the archive is unavailable")
 	}
 	defer store.Close()
-	if snap, e := store.Read(ctx, k); e != nil || snap == nil {
+	snap, e := store.Read(ctx, k)
+	if e != nil || snap == nil {
 		report.Reason = label + ": thread not archived"
 		return nil, errors.New("this thread is not archived: add the ChatKeeper Archive thread step before this one")
 	}
@@ -522,6 +591,12 @@ func (a *App) deleteArchivedThread(ctx context.Context, entry config.Entry, k pl
 	case "dry-run":
 	default:
 		return nil, threadError(thread)
+	}
+	if guard != nil {
+		if e := guard(snap); e != nil {
+			report.Reason = label + ": not deleted: " + errText(e)
+			return nil, e
+		}
 	}
 	token, _, e := a.Secrets.Get(ws.Cleanup.TokenEnv)
 	if e != nil || token == "" {

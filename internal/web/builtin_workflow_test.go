@@ -39,13 +39,16 @@ type builtinFixture struct {
 	reactions map[string][]string
 	deleted   bool
 	deletes   int
+	// text is the root's text; replies are returned after the root.
+	text    string
+	replies []pluginapi.Message
 }
 
 func newBuiltinFixture(t *testing.T, workflow string) *builtinFixture {
 	tick := builtinTick
 	builtinTick = 50 * time.Millisecond
 	t.Cleanup(func() { builtinTick = tick })
-	f := &builtinFixture{t: t, fake: slacktest.New(t), home: t.TempDir(), reactions: map[string][]string{}}
+	f := &builtinFixture{t: t, fake: slacktest.New(t), home: t.TempDir(), reactions: map[string][]string{}, text: "Release notes\nsecond line"}
 	msg := func() pluginapi.Message {
 		f.mu.Lock()
 		defer f.mu.Unlock()
@@ -55,7 +58,10 @@ func newBuiltinFixture(t *testing.T, workflow string) *builtinFixture {
 				rs = append(rs, map[string]any{"name": name, "users": users, "count": len(users)})
 			}
 		}
-		m := pluginapi.Message{"ts": builtinRoot, "user": "UBOT", "text": "Release notes\nsecond line", "reply_count": 0}
+		m := pluginapi.Message{"ts": builtinRoot, "user": "UBOT", "text": f.text, "reply_count": len(f.replies)}
+		if len(f.replies) > 0 {
+			m["thread_ts"] = builtinRoot
+		}
 		if len(rs) > 0 {
 			m["reactions"] = rs
 		}
@@ -70,7 +76,13 @@ func newBuiltinFixture(t *testing.T, workflow string) *builtinFixture {
 			fmt.Fprint(w, `{"ok":false,"error":"thread_not_found"}`)
 			return
 		}
-		json.NewEncoder(w).Encode(map[string]any{"ok": true, "messages": []any{msg()}})
+		msgs := []any{msg()}
+		f.mu.Lock()
+		for _, r := range f.replies {
+			msgs = append(msgs, r)
+		}
+		f.mu.Unlock()
+		json.NewEncoder(w).Encode(map[string]any{"ok": true, "messages": msgs})
 	}
 	f.fake.Overrides["reactions.get"] = func(w http.ResponseWriter, r *http.Request) {
 		if gone() {
@@ -89,22 +101,27 @@ func newBuiltinFixture(t *testing.T, workflow string) *builtinFixture {
 		if !f.a.Manager.IsSuspended("fixture") {
 			t.Error("built-in deletion ran alongside capture")
 		}
+		r.ParseForm()
+		ts := r.FormValue("ts")
 		f.mu.Lock()
-		f.deleted = true
+		if ts == builtinRoot {
+			f.deleted = true
+		}
+		kept := []pluginapi.Message{}
+		for _, m := range f.replies {
+			if m["ts"] != ts {
+				kept = append(kept, m)
+			}
+		}
+		f.replies = kept
 		f.deletes++
 		f.mu.Unlock()
-		fmt.Fprint(w, `{"ok":true,"channel":"CFIXTURE","ts":"`+builtinRoot+`"}`)
+		fmt.Fprint(w, `{"ok":true,"channel":"CFIXTURE","ts":"`+ts+`"}`)
 	}
 	t.Setenv("SLACK_BOT_TOKEN", "xoxb-synthetic")
 	t.Setenv("SLACK_APP_TOKEN", "xapp-synthetic")
 	t.Setenv("WORKFLOW_DELETE_TOKEN", "xoxb-synthetic")
-	cfg := "workspaces:\n - id: fixture\n   platform: slack\n   team_id: TFIXTURE\n   channels: [CFIXTURE]\n   trigger: {reactions: [white_check_mark], match: any, who: any}\n   storage: {type: folder, path: archive}\n   export_dir: " + filepath.Join(f.home, "exports") + "\n   cleanup: {enabled: true, token_env: WORKFLOW_DELETE_TOKEN, approval: {who: owner, owners: [UOWNER], reactions: [wastebasket]}}\n"
-	if workflow != "" {
-		cfg += "   workflow: " + workflow + "\n"
-	}
-	if e := os.WriteFile(filepath.Join(f.home, "config.yaml"), []byte(cfg), 0600); e != nil {
-		t.Fatal(e)
-	}
+	f.writeConfig(workflow)
 	var e error
 	f.a, e = NewApp(Options{Home: f.home, Host: "127.0.0.1", Mode: "desktop", LaunchToken: "synthetic-launch", HTTP: f.fake.Client()})
 	if e != nil {
@@ -116,6 +133,19 @@ func newBuiltinFixture(t *testing.T, workflow string) *builtinFixture {
 	}
 	f.waitConnected()
 	return f
+}
+
+// writeConfig writes the fixture's configuration with workflow settings; it
+// does not reload it.
+func (f *builtinFixture) writeConfig(workflow string) {
+	f.t.Helper()
+	cfg := "workspaces:\n - id: fixture\n   platform: slack\n   team_id: TFIXTURE\n   channels: [CFIXTURE]\n   trigger: {reactions: [white_check_mark], match: any, who: any}\n   storage: {type: folder, path: archive}\n   export_dir: " + filepath.Join(f.home, "exports") + "\n   cleanup: {enabled: true, token_env: WORKFLOW_DELETE_TOKEN, approval: {who: owner, owners: [UOWNER], reactions: [wastebasket]}}\n"
+	if workflow != "" {
+		cfg += "   workflow: " + workflow + "\n"
+	}
+	if e := os.WriteFile(filepath.Join(f.home, "config.yaml"), []byte(cfg), 0600); e != nil {
+		f.t.Fatal(e)
+	}
 }
 
 func (f *builtinFixture) waitConnected() {

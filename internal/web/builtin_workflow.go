@@ -15,6 +15,7 @@ import (
 	"github.com/bitskyai/chatkeeper/pkg/pluginapi"
 	"log/slog"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"sync"
 	"time"
@@ -459,7 +460,7 @@ func (a *App) builtinProcess(ctx context.Context, it builtinItem) {
 				logStep(ws.ID, k, stepSave, s)
 			} else if digest := contentDigest(t, ws.Workflow.SaveFile.Format); s.Status != statusDone || s.Proof != digest {
 				// First save, a retry, or the thread's content changed.
-				if f, e := a.saveThreadFile(ws, t, ws.Workflow.SaveFile.Format, expandFolder(ws.Workflow.SaveFile.Folder, ws.ID, t)); e != nil {
+				if f, e := a.saveThreadFile(ws, t, ws.Workflow.SaveFile.Format, expandFolder(ws.Workflow.SaveFile.Folder, ws.ID, t), s.Path); e != nil {
 					fail(s, e, now)
 				} else {
 					*s = stepState{Status: statusDone, Proof: digest, Path: f.Path, At: now.Unix()}
@@ -482,7 +483,7 @@ func (a *App) builtinProcess(ctx context.Context, it builtinItem) {
 		clear = clear && (s.Status == statusDone || s.Status == statusSkipped)
 	}
 	if stepEnabled(ws, stepDelete) {
-		a.deleteStep(ctx, entry, k, run.step(stepDelete), snap, clear, now)
+		a.deleteStep(ctx, entry, k, run, snap, clear, now)
 	}
 }
 
@@ -512,11 +513,35 @@ func (a *App) notify(ctx context.Context, entry config.Entry, k pluginapi.Key, r
 	return n.Notify(c, entry.Workspace, pluginapi.Env{Credentials: entry.Credentials, HTTP: a.opts.HTTP}, k, notice)
 }
 
+// Reasons a due delete is called off without counting as a failure.
+var (
+	errDeleteCancelled = errors.New("reaction removed before the undo window ended; delete cancelled")
+	errWorkflowChanged = errors.New("workflow settings changed before the delete ran; delete cancelled and checked again under the new settings")
+)
+
+// deleteConfig is the configuration a delete was scheduled under. A delete
+// runs only if the configuration at the moment of deletion is the same.
+type deleteConfig struct {
+	Builtin      bool
+	Workflow     pluginapi.BuiltinWorkflow
+	Trigger      pluginapi.Trigger
+	Cleanup      pluginapi.CleanupPolicy
+	Storage      string
+	ExportDir    string
+	Channels     []string
+	AutoChannels bool
+}
+
+func deleteConfigOf(ws pluginapi.Workspace) deleteConfig {
+	return deleteConfig{ws.Builtin(), ws.Workflow, ws.Trigger, ws.Cleanup, ws.Storage, ws.ExportDir, ws.Channels, ws.AutoChannels}
+}
+
 // deleteStep waits for an owner's approval, holds the undo window, then
 // deletes through every cleanup gate. Removing the approval (or trigger)
 // reaction before the window ends cancels it.
-func (a *App) deleteStep(ctx context.Context, entry config.Entry, k pluginapi.Key, s *stepState, snap *pluginapi.Snapshot, clear bool, now time.Time) {
+func (a *App) deleteStep(ctx context.Context, entry config.Entry, k pluginapi.Key, run *runState, snap *pluginapi.Snapshot, clear bool, now time.Time) {
 	ws := entry.Workspace
+	s := run.step(stepDelete)
 	before := *s
 	defer func() {
 		if *s != before {
@@ -554,10 +579,33 @@ func (a *App) deleteStep(ctx context.Context, entry config.Entry, k pluginapi.Ke
 		return
 	}
 	if !rootMatches(entry, fresh.Messages[0]) || !approved(ws, fresh.Messages[0]) {
-		s.Status, s.Due, s.Error = statusWaiting, 0, "reaction removed before the undo window ended; delete cancelled"
+		s.Status, s.Due, s.Error = statusWaiting, 0, errDeleteCancelled.Error()
 		return
 	}
-	out, e := a.deleteArchivedThread(ctx, entry, k, "Built-in workflow")
+	// The guard runs with capture suspended, right before the deletion, on
+	// the exact archive the deletion is bound to. The configuration may have
+	// been reloaded since this job started (mode, Delete, owners, gates):
+	// anything changed calls the delete off. The saved file is brought up to
+	// that archive first, so what is deleted is what was exported.
+	scheduled := deleteConfigOf(ws)
+	guard := func(locked *pluginapi.Snapshot) error {
+		cur, ok := a.Manager.Entry(ws.ID)
+		if !ok || !reflect.DeepEqual(deleteConfigOf(cur.Workspace), scheduled) || !stepEnabled(cur.Workspace, stepDelete) || !cur.Workspace.Cleanup.Enabled {
+			return errWorkflowChanged
+		}
+		if locked == nil || len(locked.Messages) == 0 || !rootMatches(cur, locked.Messages[0]) || !approved(cur.Workspace, locked.Messages[0]) {
+			return errDeleteCancelled
+		}
+		if !stepEnabled(cur.Workspace, stepSave) {
+			return nil
+		}
+		return a.saveExact(ctx, cur, k, run, locked, now)
+	}
+	out, e := a.deleteArchivedThread(ctx, entry, k, "Built-in workflow", guard)
+	if errors.Is(e, errDeleteCancelled) || errors.Is(e, errWorkflowChanged) {
+		s.Status, s.Due, s.Error = statusWaiting, 0, e.Error()
+		return
+	}
 	if e != nil {
 		fail(s, e, now)
 		return
@@ -574,6 +622,28 @@ func (a *App) deleteStep(ctx context.Context, entry config.Entry, k pluginapi.Ke
 	}
 	n, _ := out["deleted_count"].(int)
 	*s = stepState{Status: statusDone, Deleted: n, At: now.Unix()}
+}
+
+// saveExact makes the saved thread file match snap: it rewrites the file
+// when snap's content differs from the content last saved.
+func (a *App) saveExact(ctx context.Context, entry config.Entry, k pluginapi.Key, run *runState, snap *pluginapi.Snapshot, now time.Time) error {
+	ws := entry.Workspace
+	s := run.step(stepSave)
+	t, e := export.Build(ctx, ws.ID, snap, entry.Plugin.Content(), a.archiveURL(ws.ID, k), now)
+	if e != nil {
+		return errors.New("ChatKeeper could not read the archived thread to update the saved file; nothing deleted")
+	}
+	digest := contentDigest(t, ws.Workflow.SaveFile.Format)
+	if s.Status == statusDone && s.Proof == digest {
+		return nil
+	}
+	f, e := a.saveThreadFile(ws, t, ws.Workflow.SaveFile.Format, expandFolder(ws.Workflow.SaveFile.Folder, ws.ID, t), s.Path)
+	if e != nil {
+		return errors.New("the saved file could not be updated with the latest replies; nothing deleted")
+	}
+	*s = stepState{Status: statusDone, Proof: digest, Path: f.Path, At: now.Unix()}
+	logStep(ws.ID, k, stepSave, s)
+	return nil
 }
 
 // expandFolder fills a subfolder template and sanitises every segment.
