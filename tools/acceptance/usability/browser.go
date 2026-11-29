@@ -33,7 +33,7 @@ func (h *harness) eval(js string, dst *string) error {
 // CSS classes, field names, URL structure and element positions are not selectors.
 const semantics = `
 const visible=e=>!!(e.getClientRects().length)&&getComputedStyle(e).visibility!=='hidden';
-const name=e=>(e.getAttribute('aria-label')||[...(e.labels||[])].map(l=>l.innerText).join(' ')||e.innerText||e.getAttribute('placeholder')||'').replace(/\s+/g,' ').trim();
+const name=e=>(e.getAttribute('aria-label')||(e.getAttribute('aria-labelledby')||'').split(/\s+/).map(id=>document.getElementById(id)?.textContent||'').join(' ').trim()||[...(e.labels||[])].map(l=>l.innerText).join(' ')||e.innerText||e.getAttribute('placeholder')||'').replace(/\s+/g,' ').trim();
 const role=e=>e.getAttribute('role')||({A:'link',BUTTON:'button',SUMMARY:'button',TEXTAREA:'textbox',SELECT:'combobox'}[e.tagName])||(e.tagName==='INPUT'?(e.type==='checkbox'?'checkbox':e.type==='radio'?'radio':'textbox'):'');
 const find=(r,n)=>{const es=[...document.querySelectorAll('a,button,summary,input,textarea,select,[role]')].filter(e=>visible(e)&&role(e)===r&&name(e).toLowerCase().includes(n.toLowerCase()));const exact=es.filter(e=>name(e).toLowerCase()===n.toLowerCase());return exact.length?exact:es};
 `

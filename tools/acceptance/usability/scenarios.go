@@ -186,7 +186,11 @@ func (h *harness) liveScenarios() {
 		if e = h.present(ref, true); e != nil {
 			return "", e
 		}
-		return h.defaultThread(false)
+		detail, e := h.defaultThread(false)
+		if e != nil {
+			return "", e
+		}
+		return detail, h.present(ref, true)
 	})
 }
 func (h *harness) defaultThread(restart bool) (string, error) {
