@@ -445,3 +445,39 @@ func TestBrowserCleanupCredentialSteps(t *testing.T) {
 		t.Fatal(e, label)
 	}
 }
+
+func TestCleanupRotationKeepsSetupCredentialReference(t *testing.T) {
+	a, path, _, send := cleanupSettingsFixture(t)
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw = []byte(strings.Replace(string(raw), "   team_id:", "   cleanup_token_env: FIXTURE_OLD_CLEANUP\n   cleanup: {token_env: FIXTURE_OLD_CLEANUP}\n   team_id:", 1))
+	if err = os.WriteFile(path, raw, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err = a.Secrets.Set("FIXTURE_OLD_CLEANUP", "xoxp-synthetic-old"); err != nil {
+		t.Fatal(err)
+	}
+	if err = a.Manager.Reload(); err != nil {
+		t.Fatal(err)
+	}
+	page := send("GET", "/settings/cleanup?workspace=fixture", nil)
+	csrf := csrfPattern.FindStringSubmatch(page.Body.String())[1]
+	values := url.Values{"csrf": {csrf}, "workspace": {"fixture"}, "cleanup_token": {"xoxp-synthetic-new"}, "reactions": {"wastebasket"}, "owners": {"UOWNER"}, "scope": {"thread"}, "min_age_hours": {"24"}, "every_hours": {"24"}, "action": {"save"}}
+	result := send("POST", "/settings/cleanup", values)
+	if result.Code != http.StatusSeeOther && !strings.Contains(result.Body.String(), "Cleanup settings saved") {
+		t.Fatal("rotation failed", result.Code)
+	}
+	c, err := config.LoadWithResolver(path, true, func(k string) string { v, _, _ := a.Secrets.Get(k); return v })
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c.Workspaces[0].Credentials["cleanup_token"] != "xoxp-synthetic-new" {
+		t.Fatal("setup uses stale cleanup credential")
+	}
+	token, _, _ := a.Secrets.Get(c.Workspaces[0].Workspace.Cleanup.TokenEnv)
+	if token != "xoxp-synthetic-new" {
+		t.Fatal("cleanup uses stale credential")
+	}
+}

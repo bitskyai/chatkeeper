@@ -3,6 +3,8 @@ package web
 import (
 	"context"
 	"encoding/json"
+	"fmt"
+	"github.com/bitskyai/chatkeeper/internal/config"
 	"net/http"
 	"path/filepath"
 	"strings"
@@ -54,7 +56,7 @@ func TestSetupStatusAndValidate(t *testing.T) {
 	}
 	v, e := ValidateWorkspace(context.Background(), cfg, store, "status", fake.Client())
 	b, _ := json.Marshal(v)
-	if e != nil || !v.OK || len(v.Steps) != 2 || v.Steps[0].ID != "bot_token" || !v.Steps[0].OK || !v.Steps[1].Skipped || strings.Contains(string(b), bot) {
+	if e != nil || !v.OK || len(v.Steps) != 2 || v.Steps[0].ID != "connect" || !v.Steps[0].OK || !v.Steps[1].Skipped || strings.Contains(string(b), bot) {
 		t.Fatal(string(b), e)
 	}
 	if _, e := ValidateWorkspace(context.Background(), cfg, store, "missing", fake.Client()); e == nil {
@@ -89,5 +91,40 @@ func TestValidateAfterBotTokenRotation(t *testing.T) {
 	b, _ := json.Marshal(v)
 	if e != nil || v.OK || !strings.Contains(string(b), "different Slack app (AFIXTURE) than your bot token (ANEW)") {
 		t.Fatal("mismatched credentials approved after rotation", string(b), e)
+	}
+}
+
+func TestSetupStoresUserTokenAsCleanupCredential(t *testing.T) {
+	fake := slacktest.New(t)
+	fake.Overrides["auth.test"] = func(w http.ResponseWriter, r *http.Request) {
+		scopes := "channels:history,channels:read,groups:history,groups:read,reactions:read,files:read,users:read"
+		user := "UBOT"
+		if strings.HasPrefix(r.Header.Get("Authorization"), "Bearer xoxp-") {
+			scopes = "chat:write,users:read,channels:history,groups:history"
+			user = "UOWNER"
+		}
+		w.Header().Set("X-OAuth-Scopes", scopes)
+		fmt.Fprintf(w, `{"ok":true,"team":"Fixture","team_id":"TFIXTURE","user_id":%q}`, user)
+	}
+	fake.Overrides["users.info"] = func(w http.ResponseWriter, r *http.Request) {
+		fmt.Fprint(w, `{"ok":true,"user":{"id":"UOWNER","name":"fixture","is_admin":true}}`)
+	}
+	home := t.TempDir()
+	store := &secrets.Store{Home: home}
+	cfg := filepath.Join(home, "config.yaml")
+	res := RunSetup(context.Background(), SetupOptions{Platform: "slack", Workspace: "user", Config: cfg, Home: home, Mode: "server", Values: map[string]string{"channels": "auto"}, Getenv: func(k string) string {
+		return map[string]string{"SLACK_BOT_TOKEN": "xoxb-synthetic", "SLACK_USER_TOKEN": "xoxp-synthetic"}[k]
+	}, Secrets: store, HTTP: fake.Client()})
+	if !res.OK {
+		t.Fatal(res)
+	}
+	c, err := config.LoadWithResolver(cfg, true, func(k string) string { v, _, _ := store.Get(k); return v })
+	if err != nil {
+		t.Fatal(err)
+	}
+	w := c.Workspaces[0].Workspace
+	token, _, err := store.Get(w.Cleanup.TokenEnv)
+	if err != nil || token != "xoxp-synthetic" || w.Cleanup.Enabled {
+		t.Fatal("cleanup credential or opt-in changed", err)
 	}
 }

@@ -291,6 +291,9 @@ func (a *App) cleanupSettings(w http.ResponseWriter, r *http.Request, csrf strin
 				ref = draftPrefix + hex.EncodeToString([]byte(randomToken()))
 			}
 			policy["token_env"] = ref
+			if _, linked := raw["cleanup_token_env"]; linked {
+				raw["cleanup_token_env"] = ref
+			}
 			raw["cleanup"] = policy
 			// Validate the complete candidate before storing secrets or publishing configuration.
 			e = config.UpdateValidated(a.opts.Config, ws.ID, raw, func(path string) error {

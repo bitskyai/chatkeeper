@@ -29,6 +29,14 @@ Recommended. Archives the moment someone reacts, on any message. Without it Chat
 | `connections:write` | App-Level Token | Open a live connection to Slack so reactions arrive instantly. |
 | `Socket Mode` | Socket Mode page | Lets that live connection work without a public web address. Already on in the manifest. |
 
+### Choose public channels (Optional)
+
+Included in the manifest. Lets ChatKeeper join public channels you select.
+
+| Permission | Where | Why |
+| --- | --- | --- |
+| `channels:join` | Bot Token Scopes | Join public channels you choose to watch. |
+
 ### Custom emoji (Optional)
 
 Optional. Included in the manifest.
@@ -67,7 +75,7 @@ Optional. Adds ChatKeeper steps to Slack Workflow Builder (paid plans). Turn it 
 
 ### Delete other people's posts (Optional)
 
-Optional cleanup. Needs a User OAuth Token (xoxp-) from a workspace admin or owner. Not in the manifest; add these by hand only if you want it.
+Optional cleanup. Needs a User OAuth Token (xoxp-) from a workspace admin or owner. Included in the manifest: one install gives both tokens. A regular member can delete only their own messages.
 
 | Permission | Where | Why |
 | --- | --- | --- |
@@ -102,7 +110,7 @@ Common mistakes:
 1. In your app's settings, click **Install App** in the left menu (under **Settings**). The page is called **Installed App Settings**.
 2. Click the green **Install to** &lt;your workspace> button. If the app is already installed, the button says **Reinstall to** &lt;your workspace>; click it after changing scopes.
 3. Slack shows what the app may do. Click **Allow**.
-4. You are back on **Installed App Settings** and the tokens are shown under **OAuth Tokens**.
+4. Open **OAuth & Permissions**. One install gives both **User OAuth Token** and **Bot User OAuth Token** under **OAuth Tokens**. Paste either or both into ChatKeeper’s single box.
 
 Common mistakes:
 
@@ -114,13 +122,13 @@ Common mistakes:
 ### Copy the Bot User OAuth Token (xoxb-)
 
 1. Open **Install App** (or **OAuth & Permissions**) in the left menu of your app's settings.
-2. Find **OAuth Tokens** and the field labelled **Bot User OAuth Token**. If there are two tokens, it is the one starting with xoxb-.
+2. Find **OAuth Tokens** and the field labelled **Bot User OAuth Token**. It starts with xoxb-; the User OAuth Token above it starts with xoxp-.
 3. Click **Copy** next to it. The token starts with **xoxb-**.
-4. Come back here, paste it into **Bot User OAuth Token (xoxb-)** and click **Test connection**.
+4. Come back to **Connect Slack** and paste it into the single token box. It checks automatically; you can paste both tokens together.
 
 Common mistakes:
 
-- Do not copy the **User OAuth Token** (xoxp-), the **Client Secret** or the **Signing Secret**; only the token starting with xoxb- works here.
+- The single box also accepts the **User OAuth Token** (xoxp-). Do not paste the Client Secret or Signing Secret.
 - No tokens shown: the app is not installed yet. Click **Install to** &lt;your workspace> first.
 
 ![The Bot User OAuth Token field and its Copy button highlighted on Slack's Installed App Settings page, below the User OAuth Token.](../internal/plugins/slack/help/copy_bot_token.png)
@@ -142,7 +150,7 @@ Common mistakes:
 
 ### Add User Token Scopes (only to delete other people's posts)
 
-1. Do this signed in to Slack as a workspace **Admin** or **Owner**.
+1. The manifest already includes these user scopes. For an older app, add any missing scopes below. Sign in as an **Admin** or **Owner** to delete everyone’s messages; members can delete only their own.
 2. In your app's settings, click **OAuth & Permissions** in the left menu.
 3. Scroll to **Scopes**, then **User Token Scopes** (below Bot Token Scopes).
 4. Click **Add an OAuth Scope** and add each of: **chat:write**, **users:read**, **channels:history**, **groups:history**.
@@ -155,12 +163,12 @@ Common mistakes:
 
 ![The User Token Scopes table on Slack's OAuth & Permissions page with the Add an OAuth Scope button highlighted.](../internal/plugins/slack/help/user_scopes.png)
 
-### Copy the User OAuth Token (xoxp-), not the Bot token
+### Copy your User OAuth Token (xoxp-)
 
 1. After reinstalling with User Token Scopes, open **OAuth & Permissions** (or **Install App**).
 2. Under **OAuth Tokens** there are now two tokens. Use the top one, labelled **User OAuth Token**.
 3. Click **Copy** next to **User OAuth Token**. It starts with **xoxp-**.
-4. Paste it into **Paste deletion token** here and click **Test**.
+4. On **Connect Slack**, paste it into the single token box; it checks automatically. In deletion Settings, use **Paste deletion token** and **Test**.
 
 Common mistakes:
 

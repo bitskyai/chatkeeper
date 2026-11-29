@@ -66,18 +66,19 @@ type App struct {
 	reports           map[string]*core.CheckReport
 }
 type wizard struct {
-	mu          sync.Mutex
-	Platform    string
-	Step        int
-	Data        pluginapi.SetupState
-	Inputs      map[string]json.RawMessage
-	Credentials pluginapi.Credentials
-	References  map[string]string
-	Workspace   string
-	Messages    []string
-	Checks      []pluginapi.Check
-	Report      *core.CheckReport
-	Started     time.Time
+	CredentialVersion uint64
+	mu                sync.Mutex
+	Platform          string
+	Step              int
+	Data              pluginapi.SetupState
+	Inputs            map[string]json.RawMessage
+	Credentials       pluginapi.Credentials
+	References        map[string]string
+	Workspace         string
+	Messages          []string
+	Checks            []pluginapi.Check
+	Report            *core.CheckReport
+	Started           time.Time
 }
 type field struct {
 	Name, Title, Type, Value, Description, Widget string
@@ -118,6 +119,8 @@ type page struct {
 	BodyParts                                                    []bodyPart
 	Agent                                                        string
 	StepID                                                       string
+	CredentialSlots                                              []pluginapi.CredentialSlot
+	CredentialAvailable                                          map[string]bool
 	Fields                                                       []field
 	Cards                                                        []card
 	Workspaces                                                   []workspaceRow
@@ -656,7 +659,7 @@ func (a *App) setup(w http.ResponseWriter, r *http.Request, id, csrf string) {
 		http.Error(w, "Platform unavailable", http.StatusBadRequest)
 		return
 	}
-	steps := p.SetupFlow()
+	steps := wizardSteps(p)
 	runHook := func(hook func(context.Context, pluginapi.SetupState, json.RawMessage, pluginapi.Env) (pluginapi.StepResult, error), input json.RawMessage) (pluginapi.StepResult, error) {
 		// A timed-out, noncooperative plugin must not retain mutable wizard maps.
 		state := pluginapi.SetupState{}
@@ -664,7 +667,11 @@ func (a *App) setup(w http.ResponseWriter, r *http.Request, id, csrf string) {
 			state[k] = append(json.RawMessage(nil), v...)
 		}
 		env := pluginapi.Env{Credentials: maps.Clone(z.Credentials), HTTP: a.opts.HTTP}
-		return core.Call(r.Context(), 30*time.Second, func(ctx context.Context) (pluginapi.StepResult, error) { return hook(ctx, state, input, env) })
+		timeout := 30 * time.Second
+		if z.Step < len(steps) && len(steps[z.Step].CredentialSlots) > 0 {
+			timeout = 3 * time.Second
+		}
+		return core.Call(r.Context(), timeout, func(ctx context.Context) (pluginapi.StepResult, error) { return hook(ctx, state, input, env) })
 	}
 	if r.URL.Path == "/setup/back" && r.Method == "POST" {
 		// Back keeps entered values and server-side secrets; it only moves the cursor.
@@ -703,6 +710,11 @@ func (a *App) setup(w http.ResponseWriter, r *http.Request, id, csrf string) {
 		result := pluginapi.StepResult{OK: true}
 		var e error
 		tested := false
+		if r.Method == "POST" && r.FormValue("action") == "credential" && len(step.CredentialSlots) > 0 {
+			a.checkPastedCredentials(w, r, z, step)
+
+			return
+		}
 		if r.Method == "POST" {
 			input, creds := formInput(r, step.Schema)
 			action := r.FormValue("action")
@@ -768,7 +780,11 @@ func (a *App) setup(w http.ResponseWriter, r *http.Request, id, csrf string) {
 			e = prepareErr
 		}
 		parts, copies := stepBody(step.Body, step.Copy)
-		pg := page{Title: step.Title, Kind: "step", Body: step.Body, BodyParts: parts, CSRF: csrf, Step: z.Step + 1, Steps: len(steps) + 2, Links: mergeLinks(step.Links, prepared.Links, result.Links), Copy: copies, Fields: schemaFields(step.Schema), CanBack: z.Step > 0, Skip: step.Skip, CanTest: step.Test != nil}
+		pg := page{Title: step.Title, Kind: "step", Body: step.Body, BodyParts: parts, CSRF: csrf, Step: z.Step + 1, Steps: len(steps) + 2, Links: mergeLinks(step.Links, prepared.Links, result.Links), Copy: copies, Fields: schemaFields(step.Schema), CanBack: z.Step > 0, Skip: step.Skip, CanTest: step.Test != nil, CredentialSlots: step.CredentialSlots}
+		pg.CredentialAvailable = map[string]bool{}
+		for _, slot := range step.CredentialSlots {
+			pg.CredentialAvailable[slot.Key] = z.Credentials[slot.Key] != ""
+		}
 		if r.Method == "GET" {
 			pg.Messages = append(pg.Messages, z.Messages...)
 		}
@@ -779,7 +795,7 @@ func (a *App) setup(w http.ResponseWriter, r *http.Request, id, csrf string) {
 		help.decorate(&pg, step.Help)
 		if z.Step == 0 {
 			if pg.Perms = help.permissions(p); pg.Perms != nil {
-				pg.Perms.Open = true
+				pg.Perms.Open = len(step.CredentialSlots) == 0
 			}
 		}
 		pg.Messages = append(pg.Messages, prepared.Messages...)

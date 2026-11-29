@@ -355,6 +355,25 @@ type StepResult struct {
 	Checks []Check
 }
 
+// CredentialSlot identifies a secret by prefix without exposing it in a field.
+type CredentialSlot struct {
+	Key, Label, Prefix string
+	Required           bool
+}
+
+// DeleteAccess describes the verified credential owner's deletion permissions.
+// Level is none, own, or all. Note and Fix are safe to show to the user.
+type DeleteAccess struct {
+	Level     string
+	Who       Identity
+	Note, Fix string
+}
+
+// DeleteAccessor optionally describes deletion access without enabling deletion.
+type DeleteAccessor interface {
+	DeleteAccess(context.Context, Workspace, Env, string) DeleteAccess
+}
+
 // SetupStep is one wizard page. Run validates a submission. Optional hooks:
 // Prepare runs when the page is shown (dynamic links, choices); Test runs the
 // "Test connection" action without advancing. Skip, when set, labels an explicit
@@ -365,6 +384,8 @@ type StepResult struct {
 // workspace's settings as SetupState and its saved credentials.
 type SetupStep struct {
 	ID, Title, Kind, Body string
+	CredentialSlots       []CredentialSlot
+	Deferred              bool // Available through upgrades and CLI, outside the required wizard path.
 	Links                 []Link
 	Copy                  []CopyText
 	Upgrade               string

@@ -192,6 +192,12 @@ func RunSetup(ctx context.Context, o SetupOptions) SetupResult {
 			}
 		}
 	}
+	// Clear explicitly skipped secrets before any combined connection check.
+	for _, f := range fields {
+		if o.Skip[f.Step] && f.Secret {
+			delete(creds, f.Name)
+		}
+	}
 	state := pluginapi.SetupState{}
 	call := func(hook func(context.Context, pluginapi.SetupState, json.RawMessage, pluginapi.Env) (pluginapi.StepResult, error), input json.RawMessage) (pluginapi.StepResult, error) {
 		st := pluginapi.SetupState{}
