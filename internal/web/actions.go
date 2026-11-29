@@ -482,7 +482,7 @@ func (a *App) deleteAction(ctx context.Context, entry config.Entry, req pluginap
 		return pluginapi.ActionResult{}, e
 	}
 	if !ws.Cleanup.Enabled {
-		return pluginapi.ActionResult{}, errors.New("deleting is turned off for this workspace; to delete from a workflow step, set cleanup enabled: true in ChatKeeper's configuration file (turning Delete on in Rules switches this workspace to the rule instead)")
+		return pluginapi.ActionResult{}, errors.New("deleting is turned off for this workspace; turn Delete on in ChatKeeper Rules, then run the workflow again")
 	}
 	// The step's person only says whom to ask: platform automations let
 	// the workflow's author fill it with anyone. Deletion needs that person,
@@ -654,7 +654,7 @@ func deletedCount(t cleanup.Thread) int {
 func threadError(t cleanup.Thread) error {
 	reason := t.Reason
 	if reason == "" {
-		reason = "see ChatKeeper > Cleanup for details"
+		reason = "see ChatKeeper > Logs for details"
 	}
 	return fmt.Errorf("not deleted (%s): %s", t.Status, pluginapi.Redact(reason))
 }

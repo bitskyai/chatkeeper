@@ -21,13 +21,15 @@ type workflowSettingsPage struct {
 	ExportDir, DefaultExportDir              string
 	Mode                                     string
 	Enabled, Managed                         bool
-	Advanced                                 bool
-	Problems                                 []string
-	Actions                                  []pluginapi.ActionSpec
-	Guide                                    pluginapi.ActionGuide
-	Help                                     []*helpView
-	Perms                                    *permCard
-	Storage, ArchivePath                     string
+	// DeleteOn: the delete step may delete (Delete is on in Rules).
+	DeleteOn             bool
+	Advanced             bool
+	Problems             []string
+	Actions              []pluginapi.ActionSpec
+	Guide                pluginapi.ActionGuide
+	Help                 []*helpView
+	Perms                *permCard
+	Storage, ArchivePath string
 }
 
 // personLabel never shows an empty handle such as "Name (@)" nor a raw id:
@@ -85,7 +87,7 @@ func (a *App) workflowSettings(w http.ResponseWriter, r *http.Request, csrf stri
 	if mode == "" {
 		mode = pluginapi.WorkflowBuiltin
 	}
-	pg := workflowSettingsPage{CSRF: csrf, Workspace: ws.ID, Platform: entry.Plugin.Manifest().Name, Mode: mode, Enabled: ws.WorkflowSteps, ExportDir: ws.ExportDir, DefaultExportDir: a.exportDir(pluginapi.Workspace{ID: ws.ID}), Managed: !config.Writable(a.opts.Config), Actions: pluginapi.Actions(), Advanced: r.URL.Path == "/settings/advanced", Storage: ws.Storage}
+	pg := workflowSettingsPage{CSRF: csrf, Workspace: ws.ID, Platform: entry.Plugin.Manifest().Name, Mode: mode, Enabled: ws.WorkflowSteps, ExportDir: ws.ExportDir, DefaultExportDir: a.exportDir(pluginapi.Workspace{ID: ws.ID}), Managed: !config.Writable(a.opts.Config), Actions: pluginapi.Actions(), Advanced: r.URL.Path == "/settings/advanced", Storage: ws.Storage, DeleteOn: ws.Cleanup.Enabled}
 	if ok {
 		pg.Guide = setup.ActionSetup(pluginapi.Actions())
 	}

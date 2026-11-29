@@ -63,18 +63,21 @@ type rulesView struct {
 	Channels                  []ruleChoice
 	Minutes                   string
 	Delete, CanDelete         bool
-	AccessNote, TokenURL      string
-	SaveFile                  bool
-	SaveFolder, ExportDir     string
-	Notify, Marker            bool
-	NotifyEmoji, MarkerEmoji  string
-	Legacy                    []string
-	Recent                    []recentRow
-	Error, Notice             string
-	Join                      *ruleChoice
-	Open                      string
-	Managed                   bool
-	Others                    []string
+	// Builder: steps run from the platform's automation tool, so Delete
+	// turns its delete step on or off.
+	Builder                  bool
+	AccessNote, TokenURL     string
+	SaveFile                 bool
+	SaveFolder, ExportDir    string
+	Notify, Marker           bool
+	NotifyEmoji, MarkerEmoji string
+	Legacy                   []string
+	Recent                   []recentRow
+	Error, Notice            string
+	Join                     *ruleChoice
+	Open                     string
+	Managed                  bool
+	Others                   []string
 }
 
 // ruleDirectory caches the people, channels and emoji the controls offer.
@@ -465,7 +468,7 @@ func (a *App) rulesView(ctx context.Context, running *app.Running, csrf string) 
 	if ws.Workflow.Delete.Undo == 0 && !ws.Workflow.Delete.Enabled {
 		v.Minutes = "1"
 	}
-	v.Delete = deletesAny(ws)
+	v.Delete, v.Builder = deletesAny(ws), builderSteps(ws)
 	v.TokenURL = connectURL(ws.ID)
 	switch {
 	case !p.done:
@@ -492,6 +495,10 @@ func (a *App) rulesView(ctx context.Context, running *app.Running, csrf string) 
 	sort.Strings(v.Others)
 	return v
 }
+
+// builderSteps reports whether the workspace's steps run from the
+// platform's automation tool instead of the rule.
+func builderSteps(ws pluginapi.Workspace) bool { return !ws.Builtin() && ws.WorkflowSteps }
 
 // personName is how the who control names a person.
 func personName(people []pluginapi.Choice, id string) string {
@@ -754,6 +761,10 @@ func (a *App) applyRule(ctx context.Context, id string, f url.Values) (string, s
 	// older batch schedule and the platform's automation steps all need
 	// cleanup on. Pending deletes are then kept (builtinReconcile).
 	turnOn := f.Get("delete") == "on" && !deletesAny(ws)
+	// A workspace whose steps run from the platform's automation tool
+	// stays that way: Delete on lets its delete step delete, each time
+	// after the person confirms there. Nothing switches to the rule.
+	builder := builderSteps(ws)
 	switch {
 	case f.Get("delete") == "off" && (deletesAny(ws) || ws.Workflow.Delete.Enabled):
 		del["enabled"] = false
@@ -780,14 +791,16 @@ func (a *App) applyRule(ctx context.Context, id string, f url.Values) (string, s
 			owners = append([]string{installer}, owners...)
 			tr["owners"] = owners
 		}
-		wf["mode"] = pluginapi.WorkflowBuiltin
-		raw["workflow_steps"] = false
-		del["enabled"] = true
-		if _, has := del["undo_minutes"]; !has {
-			del["undo_minutes"] = 1
-		}
-		if _, has := del["in_thread"]; !has {
-			del["in_thread"] = true
+		if !builder {
+			wf["mode"] = pluginapi.WorkflowBuiltin
+			raw["workflow_steps"] = false
+			del["enabled"] = true
+			if _, has := del["undo_minutes"]; !has {
+				del["undo_minutes"] = 1
+			}
+			if _, has := del["in_thread"]; !has {
+				del["in_thread"] = true
+			}
 		}
 		cl := mapIn(raw, "cleanup")
 		if cl["enabled"] != true {
@@ -855,6 +868,12 @@ func (a *App) applyRule(ctx context.Context, id string, f url.Values) (string, s
 	a.forgetProbe(ws.ID)
 	if channelsChanged {
 		a.forgetDirectory(ws.ID)
+	}
+	if turnOn && builder {
+		// A new start: no delete epoch of an earlier rule stays armed, so
+		// nothing marked before now is ever deleted on its account.
+		a.dropEpoch(ws.ID)
+		return "Delete is on. The delete step in your " + manifest.Name + " workflows now deletes a thread after you confirm it there.", "", ""
 	}
 	if turnOn {
 		return "Delete is on. Threads marked from now on are saved, then deleted.", "", ""

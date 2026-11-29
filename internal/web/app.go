@@ -58,7 +58,10 @@ type App struct {
 	epochMu sync.Mutex
 	// sweptEpoch is the delete epoch whose older pending deletes were
 	// last called off, per workspace (builtin.mu).
-	sweptEpoch     map[string]string
+	sweptEpoch map[string]string
+	// schedCache keeps the parsed scheduled runs per workspace (scheduled.go).
+	schedMu        sync.Mutex
+	schedCache     map[string]*scheduledCache
 	installMu      sync.Mutex
 	mu, authMu     sync.Mutex
 	viewerMu       sync.Mutex
@@ -118,6 +121,7 @@ type workspaceRow struct {
 	Sentence                                   sentenceView
 	Problems                                   []problemCard
 	Recent                                     []recentRow
+	Scheduled                                  []scheduledRunRow
 	ID, State, Error, Transport, WorkflowSteps string
 	LastCapture                                when
 	Paused                                     bool

@@ -159,7 +159,7 @@ can be exported from the wizard and applied externally.
 
 **Settings > Advanced** holds the export folder and **Move archive**. Moving pauses capture, copies and verifies every thread, switches configuration, and keeps the old folder.
 
-**Settings > Integrations** holds **Run workflow steps** and instructions for Slack Workflow Builder (paid plans). Leave the switch off to use the built-in rule on every plan. Turn it off again to return to that rule. YAML remains supported; omitted workflow/delete keys retain their existing off defaults. See [the design](docs/design/static-workflow.md).
+**Settings > Integrations** holds **Run workflow steps** and instructions for Slack Workflow Builder (paid plans). Leave the switch off to use the built-in rule on every plan. Turn it off again to return to that rule. YAML remains supported; omitted workflow/delete keys retain their existing off defaults. See [the design](docs/design/static-workflow.md). The Workflow Builder **Delete thread** step deletes only while **Delete** is on in Rules: Integrations says which it is and links there, the switch asks for the same consent, and turning it on keeps your steps.
 
 ## Search and agents
 
@@ -271,7 +271,7 @@ chatkeeper cleanup --workspace example
 chatkeeper cleanup --workspace example --apply
 ```
 
-Existing YAML `every_hours` schedules still run with the same safety checks. Turning **Delete** off in Rules stops a schedule, and **Use recommended settings** removes it; enabling a schedule requires editing YAML. The old Cleanup page and settings URLs redirect to Rules. CLI preview remains offline; use `--apply` explicitly for live deletion.
+Existing YAML `every_hours` schedules still run with the same safety checks. Turning **Delete** off in Rules stops a schedule, and **Use recommended settings** removes it; enabling a schedule requires editing YAML. What each scheduled run did shows in **Recent** on the dashboard and Rules (`Deleted ✓ (3 messages) · by schedule`, kept or not deleted with the reason); a run that fails raises a dashboard problem with one fix, and **Logs > Scheduled deletes** lists every run with its reasons. The old Cleanup page and settings URLs redirect to Rules. CLI preview remains offline; use `--apply` explicitly for live deletion.
 
 Keep the `cleanup/` journals with your archive. Deletion timestamps are stored
 there as `source_deleted_at` metadata so original snapshot bytes and hashes stay
