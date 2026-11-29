@@ -123,6 +123,19 @@ func (a *App) syncEpochLocked(ws pluginapi.Workspace) (ep epochState, on bool, e
 	return ep, true, nil
 }
 
+// dropEpoch forgets the workspace's delete epoch and every armed channel,
+// so the next rule that deletes starts a new one with nothing armed.
+func (a *App) dropEpoch(wid string) {
+	a.epochMu.Lock()
+	defer a.epochMu.Unlock()
+	if _, e := a.db.Exec("DELETE FROM delete_epochs WHERE workspace=?", wid); e != nil {
+		slog.Warn("delete epoch not reset", "workspace", wid, "error", errText(e))
+	}
+	if _, e := a.db.Exec("DELETE FROM delete_armed WHERE workspace=?", wid); e != nil {
+		slog.Warn("delete epoch not reset", "workspace", wid, "error", errText(e))
+	}
+}
+
 func (a *App) syncEpoch(ws pluginapi.Workspace) (epochState, bool, error) {
 	a.epochMu.Lock()
 	defer a.epochMu.Unlock()

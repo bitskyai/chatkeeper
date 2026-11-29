@@ -35,3 +35,5 @@ user's approval, so those stay human clicks. Results are JSON; on failure read
   `internal/architecture` enforces this for code, templates and assets.
 - Tests use synthetic fixtures (`TFIXTURE`, `AFIXTURE`, `xoxb-synthetic`);
   never commit real ids or tokens.
+
+The browser setup is Connect → Your rule → Try it. Rules shows the editable sentence. New browser setup enables archive, thread files, 📥 notification and deletion after one minute, with consent. Turn Delete off on Your rule or Rules; turn files and notifications off under Rules > More options. Move archive is in Settings > Advanced; Workflow Builder steps are in Settings > Integrations. Existing YAML schedules remain honoured; Rules can stop a schedule. CLI agents must still ask the human to choose `--after-archive delete|keep`.

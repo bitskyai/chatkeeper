@@ -29,7 +29,7 @@ func (a *App) runScheduledCleanup(ctx context.Context, now time.Time) {
 	cfg, e := config.Load(a.opts.Config, false)
 	if e != nil {
 		report, _ := json.Marshal(cleanup.Report{Reason: "Automatic cleanup: cannot load configuration: " + e.Error()})
-		_, _ = a.db.Exec("INSERT INTO cleanup_runs(workspace,at,report,status) VALUES('',unixepoch(),?,'complete')", string(report))
+		_, _ = a.db.Exec("INSERT INTO cleanup_runs(workspace,at,report,status,source) VALUES('',unixepoch(),?,'complete',?)", string(report), sourceSchedule)
 		return
 	}
 	for _, entry := range cfg.Workspaces {
@@ -69,6 +69,7 @@ func (a *App) applyScheduled(ctx context.Context, entry config.Entry) {
 	if e != nil || runID == 0 {
 		return
 	}
+	a.markScheduled(runID)
 	resume, err := a.Manager.SuspendCapture(ws.ID)
 	if err != nil {
 		report, _ := json.Marshal(cleanup.Report{Workspace: ws.ID, Reason: "Automatic cleanup: cannot suspend capture"})

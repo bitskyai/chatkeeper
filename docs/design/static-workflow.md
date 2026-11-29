@@ -1,19 +1,18 @@
 # Built-in workflow (any plan, including Free)
 
-Status: implemented on `feat/free-plan-static-workflow`, stacked on
-`feat/slack-workflow-steps` (#46).
+Status: implemented; setup and settings updated by simple setup PR 6.
 
 Workflow Builder custom steps (#46) need a paid plan: Slack's docs say "you
 cannot: Develop custom workflow steps using a Free plan"
 (https://docs.slack.dev/workflows/workflow-steps). On a Free workspace,
 ChatKeeper runs the same steps itself, in a fixed order, whenever the archive
 reaction is used. Nothing has to be built in Slack, and every step is set in
-**Settings > Workflow** or in the config file.
+**Rules** or in the config file.
 
 ```
 reaction ──▶ 1 Archive ──▶ 2 Save thread file ──▶ 3 Notify ──▶ 4 Delete from source
-            (always on)    (optional, off)        (optional,    (optional, OFF by default,
-                                                   off)          undo window + every cleanup gate)
+            (always on)    (on in new setup)      (on in new    (on in new setup,
+                                                   setup)        1 minute + every cleanup gate)
 ```
 
 ## 1. Modes
@@ -32,13 +31,13 @@ it always matches the mode.
 no plan field: its team object has only `id`, `name`, `domain`,
 `email_domain`, `icon`, `enterprise_id` and `enterprise_name`, and it needs a
 new scope, `team:read` (https://docs.slack.dev/reference/methods/team.info).
-The mode picker states the paid-plan requirement, and builder mode keeps the
+The Integrations switch states the paid-plan requirement, and builder mode keeps the
 existing "Live events are not set up" warning. The default (built-in) works on
 every plan, so a wrong guess can't break anything.
 
 ## 2. Config schema
 
-Each workspace takes these keys. The values shown are the defaults.
+Each workspace takes these keys. These are parser defaults for existing YAML, not the enabled features written by new setup.
 
 ```yaml
 workspaces:
@@ -51,7 +50,7 @@ workspaces:
       who: any                          # any | owner (then owners: [U…])
     storage: {type: folder, path: …}    # step 2: archive folder (move it in Settings)
     export_dir: /abs/path               # step 3 root (default <home>/exports/<id>)
-    cleanup: {…}                        # step 4 gates (unchanged, see Settings > Cleanup)
+    cleanup: {…}                        # step 4 gates (unchanged, see Rules > More options)
     workflow:
       mode: builtin                     # builtin | builder
       save_file:
@@ -81,8 +80,8 @@ Validation fails the whole config (as every other key does) when:
   author's post. Use a notify reaction instead;
 - `undo_minutes` is outside 0–1440.
 
-Settings also refuses to turn on Delete while cleanup (Settings > Cleanup) is
-off. The YAML doesn't refuse this, but at run time the step reports
+Rules enables the required deletion policy together with Delete after consent.
+YAML can leave cleanup off; at run time the step reports
 `cleanup is turned off` and deletes nothing.
 
 ## 3. Step order and semantics
@@ -178,7 +177,7 @@ in `cleanup_runs`. Settings shows the last 20 runs.
 ## 4. Archive location (step 1)
 
 `storage.path` was set once in the setup wizard and couldn't be changed
-afterwards. **Settings > Workflow > Archive > Move archive** changes it safely:
+afterwards. **Settings > Advanced > Move archive** changes it safely:
 
 1. The new folder must be an absolute path that doesn't exist yet or is an
    empty folder. It can't overlap this or any other workspace's archive. In
@@ -200,41 +199,13 @@ afterwards. **Settings > Workflow > Archive > Move archive** changes it safely:
    **The old folder is kept**, and the notice gives its path so you can delete
    it after checking.
 
-## 5. Settings UI (wireframe)
+## 5. Current UI
 
-```
-Workflow · team
-( ) Workflow Builder steps — paid plans          [?]
-(•) Built-in workflow — any plan, including Free [?]
+Setup has three screens: Connect, Your rule, Try it. The Rules sentence names the reaction, people, channels, archive and deletion delay. New setup enables archive, thread file, 📥 notification and Delete after one minute, with consent. Rules can turn Delete off; More options can turn files and notifications off. Existing YAML defaults and policies are unchanged. YAML schedules keep running; Rules can stop one but cannot create one.
 
-┌ 1 Trigger ─────────────────────────────────── [?] ┐
-│ Reactions [emoji picker, multi]  Match [any|all]  │
-│ Who [anyone|owners] Owners [multi]  Channels [auto]│
-└───────────────────────────────────────────────────┘
-┌ 2 Archive · always on ─────────────────────── [?] ┐
-│ Folder /…/ChatKeeper/team   [new path][Move archive]│
-└───────────────────────────────────────────────────┘
-┌ 3 Save thread file  [ ] on ────────────────── [?] ┐
-│ Format [markdown]  Export folder [/…/Drive/…]     │
-│ Subfolder [{channel}/{yyyy}-{mm}]                 │
-└───────────────────────────────────────────────────┘
-┌ 4 Notify  [ ] on ──────────────────────────── [?] ┐
-│ Reaction [inbox_tray]   [ ] Reply in thread        │
-└───────────────────────────────────────────────────┘
-┌ 5 Delete from Slack  [ ] on (off by default) ─ [?] ┐
-│ Undo window [10] min                               │
-│ ✓ cleanup on ✓ owners ✓ approval :wastebasket: ✗ credential → Cleanup settings │
-└───────────────────────────────────────────────────┘
-[Save workflow]
-Recent runs: thread · save · notify · delete · updated
-```
+Settings > Advanced holds export folder and Move archive. Settings > Integrations holds Workflow Builder steps and its help topics. Old cleanup/workflow URLs redirect to Rules. The old step-by-step settings form and its help illustrations have been removed.
 
-Narrow screens stack the cards and put labels above inputs (the existing
-`app.css` grid).
-
-"?" keys come from the plugin's `ActionGuide.Help`, in the same shape as #44
-and #46: `builtin.mode`, `builtin.trigger`, `builtin.archive`,
-`builtin.save_file`, `builtin.notify`, `builtin.delete`.
+Every HTML page declares `data-flow="simple"` except Logs (`legacy`), the technical inspection surface. Generic plugin setup fallback screens remain supported and use the simple page shell; they are not the removed cleanup wizard.
 
 ## 6. Code map
 

@@ -23,9 +23,6 @@ func (h *harness) repairScenarios() {
 	} {
 		_ = h.homePage()
 		h.task(f.id, func() (string, error) {
-			if h.pageFlow() == "legacy" {
-				return h.unavailable("dashboard problem card")
-			}
 			h.fault.Store(f.mode)
 			defer h.fault.Store(0)
 			// The page must update by itself: wait for the problem to be

@@ -98,15 +98,12 @@ func (h *harness) snapshot(label string) error {
 	if e := h.eval(`document.documentElement.getAttribute('data-flow') || ''`, &flow); e != nil {
 		return errors.New("flow signal inspection failed")
 	}
-	switch flow {
-	case "simple":
+	// "simple" is the only flow there is. No other value is accepted, so a
+	// page cannot soften a finding by declaring something else.
+	if flow == "simple" {
 		h.newSurface, h.flowKnown = true, true
-	case "legacy":
-		h.flowKnown = true
-	default:
-		if !h.flowKnown {
-			return errors.New("app flow signal missing or unknown")
-		}
+	} else if !h.flowKnown {
+		return errors.New("app flow signal missing or unknown")
 	}
 	if title := h.heading(); title != "" && !h.seenScreens[title] {
 		h.seenScreens[title] = true
@@ -134,16 +131,16 @@ func (h *harness) snapshot(label string) error {
 	}
 	h.current.Screenshots = append(h.current.Screenshots, name)
 	// Only visible copy is checked. Remove permission cards by their semantic
-	// summary; Logs is exempt by its page heading, never by incidental link text.
-	var copy string
-	e := error(nil)
-	e = h.eval(`(()=>{const removed=[];for(const d of document.querySelectorAll('details')){if(d.matches('.perms')){removed.push([d,d.style.display]);d.style.display='none'}}const s=document.body.innerText;for(const [d,v] of removed)d.style.display=v;return /^\/logs\/?$/.test(location.pathname)?'':s})()`, &copy)
-	if e != nil {
+	// summary. Logs is the one page exempt from the check, and only by its
+	// route (copyExempt): it shows the platform's own ids and words on purpose.
+	var copy, route string
+	if e := h.eval(`location.pathname`, &route); e != nil {
+		return errors.New("route inspection failed")
+	}
+	if e := h.eval(`(()=>{const removed=[];for(const d of document.querySelectorAll('details')){if(d.matches('.perms')){removed.push([d,d.style.display]);d.style.display='none'}}const s=document.body.innerText;for(const [d,v] of removed)d.style.display=v;return s})()`, &copy); e != nil {
 		return errors.New("visible copy inspection failed")
 	}
-	var route string
-	_ = h.eval(`location.pathname`, &route)
-	if v := violations(copy, simpleCopyPage(route, "")); len(v) > 0 {
+	if v := violations(copy, simpleCopyPage(route, "")); len(v) > 0 && !copyExempt(route) {
 		if h.copySeen == nil {
 			h.copySeen = map[string]bool{}
 		}
@@ -152,11 +149,7 @@ func (h *harness) snapshot(label string) error {
 			return nil
 		}
 		h.copySeen[key] = true
-		status, detail := "FAIL", strings.Join(v, ", ")
-		if flow == "legacy" && h.newSurface {
-			status, detail = missing, missing+": simple copy on "+h.legacySurface()+"; found "+detail
-		}
-		h.report.Results = append(h.report.Results, result{ID: fmt.Sprintf("COPY-%03d", h.step), Status: status, Detail: detail, Screenshots: []string{name}})
+		h.report.Results = append(h.report.Results, result{ID: fmt.Sprintf("COPY-%03d", h.step), Status: "FAIL", Detail: strings.Join(v, ", "), Screenshots: []string{name}})
 	}
 	return nil
 }
@@ -189,36 +182,12 @@ func (h *harness) task(id string, fn func() (string, error)) bool {
 }
 
 // unavailable classifies a missing control. Before any page declares the
-// simple flow nothing of it exists yet. Afterwards the page in front of the
-// agent decides: a simple page must have every control (FAIL), while a page
-// that still declares the legacy flow is a surface the build has not replaced
-// yet (the Rules page, PR 4, and the dashboard, PR 5) and is reported as
-// NOT YET IMPLEMENTED, naming that surface. It never counts as a pass.
+// simple flow nothing of it exists yet (NOT YET IMPLEMENTED, never a pass).
+// Once one has, every control must be there: a missing one is a FAIL,
+// whatever the page in front of the agent declares.
 func (h *harness) unavailable(reason string) (string, error) {
 	if !h.newSurface {
 		return missing + ": " + reason, nil
 	}
-	if h.pageFlow() == "legacy" {
-		return missing + ": " + reason + " (" + h.legacySurface() + ")", nil
-	}
 	return "", errors.New(reason + " missing")
-}
-func (h *harness) pageFlow() string {
-	var flow string
-	if h.ctx == nil {
-		return "" // no page: unknown, so missing controls fail
-	}
-	if h.eval(`document.documentElement.getAttribute('data-flow') || ''`, &flow) != nil {
-		return ""
-	}
-	return flow
-}
-
-// legacySurface names the not-yet-replaced page by its heading.
-func (h *harness) legacySurface() string {
-	title := strings.TrimSpace(h.heading())
-	if title == "" {
-		title = "untitled page"
-	}
-	return "page \"" + title + "\" still declares the legacy flow; Rules page is PR 4, dashboard is PR 5"
 }

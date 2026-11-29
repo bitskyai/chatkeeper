@@ -27,7 +27,7 @@ variables.
 
 **Consequence for Google Drive:** there are two ways to get a thread into Drive:
 
-1. **Save thread file.** This step writes JSON, Markdown or text into ChatKeeper's export folder. Point that folder (Settings > Workflow steps > Export folder) at a Google Drive for desktop folder and Drive syncs it.
+1. **Save thread file.** This step writes JSON, Markdown or text into ChatKeeper's export folder. Point that folder (Settings > Advanced > Export folder) at a Google Drive for desktop folder and Drive syncs it.
 2. **Export thread + a third-party step.** Pass the `thread_json` or `thread_markdown` string to a Zapier, Make or webhook step, or to Notion "Create a page". Slack doesn't document a size limit for those inputs, so our 39,000-byte cap applies.
 
 ## 2. Architecture
@@ -108,7 +108,7 @@ The JSON schema is in `docs/schemas/thread-export-v1.json`. Golden tests in `int
 
 Do this once first:
 
-1. Open **Settings > Workflow steps**, check **Run workflow steps**, then **Save**.
+1. Open **Settings > Integrations**, check **Run workflow steps**, then **Save**.
 2. Open api.slack.com/apps > ChatKeeper > **App Manifest**, paste the manifest from that page, then **Save Changes**. If Slack asks, choose **Reinstall to Workspace**.
 3. Make sure Socket Mode is on (an app-level token is set).
 
@@ -116,13 +116,13 @@ Do this once first:
 
 1. Slack **Tools > Workflows > New > Build Workflow > Choose an event > When an emoji reaction is used**. Pick the captured channel and **:tv:**, then **Save**.
 2. **Add steps** > search **ChatKeeper** > **Save thread file**. For **Message link**, choose **{} Insert a variable > Link to the message that was reacted to**. For **Person running the workflow**, choose **User who reacted to the message**. Set **Format** = `markdown` and **Subfolder** = `slack`, then **Save**.
-3. In ChatKeeper, set **Export folder** to your Google Drive for desktop folder, for example `/Users/you/Google Drive/My Drive/ChatKeeper`. The `.md` file appears in Drive.
+3. In ChatKeeper **Settings > Advanced**, set **Export folder** to your Google Drive for desktop folder, for example `/Users/you/Google Drive/My Drive/ChatKeeper`. The `.md` file appears in Drive.
 4. Alternative without a sync folder: use **Export thread** with **Format** = `markdown`, then a Zapier, Make or Notion **Create a page** step whose content is **{} ChatKeeper > Thread Markdown** and whose title is **Title**.
 5. Optional: **Send a message to a channel** with "Saved {File name}: {Archive link}". Then **Publish**.
 
 ### (2) :wastebasket: → Export thread (json) → save → Delete thread from Slack
 
-1. Trigger: **When an emoji reaction is used**, **:wastebasket:**. This is also your cleanup delete-approval reaction in ChatKeeper Settings > Cleanup.
+1. Trigger: **When an emoji reaction is used**, **:wastebasket:**. If the workspace has a separate delete-approval reaction, Rules lists it under **Older settings in effect**.
 2. **ChatKeeper > Save thread file**: Message link = trigger's link, Person = person who reacted, **Format** = `json`. Alternatively, use **Export thread** with **Format** = `json` and pass **Thread JSON** to a storage step.
 3. **ChatKeeper > Delete thread from Slack**: same Message link and Person. It runs only after the earlier steps succeed, so a failed save stops the workflow before anything is deleted.
 4. Optional: **Send a message** to the person: "Deleted {Deleted messages} messages; archive: {Archive link}". Then **Publish**.

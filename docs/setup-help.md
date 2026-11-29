@@ -13,12 +13,12 @@ type SetupGuide interface {
 ```
 
 - **Permission summary**: shown open on the first wizard step, collapsed in
-  Settings and on the cleanup page. Each `PermissionGroup` is one feature
+  Settings. Each `PermissionGroup` is one feature
   (required or optional) with a one-line reason per grant and optional help keys.
 - **"?" popovers**: a help key can be attached to a step (`SetupStep.Help`,
   shown as a "Step-by-step help" row), a link (`Link.Help`, a "?" right after
   the button), a form field (`"x-help": "<key>"` in the step's JSON schema) or
-  the cleanup credential (`CleanupSetup.Help`, `CleanupSetup.OAuthHelp`).
+  the connection credentials and Integrations.
 - **Behaviour**: hover or keyboard focus opens the popover (pure CSS, works
   without JavaScript); `static/help.js` adds tap/click to pin it, Esc and
   outside click to close, `aria-expanded`, and keeps it inside the viewport. The
