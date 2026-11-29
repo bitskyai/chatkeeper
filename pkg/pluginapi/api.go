@@ -36,6 +36,22 @@ type Manifest struct {
 	ClaimsLegacy      bool
 
 	DefaultReactions []string
+	// Defaults are what a new install starts with (setup writes them; the
+	// configuration parser never applies them).
+	Defaults InstallDefaults
+}
+
+// InstallDefaults name the reactions a new install uses: Trigger saves a
+// thread and, from an owner, approves deleting it; Notify is added once the
+// thread is saved; Marker shows while a delete waits for its undo window.
+type InstallDefaults struct{ Trigger, Notify, Marker string }
+
+// TriggerScope is an optional Plugin extension. It reports whether a reaction
+// on any message of a thread is seen (realtime: the live connection is
+// configured) and, when only the first message counts, a short note telling
+// the user to react there.
+type TriggerScope interface {
+	TriggerScope(realtime bool) (anywhere bool, note string)
 }
 type Settings json.RawMessage
 

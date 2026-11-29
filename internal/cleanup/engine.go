@@ -321,7 +321,7 @@ func runThread(ctx context.Context, w pluginapi.Workspace, k pluginapi.Key, v *s
 	if approval.Who != "owner" || len(approval.Owners) == 0 {
 		return errors.New("no cleanup owners configured; pick yourself in Settings")
 	}
-	if w.Cleanup.Scope != "messages" && !OwnerTrigger(approval, snap.Messages[0]) {
+	if w.Cleanup.Scope != "messages" && !ThreadApproved(w, snap.Messages) {
 		return errors.New("archived owner trigger missing: add the delete-approval reaction as a listed owner, then refresh the archive")
 	}
 	for i, msg := range ordered {
@@ -385,6 +385,10 @@ func runThread(ctx context.Context, w pluginapi.Workspace, k pluginapi.Key, v *s
 	if e = d.Verify(ctx, m); e != nil {
 		return e
 	}
+	// All or nothing: every remaining message must be deletable with the
+	// current credential before the first one is deleted. A thread with a
+	// message that cannot go is kept whole, with the reason.
+	refused, first, authors := 0, "", map[string]bool{}
 	for i, msg := range ordered {
 		if slices.Contains(j.Done, targets[i]) {
 			continue
@@ -394,8 +398,22 @@ func runThread(ctx context.Context, w pluginapi.Workspace, k pluginapi.Key, v *s
 			return e
 		}
 		if reason != "" {
-			return errors.New(reason)
+			refused++
+			if first == "" {
+				first = reason
+			}
+			if a := author(ctx, w, msg); a != "" {
+				authors[a] = true
+			}
 		}
+	}
+	if refused > 0 {
+		if len(j.Done) > 0 || j.Pending != nil {
+			// Already partly deleted before this check existed or the
+			// credential changed: nothing more is deleted.
+			return errors.New(first)
+		}
+		return &pluginapi.CleanupError{Status: "kept", Reason: keptReason(refused, len(ordered), len(authors), first)}
 	}
 	save := func() error {
 		b, e := json.Marshal(j)
@@ -479,6 +497,57 @@ func runThread(ctx context.Context, w pluginapi.Workspace, k pluginapi.Key, v *s
 	}
 	t.Status = "deleted"
 	return nil
+}
+
+// ThreadApproved reports whether a cleanup owner approved deleting the thread:
+// on its root, or on any message when the built-in Delete step allows
+// approval anywhere in the thread.
+func ThreadApproved(w pluginapi.Workspace, msgs []pluginapi.Message) bool {
+	if len(msgs) == 0 {
+		return false
+	}
+	approval := w.CleanupApproval()
+	if OwnerTrigger(approval, msgs[0]) {
+		return true
+	}
+	if !w.ApprovalInThread() {
+		return false
+	}
+	for _, m := range msgs[1:] {
+		if OwnerTrigger(approval, m) {
+			return true
+		}
+	}
+	return false
+}
+
+// author names a message's author for counting; "" when unknown.
+func author(ctx context.Context, w pluginapi.Workspace, m pluginapi.Message) string {
+	p, ok := pluginapi.Lookup(w.Platform)
+	if !ok {
+		return ""
+	}
+	a, e := core.Call(ctx, 5*time.Second, func(c context.Context) (string, error) { return p.Content().Author(c, m) })
+	if e != nil {
+		return ""
+	}
+	return a
+}
+
+// keptReason says in plain words why a whole thread stays in the source.
+func keptReason(refused, total, people int, first string) string {
+	msgs := fmt.Sprintf("%d of %d messages", refused, total)
+	if refused == 1 {
+		msgs = fmt.Sprintf("1 of %d messages", total)
+	}
+	from := ""
+	switch {
+	case people == 1:
+		from = " (from 1 person)"
+	case people > 1:
+		from = fmt.Sprintf(" (from %d people)", people)
+	}
+	return "kept: " + msgs + from + " can't be deleted with the current access, so nothing in this thread was deleted: " + first
 }
 
 // OwnerTrigger requires an actual listed owner actor, never an aggregate reaction count.

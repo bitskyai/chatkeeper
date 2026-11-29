@@ -46,9 +46,13 @@ type workflowSettingsPage struct {
 	DeleteEnabled              bool
 	Gates                      []gate
 	Runs                       []builtinRun
-	ImageOrigins               string
-	Formats                    []string
-	Steps                      []string
+	// Brake is how many threads were queued when deletes paused (0: none).
+	Brake int
+	// ScopeNote says where reactions are seen when that is limited.
+	ScopeNote    string
+	ImageOrigins string
+	Formats      []string
+	Steps        []string
 }
 
 // workflowProblems lists configuration that keeps steps from working.
@@ -108,6 +112,20 @@ func (a *App) fillBuiltin(pg *workflowSettingsPage, entry config.Entry, setup pl
 		{"Deletion credential saved", token != ""},
 	}
 	pg.Runs = a.recentBuiltinRuns(ws.ID)
+	if tripped, n := a.brake(ws.ID); tripped {
+		pg.Brake = max(n, 1)
+	}
+	if scope, ok := entry.Plugin.(pluginapi.TriggerScope); ok {
+		realtime := false
+		for _, running := range a.Manager.List() {
+			if running.Entry.Workspace.ID == ws.ID {
+				realtime = running.Runtime.Health().Realtime
+			}
+		}
+		if anywhere, note := scope.TriggerScope(realtime); !anywhere {
+			pg.ScopeNote = note
+		}
+	}
 }
 
 func reactionList(names []string) string {
@@ -197,6 +215,32 @@ func (a *App) workflowSettings(w http.ResponseWriter, r *http.Request, csrf stri
 		_ = workflowSettingsTemplate.ExecuteTemplate(w, "workflow-settings", pg)
 	}
 	if r.Method == "POST" {
+		// Decisions about pending deletes change no configuration, so they
+		// work with a managed configuration too.
+		switch action := r.FormValue("action"); action {
+		case "brake_delete", "brake_keep":
+			decision := brakeDelete
+			if action == "brake_keep" {
+				decision = brakeKeep
+			}
+			n, e := a.decideBrake(r.Context(), ws.ID, decision)
+			if e != nil {
+				pg.Error = "Not done: " + e.Error()
+				render(http.StatusBadRequest)
+				return
+			}
+			http.Redirect(w, r, "/settings/workflow?"+url.Values{"workspace": {ws.ID}, "decided": {decision}, "n": {strconv.Itoa(n)}}.Encode(), http.StatusSeeOther)
+			return
+		case "run_keep", "run_delete_now":
+			k := pluginapi.Key{Channel: r.FormValue("channel"), RootTS: r.FormValue("root")}
+			if e := a.pendingDeleteAction(r.Context(), ws.ID, k, strings.TrimPrefix(action, "run_")); e != nil {
+				pg.Error = "Not done: " + e.Error()
+				render(http.StatusBadRequest)
+				return
+			}
+			http.Redirect(w, r, "/settings/workflow?"+url.Values{"workspace": {ws.ID}, "run": {strings.TrimPrefix(action, "run_")}}.Encode(), http.StatusSeeOther)
+			return
+		}
 		if pg.Managed {
 			http.Error(w, "Configuration is managed; update your YAML", http.StatusConflict)
 			return
@@ -232,6 +276,18 @@ func (a *App) workflowSettings(w http.ResponseWriter, r *http.Request, csrf stri
 	}
 	if r.FormValue("saved") == "1" {
 		pg.Notice = "Saved."
+	}
+	switch r.FormValue("decided") {
+	case brakeDelete:
+		pg.Notice = r.FormValue("n") + " threads will be deleted, each after every check passes again."
+	case brakeKeep:
+		pg.Notice = r.FormValue("n") + " threads are kept in " + pg.Platform + "."
+	}
+	switch r.FormValue("run") {
+	case runKeep:
+		pg.Notice = "Kept in " + pg.Platform + "."
+	case runDeleteNow:
+		pg.Notice = "Deleting now, after every check passes again."
 	}
 	if n := r.FormValue("moved"); n != "" {
 		pg.Notice = "Archive moved: " + n + " threads copied and verified. The old folder " + r.FormValue("old") + " was kept; delete it after you check the archive."
@@ -337,6 +393,12 @@ func (a *App) workflowForm(r *http.Request, entry config.Entry, pg *workflowSett
 	}
 	wf["save_file"] = map[string]any{"enabled": pg.SaveEnabled, "format": format, "folder": pg.SaveFolder}
 	wf["notify"] = map[string]any{"enabled": pg.NotifyEnabled, "reaction": pg.NotifyReaction, "reply": pg.NotifyReply}
-	wf["delete"] = map[string]any{"enabled": pg.DeleteEnabled, "undo_minutes": undo}
+	// Keep delete settings the form does not show (marker, in_thread).
+	del, _ := wf["delete"].(map[string]any)
+	if del == nil {
+		del = map[string]any{}
+	}
+	del["enabled"], del["undo_minutes"] = pg.DeleteEnabled, undo
+	wf["delete"] = del
 	return raw, ""
 }

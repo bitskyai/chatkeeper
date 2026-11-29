@@ -24,8 +24,12 @@ type Health struct {
 	RealtimeConnected bool
 }
 type Runtime struct {
-	OnCapture                         func(pluginapi.Key)
-	OnArchive                         func(pluginapi.Key)
+	OnCapture func(pluginapi.Key)
+	OnArchive func(pluginapi.Key)
+	// OnScanned runs on the capture goroutine after a channel was read
+	// completely (history from the start, every candidate stored, no read
+	// failure); "" means the session cannot read history at all.
+	OnScanned                         func(channel string)
 	Workspace                         pluginapi.Workspace
 	Plugin                            pluginapi.Plugin
 	Env                               pluginapi.Env
@@ -295,8 +299,13 @@ func (r *Runtime) backfill(ctx context.Context, s pluginapi.Session, trace *Chec
 		return 0, e
 	}
 	if !caps.ReadHistory {
+		// Nothing older can be read, so nothing older can match later.
+		if r.OnScanned != nil {
+			r.OnScanned("")
+		}
 		return 0, nil
 	}
+	_, replyInspector := s.(pluginapi.ReplyInspector)
 	if r.Workspace.AutoChannels {
 		channels, e := Call(ctx, r.HookTimeout, s.Channels)
 		if e != nil {
@@ -335,6 +344,7 @@ func (r *Runtime) backfill(ctx context.Context, s pluginapi.Session, trace *Chec
 			return changed, err
 		}
 		var report *ChannelCheck
+		chErr := false
 		if trace != nil {
 			report = trace.channel(channel)
 		}
@@ -353,7 +363,7 @@ func (r *Runtime) backfill(ctx context.Context, s pluginapi.Session, trace *Chec
 			return changed, e
 		}
 		if e != nil {
-			lastErr = e
+			lastErr, chErr = e, true
 			if report != nil {
 				report.Error = r.Cause(e)
 			}
@@ -378,7 +388,7 @@ func (r *Runtime) backfill(ctx context.Context, s pluginapi.Session, trace *Chec
 					report.addRoot(k, matched)
 				}
 				if matchErr != nil {
-					lastErr = matchErr
+					lastErr, chErr = matchErr, true
 					continue
 				}
 				if matched {
@@ -402,7 +412,7 @@ func (r *Runtime) backfill(ctx context.Context, s pluginapi.Session, trace *Chec
 						return changed, err
 					}
 					if err != nil {
-						lastErr = err
+						lastErr, chErr = err, true
 					}
 					for _, reply := range replies {
 						if reply.Channel != channel {
@@ -414,7 +424,7 @@ func (r *Runtime) backfill(ctx context.Context, s pluginapi.Session, trace *Chec
 							return changed, err
 						}
 						if err != nil {
-							lastErr = err
+							lastErr, chErr = err, true
 						} else if ok {
 							changed++
 						}
@@ -445,7 +455,7 @@ func (r *Runtime) backfill(ctx context.Context, s pluginapi.Session, trace *Chec
 				return changed, err
 			}
 			if err != nil {
-				lastErr = err
+				lastErr, chErr = err, true
 			} else if ok {
 				changed++
 			}
@@ -467,12 +477,17 @@ func (r *Runtime) backfill(ctx context.Context, s pluginapi.Session, trace *Chec
 				return changed, e
 			}
 			if e != nil {
-				lastErr = e
+				lastErr, chErr = e, true
 				continue
 			}
 			if ok {
 				changed++
 			}
+		}
+		// The whole channel was read and every candidate stored: tell the
+		// host, which uses it to tell reactions made before a rule from new ones.
+		if !chErr && oldest == "" && (full || !caps.Realtime || !replyInspector) && r.OnScanned != nil {
+			r.OnScanned(channel)
 		}
 	}
 	if err := ctx.Err(); err != nil {

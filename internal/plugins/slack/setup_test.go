@@ -269,7 +269,7 @@ func TestAgentSetup(t *testing.T) {
 		t.Fatal("manifest must have a single source")
 	}
 	prompt := agent.AgentPrompt()
-	for _, want := range []string{"chatkeeper setup slack --print-manifest", "SLACK_BOT_TOKEN", "SLACK_APP_TOKEN", "connections:write", "--dry-run", "docs/agent-setup.md", "Never print"} {
+	for _, want := range []string{"chatkeeper setup slack --print-manifest", "SLACK_BOT_TOKEN", "SLACK_APP_TOKEN", "connections:write", "--dry-run", "--after-archive", "never choose for me", "docs/agent-setup.md", "Never print"} {
 		if !strings.Contains(prompt, want) {
 			t.Fatal("prompt lacks", want)
 		}

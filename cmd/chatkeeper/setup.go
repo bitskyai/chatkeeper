@@ -30,6 +30,10 @@ only from environment variables and are never printed.
 
 Flags:
   --workspace-name NAME   Workspace id to save (required unless --dry-run)
+  --after-archive delete|keep
+                          Required unless --dry-run. delete: a marked thread
+                          is deleted from the source one minute after it is
+                          archived (needs your user token); keep: archive only
   --storage PATH          Archive folder (default: data root/NAME)
   --dry-run               Validate every step, save nothing
   --replace               Overwrite an existing workspace with the same name
@@ -103,6 +107,11 @@ func setupCommand(home string, args []string, out io.Writer) error {
 		switch name {
 		case "workspace-name":
 			o.Workspace = value
+		case "after-archive":
+			if value != web.AfterArchiveDelete && value != web.AfterArchiveKeep {
+				return errors.New("setup: --after-archive must be delete or keep")
+			}
+			o.AfterArchive = value
 		case "storage":
 			o.Storage = value
 		case "config":

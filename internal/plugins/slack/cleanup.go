@@ -185,7 +185,7 @@ func (d *cleanupDriver) Check(ctx context.Context, m pluginapi.ArchiveManifest, 
 		}
 		return cleanupReadError(e, "cannot verify complete live thread")
 	}
-	if len(live) == 0 || live[0]["ts"] != m.RootTS || d.ws.Cleanup.Scope != "messages" && !ownerMatch(d.ws.CleanupApproval(), live[0]) {
+	if len(live) == 0 || live[0]["ts"] != m.RootTS || d.ws.Cleanup.Scope != "messages" && !d.liveApproval(live, archived, done) {
 		return errors.New("live owner trigger missing")
 	}
 	count, ok := integer(live[0]["reply_count"])
@@ -226,6 +226,41 @@ func (d *cleanupDriver) Check(ctx context.Context, m pluginapi.ArchiveManifest, 
 	}
 	return nil
 }
+
+// liveApproval: an owner's approval is on the live root, or, when approval
+// anywhere in the thread counts, on a live reply or on an archived message
+// this cleanup already deleted.
+func (d *cleanupDriver) liveApproval(live, archived []pluginapi.Message, done []string) bool {
+	approval := d.ws.CleanupApproval()
+	if ownerMatch(approval, live[0]) {
+		return true
+	}
+	if !d.ws.ApprovalInThread() {
+		return false
+	}
+	for _, msg := range live[1:] {
+		if replyOwnerMatch(approval, msg) {
+			return true
+		}
+	}
+	for _, msg := range archived {
+		if slices.Contains(done, str(msg["ts"])) && replyOwnerMatch(approval, msg) {
+			return true
+		}
+	}
+	return false
+}
+
+// replyOwnerMatch applies ownerMatch to any message of a thread, a reply too.
+func replyOwnerMatch(t pluginapi.Trigger, m pluginapi.Message) bool {
+	c := pluginapi.Message{}
+	for k, v := range m {
+		c[k] = v
+	}
+	delete(c, "thread_ts")
+	return ownerMatch(t, c)
+}
+
 func (d *cleanupDriver) Delete(ctx context.Context, m pluginapi.ArchiveManifest, msg pluginapi.Message) error {
 	r, e := d.Reason(ctx, msg)
 	if e != nil {

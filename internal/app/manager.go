@@ -50,6 +50,9 @@ type Manager struct {
 	// OnArchive runs after every archive save of a thread (changed or not);
 	// it must not block: it runs on the capture goroutine.
 	OnArchive func(string, pluginapi.Key)
+	// OnScanned runs, on the capture goroutine, after the runtime running
+	// workspace w read channel completely (see core.Runtime.OnScanned).
+	OnScanned func(w pluginapi.Workspace, channel string)
 	// Actions returns the dispatcher for a workspace that enables workflow steps.
 	Actions func(workspace string) pluginapi.ActionDispatcher
 	// StateDir returns a private folder a workspace's plugin may keep state in.
@@ -193,6 +196,12 @@ func (m *Manager) reload() (err error) {
 			}
 			if m.OnArchive != nil {
 				m.OnArchive(wid, k)
+			}
+		}
+		scanned := entry.Workspace
+		r.Runtime.OnScanned = func(channel string) {
+			if m.OnScanned != nil {
+				m.OnScanned(scanned, channel)
 			}
 		}
 		r.Runtime.OnCapture = func(k pluginapi.Key) {

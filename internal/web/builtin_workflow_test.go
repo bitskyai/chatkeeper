@@ -42,9 +42,20 @@ type builtinFixture struct {
 	// text is the root's text; replies are returned after the root.
 	text    string
 	replies []pluginapi.Message
+	// history makes the channel history list the root, so the initial scan
+	// finds threads marked before the app started.
+	history bool
+	// cleanup and trigger replace the fixture's cleanup and trigger YAML.
+	cleanup, trigger string
 }
 
 func newBuiltinFixture(t *testing.T, workflow string) *builtinFixture {
+	return newBuiltinFixtureWith(t, workflow, nil)
+}
+
+// newBuiltinFixtureWith lets before set up the source and settings before
+// the app starts.
+func newBuiltinFixtureWith(t *testing.T, workflow string, before func(*builtinFixture)) *builtinFixture {
 	tick := builtinTick
 	builtinTick = 50 * time.Millisecond
 	t.Cleanup(func() { builtinTick = tick })
@@ -89,12 +100,31 @@ func newBuiltinFixture(t *testing.T, workflow string) *builtinFixture {
 			fmt.Fprint(w, `{"ok":false,"error":"message_not_found"}`)
 			return
 		}
-		json.NewEncoder(w).Encode(map[string]any{"ok": true, "type": "message", "channel": "CFIXTURE", "message": msg()})
+		item := msg()
+		f.mu.Lock()
+		for _, m := range f.replies {
+			if m["ts"] == r.URL.Query().Get("timestamp") {
+				item = m
+			}
+		}
+		f.mu.Unlock()
+		json.NewEncoder(w).Encode(map[string]any{"ok": true, "type": "message", "channel": "CFIXTURE", "message": item})
 	}
 	f.fake.Overrides["users.info"] = func(w http.ResponseWriter, r *http.Request) {
-		fmt.Fprint(w, `{"ok":true,"user":{"id":"UBOT","profile":{"display_name":"Fixture bot"}}}`)
+		uid := r.URL.Query().Get("user")
+		if uid == "" {
+			uid = "UBOT"
+		}
+		json.NewEncoder(w).Encode(map[string]any{"ok": true, "user": map[string]any{"id": uid, "profile": map[string]any{"display_name": "Fixture " + uid}}})
 	}
 	f.fake.Overrides["conversations.history"] = func(w http.ResponseWriter, r *http.Request) {
+		f.mu.Lock()
+		listed := f.history
+		f.mu.Unlock()
+		if listed && !gone() {
+			json.NewEncoder(w).Encode(map[string]any{"ok": true, "messages": []any{msg()}})
+			return
+		}
 		fmt.Fprint(w, `{"ok":true,"messages":[]}`)
 	}
 	f.fake.Overrides["chat.delete"] = func(w http.ResponseWriter, r *http.Request) {
@@ -121,6 +151,9 @@ func newBuiltinFixture(t *testing.T, workflow string) *builtinFixture {
 	t.Setenv("SLACK_BOT_TOKEN", "xoxb-synthetic")
 	t.Setenv("SLACK_APP_TOKEN", "xapp-synthetic")
 	t.Setenv("WORKFLOW_DELETE_TOKEN", "xoxb-synthetic")
+	if before != nil {
+		before(f)
+	}
 	f.writeConfig(workflow)
 	var e error
 	f.a, e = NewApp(Options{Home: f.home, Host: "127.0.0.1", Mode: "desktop", LaunchToken: "synthetic-launch", HTTP: f.fake.Client()})
@@ -128,6 +161,9 @@ func newBuiltinFixture(t *testing.T, workflow string) *builtinFixture {
 		t.Fatal(e)
 	}
 	t.Cleanup(f.a.Close)
+	// Record which steps are on before anything is archived, as the app's
+	// start does; otherwise a fast first archive races the baseline.
+	f.a.reconcileBuiltin()
 	if e = f.a.Manager.Reload(); e != nil {
 		t.Fatal(e)
 	}
@@ -139,7 +175,14 @@ func newBuiltinFixture(t *testing.T, workflow string) *builtinFixture {
 // does not reload it.
 func (f *builtinFixture) writeConfig(workflow string) {
 	f.t.Helper()
-	cfg := "workspaces:\n - id: fixture\n   platform: slack\n   team_id: TFIXTURE\n   channels: [CFIXTURE]\n   trigger: {reactions: [white_check_mark], match: any, who: any}\n   storage: {type: folder, path: archive}\n   export_dir: " + filepath.Join(f.home, "exports") + "\n   cleanup: {enabled: true, token_env: WORKFLOW_DELETE_TOKEN, approval: {who: owner, owners: [UOWNER], reactions: [wastebasket]}}\n"
+	trigger, cleanup := f.trigger, f.cleanup
+	if trigger == "" {
+		trigger = "{reactions: [white_check_mark], match: any, who: any}"
+	}
+	if cleanup == "" {
+		cleanup = "{enabled: true, token_env: WORKFLOW_DELETE_TOKEN, approval: {who: owner, owners: [UOWNER], reactions: [wastebasket]}}"
+	}
+	cfg := "workspaces:\n - id: fixture\n   platform: slack\n   team_id: TFIXTURE\n   channels: [CFIXTURE]\n   trigger: " + trigger + "\n   storage: {type: folder, path: archive}\n   export_dir: " + filepath.Join(f.home, "exports") + "\n   cleanup: " + cleanup + "\n"
 	if workflow != "" {
 		cfg += "   workflow: " + workflow + "\n"
 	}

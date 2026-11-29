@@ -41,19 +41,21 @@ type Options struct {
 	Dev                                                             bool
 }
 type App struct {
-	viewerCache       map[string]*Viewer
-	viewerGeneration  int
-	opts              Options
-	db                *sql.DB
-	Manager           *app.Manager
-	Secrets           *secrets.Store
-	ctx               context.Context
-	cancel            context.CancelFunc
-	maintenanceDone   chan struct{}
-	cleanupJobs       sync.WaitGroup
-	actionJobs        sync.WaitGroup
-	actionSlots       chan struct{}
-	builtin           *builtinRunner
+	viewerCache      map[string]*Viewer
+	viewerGeneration int
+	opts             Options
+	db               *sql.DB
+	Manager          *app.Manager
+	Secrets          *secrets.Store
+	ctx              context.Context
+	cancel           context.CancelFunc
+	maintenanceDone  chan struct{}
+	cleanupJobs      sync.WaitGroup
+	actionJobs       sync.WaitGroup
+	actionSlots      chan struct{}
+	builtin          *builtinRunner
+	// epochMu serialises the delete baseline (delete_safety.go).
+	epochMu           sync.Mutex
 	cleanupSettingsMu sync.Mutex
 	mu, authMu        sync.Mutex
 	viewerMu          sync.Mutex
@@ -107,6 +109,7 @@ type workspaceRow struct {
 }
 type page struct {
 	Title, Kind, Body, CSRF, Error, Storage, Workspace, Reaction string
+	AfterArchive, Platform, DeleteNote                           string
 	Step, Steps                                                  int
 	CanBack, CanTest, Tested, Locked, Live                       bool
 	Skip, ImageOrigins, Transport                                string
@@ -179,7 +182,11 @@ func NewApp(o Options) (*App, error) {
 	a.Manager.StateDir = func(id string) string { return filepath.Join(o.Home, "state", "plugins", fileSafe(id)) }
 	a.Manager.Vault = func(id string) pluginapi.Vault { return a.Secrets.Vault(id) }
 	a.protocol = a.newProtocol()
-	a.Manager.OnArchive = func(wid string, k pluginapi.Key) { a.builtin.enqueue(builtinItem{ws: wid, k: k}) }
+	a.Manager.OnArchive = func(wid string, k pluginapi.Key) {
+		a.deleteArchived(wid, k)
+		a.builtin.enqueue(builtinItem{ws: wid, k: k})
+	}
+	a.Manager.OnScanned = a.deleteScanned
 	a.Manager.OnCapture = func(wid string, k pluginapi.Key) {
 		_, _ = a.db.Exec("INSERT OR IGNORE INTO events(workspace,channel,root,at) VALUES(?,?,?,?)", wid, k.Channel, k.RootTS, time.Now().Unix())
 	}
@@ -1008,8 +1015,17 @@ func (a *App) storageStep(w http.ResponseWriter, r *http.Request, id, csrf strin
 			}
 		}
 	}
-	pg := page{Title: "Where should we save your threads?", Kind: "storage", CSRF: csrf, Storage: storagePath, Workspace: wid, Managed: !config.Writable(a.opts.Config), CanBack: true, Locked: locked}
+	pg := page{Title: "Where should we save your threads?", Kind: "storage", CSRF: csrf, Storage: storagePath, Workspace: wid, Managed: !config.Writable(a.opts.Config), CanBack: true, Locked: locked, Platform: p.Manifest().Name, AfterArchive: AfterArchiveDelete}
+	if z.Credentials["cleanup_token"] == "" {
+		// Nothing can be deleted without the user's own token: archive only.
+		pg.AfterArchive, pg.DeleteNote = AfterArchiveKeep, "Without your own token ChatKeeper saves threads but can't delete them."
+	}
 	if r.Method == "POST" {
+		// An older form without the choice keeps threads in the source.
+		pg.AfterArchive = AfterArchiveKeep
+		if r.FormValue("after_archive") == AfterArchiveDelete && z.Credentials["cleanup_token"] != "" {
+			pg.AfterArchive = AfterArchiveDelete
+		}
 		exists := false
 		for _, running := range a.Manager.List() {
 			if running.Entry.Workspace.ID == wid && wid != z.Workspace {
@@ -1025,6 +1041,14 @@ func (a *App) storageStep(w http.ResponseWriter, r *http.Request, id, csrf strin
 		} else {
 			draft := Draft{ID: wid, Storage: storagePath, Data: z.Data, Credentials: z.Credentials, References: z.References}
 			entry, e := BuildEntry(r.Context(), p, draft)
+			if e == nil {
+				e = applyInstallDefaults(r.Context(), p, entry, z.Credentials, a.opts.HTTP, pg.AfterArchive)
+				if errors.Is(e, errDeleteNeedsAccess) {
+					pg.AfterArchive = AfterArchiveKeep
+					pg.DeleteNote = "Your token could not be verified, so threads are saved and stay in " + pg.Platform + "."
+					e = applyInstallDefaults(r.Context(), p, entry, z.Credentials, a.opts.HTTP, pg.AfterArchive)
+				}
+			}
 			if e != nil {
 				pg.Error = "Workspace settings are invalid. Restart setup and validate the connection."
 			} else {
