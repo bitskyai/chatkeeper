@@ -258,3 +258,31 @@ func TestPendingConfirmationSurvivesRestart(t *testing.T) {
 		t.Fatal("expired confirmation still saved")
 	}
 }
+
+// Every step that can need a confirmation names its confirmer through a
+// user_id input, so none can only ever fail authorization.
+func TestEveryStepHasUserID(t *testing.T) {
+	acts := pluginapi.Actions()
+	var doc struct {
+		Functions map[string]struct {
+			Input struct {
+				Properties map[string]any `yaml:"properties"`
+			} `yaml:"input_parameters"`
+		} `yaml:"functions"`
+	}
+	if e := yaml.Unmarshal([]byte(WorkflowManifest(acts)), &doc); e != nil {
+		t.Fatal(e)
+	}
+	for _, a := range acts {
+		has := false
+		for _, in := range a.Inputs {
+			has = has || in.Name == "user_id"
+		}
+		if !has {
+			t.Errorf("step %s has no user_id input", a.ID)
+		}
+		if _, ok := doc.Functions[a.ID].Input.Properties["user_id"]; !ok {
+			t.Errorf("manifest step %s has no user_id", a.ID)
+		}
+	}
+}

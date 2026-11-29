@@ -84,7 +84,7 @@ Slack's `function_executed` event does not say who ran the workflow. Its fields 
 | **Save thread file** | `format`: json, markdown or text; `folder` (optional subfolder) | `file_path`, `file_name`, `bytes`, `title`, `message_count`, `archive_link` |
 | **Archive thread** | — | `archive_link`, `archive_id`, `thread_link`, `thread_title`, `message_count`, `json_path` |
 | **Delete thread from Slack** | Person (required) | `status` (deleted or cleaned), `deleted_count`, `archive_link` |
-| **Search archive** | `query`, `limit` (1–20) | `results_text`, `results_json`, `result_count` |
+| **Search archive** | `query`, `limit` (1–20), `user_id` (Person; the confirmer) | `results_text`, `results_json`, `result_count` |
 
 How the steps behave:
 

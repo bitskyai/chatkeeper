@@ -510,6 +510,16 @@ func (s *Session) askConfirmation(ctx context.Context, req pluginapi.ActionReque
 	// Records saved by an earlier run must be loaded before this one is
 	// saved (Start already did this; a no-op then).
 	s.recoverPending(ctx)
+	// Fail closed while the file is unreadable: saving would overwrite the
+	// records in it, and the next reconcile would delete their tokens.
+	if file := s.pendingPath(); file != "" {
+		pending.Lock()
+		loaded := pending.recovered[file]
+		pending.Unlock()
+		if !loaded {
+			return errors.New("ChatKeeper can't read its saved confirmations; check logs and retry")
+		}
+	}
 	// The sealed token and its pending record appear together as far as
 	// reconcileTokens can tell.
 	sealMu.Lock()

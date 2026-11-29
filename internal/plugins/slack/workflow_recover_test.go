@@ -3,6 +3,7 @@ package slack
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -438,4 +439,41 @@ func (g *gateVault) Set(name, value string) error {
 	close(g.inSet)
 	<-g.release
 	return g.memVault.Set(name, value)
+}
+
+// While the saved confirmations cannot be read, a new confirmation fails
+// closed: the file is left as it was and no vault token is deleted.
+func TestUnreadablePendingFileFailsNewConfirmation(t *testing.T) {
+	restartPending(t)
+	t.Cleanup(func() { restartPending(t) })
+	fake := slacktest.New(t)
+	dir := filepath.Join(t.TempDir(), "state")
+	if e := os.MkdirAll(dir, 0o700); e != nil {
+		t.Fatal(e)
+	}
+	file := filepath.Join(dir, pendingFile)
+	bad := []byte(`{"pending": [ not json`)
+	if e := os.WriteFile(file, bad, 0o600); e != nil {
+		t.Fatal(e)
+	}
+	vault := &memVault{m: map[string]string{}}
+	existing := tokenName("TFIXTURE", "0123456789abcdef0123456789abcdef")
+	vault.m[existing] = sealOrFail(t, "FxSaved")
+	d := confirmDispatch{make(chan pluginapi.ActionRequest, 8)}
+	s := &Session{client: NewClient("xoxb-synthetic", fake.Client()), team: "TFIXTURE", appToken: "xapp-synthetic", actions: d, stateDir: dir, vault: vault}
+	s.functionExecuted(context.Background(), exportStep("FxNew"))
+	c := waitCompletion(t, fake, "FxNew")
+	if c.Method != "functions.completeError" || !strings.Contains(fmt.Sprint(c.Body), "can't read its saved confirmations") {
+		t.Fatal("step not failed closed", c.Method, c.Body)
+	}
+	if b, _ := os.ReadFile(file); string(b) != string(bad) {
+		t.Fatal("unreadable file was changed", string(b))
+	}
+	s.reconcileTokens()
+	if v, _ := vault.Get(existing); v == "" {
+		t.Fatal("a saved step's token was deleted")
+	}
+	if len(vault.m) != 1 {
+		t.Fatal("a new token was stored", len(vault.m))
+	}
 }

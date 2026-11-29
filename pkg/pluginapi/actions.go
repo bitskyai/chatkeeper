@@ -62,6 +62,9 @@ func Actions() []ActionSpec {
 		{Name: "message_ts", Title: "Message", Description: "The message; a reply selects its whole thread. Not needed with a message link.", Type: ParamMessage},
 	}
 	actor := ActionParam{Name: "user_id", Title: "Person running the workflow", Description: "Use the person who reacted or started the workflow. ChatKeeper asks this person to confirm before it shares a private conversation or acts as an archive owner.", Type: ParamUser}
+	searchActor := actor
+	searchActor.Required = true
+	searchActor.Description = "Use the person who reacted or started the workflow. ChatKeeper asks this person to confirm before it returns results."
 	deleteActor := actor
 	deleteActor.Required = true
 	deleteActor.Description = "Use the person who reacted or started the workflow. Must be a ChatKeeper cleanup owner: ChatKeeper sends them a confirmation and deletes only after they confirm."
@@ -119,6 +122,7 @@ func Actions() []ActionSpec {
 			Inputs: []ActionParam{
 				{Name: "query", Title: "Search for", Description: "Words to search for", Type: ParamText, Required: true},
 				{Name: "limit", Title: "Maximum results", Description: "1 to 20; default 5", Type: ParamCount},
+				searchActor,
 			},
 			Outputs: []ActionParam{
 				{Name: "results_text", Title: "Results", Description: "Top results, one per line, with links", Type: ParamText, Required: true},
