@@ -83,12 +83,14 @@ func (h *harness) start() error {
 	cmd := exec.CommandContext(h.ctx, exe)
 	for _, entry := range os.Environ() {
 		key, _, _ := strings.Cut(entry, "=")
-		if strings.HasPrefix(key, "CK_") || strings.HasPrefix(key, "CHATKEEPER_") || strings.HasPrefix(key, "SLACK_") || strings.HasPrefix(key, "THREADKEEP_") {
+		if strings.HasPrefix(key, "CK_") || strings.HasPrefix(key, "CHATKEEPER_") || strings.HasPrefix(key, "SLACK_") || strings.HasPrefix(key, "THREADKEEP_") || key == "HOME" {
 			continue
 		}
 		cmd.Env = append(cmd.Env, entry)
 	}
-	cmd.Env = append(cmd.Env, "CK_HARNESS_CHILD=1", "CHATKEEPER_HOME="+h.home)
+	// HOME is the fresh home too: the desktop archive folder (~/ChatKeeper) must
+	// not reuse archives left by earlier runs, whose synthetic timestamps repeat.
+	cmd.Env = append(cmd.Env, "CK_HARNESS_CHILD=1", "CHATKEEPER_HOME="+h.home, "HOME="+h.home)
 	if h.proxy != nil {
 		cmd.Env = append(cmd.Env, "CK_HARNESS_PROXY="+h.proxy.URL)
 	}

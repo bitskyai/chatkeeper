@@ -40,6 +40,9 @@ func (h *harness) pollingScenario() (string, error) {
 	if strings.HasPrefix(detail, missing) {
 		return detail, nil
 	}
+	if e = h.finishSetup(); e != nil {
+		return "", e
+	}
 	cfg, e := config.LoadWithResolver(filepath.Join(home, "config.yaml"), true, func(k string) string { v, _, _ := (&secrets.Store{Home: home}).Get(k); return v })
 	if e != nil || len(cfg.Workspaces) != 1 {
 		return "", errors.New("cannot verify polling configuration")

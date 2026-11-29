@@ -20,6 +20,9 @@ func (h *harness) repairScenarios() {
 	} {
 		_ = h.homePage()
 		h.task(f.id, func() (string, error) {
+			if h.pageFlow() == "legacy" {
+				return h.unavailable("dashboard problem card")
+			}
 			h.fault.Store(f.mode)
 			defer h.fault.Store(0)
 			if e := h.waitText(f.problem, 55*time.Second); e != nil {

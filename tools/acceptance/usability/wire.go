@@ -13,8 +13,24 @@ import (
 func decodeArgs(body []byte, contentType string) (map[string]string, error) {
 	args := map[string]string{}
 	if strings.Contains(contentType, "application/json") {
-		e := json.Unmarshal(body, &args)
-		return args, e
+		// Slack's JSON bodies mix strings with booleans (unfurl_links) and
+		// numbers. Keep every argument; addressing fields must be strings.
+		var raw map[string]json.RawMessage
+		if e := json.Unmarshal(body, &raw); e != nil {
+			return nil, e
+		}
+		for k, v := range raw {
+			var s string
+			if json.Unmarshal(v, &s) == nil {
+				args[k] = s
+				continue
+			}
+			if k == "channel" || k == "ts" || k == "thread_ts" || k == "timestamp" {
+				return nil, errors.New("non-string addressing argument")
+			}
+			args[k] = string(v)
+		}
+		return args, nil
 	}
 	values, e := url.ParseQuery(string(body))
 	if e != nil {

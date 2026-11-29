@@ -152,7 +152,11 @@ func (h *harness) snapshot(label string) error {
 			return nil
 		}
 		h.copySeen[key] = true
-		h.report.Results = append(h.report.Results, result{ID: fmt.Sprintf("COPY-%03d", h.step), Status: "FAIL", Detail: strings.Join(v, ", "), Screenshots: []string{name}})
+		status, detail := "FAIL", strings.Join(v, ", ")
+		if flow == "legacy" && h.newSurface {
+			status, detail = missing, missing+": simple copy on "+h.legacySurface()+"; found "+detail
+		}
+		h.report.Results = append(h.report.Results, result{ID: fmt.Sprintf("COPY-%03d", h.step), Status: status, Detail: detail, Screenshots: []string{name}})
 	}
 	return nil
 }
@@ -183,9 +187,38 @@ func (h *harness) task(id string, fn func() (string, error)) bool {
 	h.report.Results = append(h.report.Results, r)
 	return r.Status == "PASS"
 }
+
+// unavailable classifies a missing control. Before any page declares the
+// simple flow nothing of it exists yet. Afterwards the page in front of the
+// agent decides: a simple page must have every control (FAIL), while a page
+// that still declares the legacy flow is a surface the build has not replaced
+// yet (the Rules page, PR 4, and the dashboard, PR 5) and is reported as
+// NOT YET IMPLEMENTED, naming that surface. It never counts as a pass.
 func (h *harness) unavailable(reason string) (string, error) {
-	if h.newSurface {
-		return "", errors.New(reason + " missing")
+	if !h.newSurface {
+		return missing + ": " + reason, nil
 	}
-	return missing + ": " + reason, nil
+	if h.pageFlow() == "legacy" {
+		return missing + ": " + reason + " (" + h.legacySurface() + ")", nil
+	}
+	return "", errors.New(reason + " missing")
+}
+func (h *harness) pageFlow() string {
+	var flow string
+	if h.ctx == nil {
+		return "" // no page: unknown, so missing controls fail
+	}
+	if h.eval(`document.documentElement.getAttribute('data-flow') || ''`, &flow) != nil {
+		return ""
+	}
+	return flow
+}
+
+// legacySurface names the not-yet-replaced page by its heading.
+func (h *harness) legacySurface() string {
+	title := strings.TrimSpace(h.heading())
+	if title == "" {
+		title = "untitled page"
+	}
+	return "page \"" + title + "\" still declares the legacy flow; Rules page is PR 4, dashboard is PR 5"
 }

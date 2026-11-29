@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"strings"
 	"sync"
+	"time"
 )
 
 // Arrange a mutable four-author-capable fixture on top of the shipped fake.
@@ -18,6 +19,7 @@ func (h *harness) configureFake() {
 	threads := map[string][]map[string]any{}
 	reactions := map[string]map[string][]string{}
 	counter := 0
+	epoch := time.Now().Unix()
 	reply := func(w http.ResponseWriter, v any) {
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(v)
@@ -95,7 +97,9 @@ func (h *harness) configureFake() {
 			switch strings.TrimPrefix(r.URL.Path, "/api/") {
 			case "chat.postMessage":
 				counter++
-				ts := fmt.Sprintf("2000000000.%06d", counter)
+				// Slack timestamps are post times; a future one would never reach
+				// any delete age, so count up from when the fake started.
+				ts := fmt.Sprintf("%d.%06d", epoch, counter)
 				root = args["thread_ts"]
 				if root == "" {
 					root = ts
@@ -105,6 +109,9 @@ func (h *harness) configureFake() {
 				out["ts"] = ts
 				out["channel"] = h.channel
 			case "chat.delete":
+				// Slack echoes the deleted message's channel and ts; the app checks both.
+				out["channel"] = args["channel"]
+				out["ts"] = args["ts"]
 				for k, ms := range threads {
 					for i, m := range ms {
 						if m["ts"] == args["ts"] {
@@ -146,6 +153,9 @@ func (h *harness) configureFake() {
 			case "reactions.get":
 				ms := withReactions(threads[root], reactions[root])
 				if len(ms) > 0 {
+					// Slack's reactions.get names the item type and channel; the app checks both.
+					out["type"] = "message"
+					out["channel"] = args["channel"]
 					out["message"] = ms[0]
 				} else {
 					out["ok"] = false

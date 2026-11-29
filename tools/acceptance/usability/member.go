@@ -30,6 +30,9 @@ func (h *harness) memberScenarios() {
 		return
 	}
 	ready := h.task("T9", func() (string, error) { return h.setup(true) })
+	if ready {
+		h.fixture("finish-member-setup", h.finishSetup)
+	}
 	h.task("6.5-member", func() (string, error) {
 		if !ready {
 			return h.unavailable("member setup UI")

@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"strings"
 	"testing"
 	"time"
 
@@ -77,5 +78,30 @@ func TestSimpleFlowSignalFailsMissingControls(t *testing.T) {
 	}
 	if _, e := h.unavailable("step label and Rules link"); e == nil {
 		t.Fatal("simple flow missing controls classified as unimplemented")
+	}
+}
+
+// After the simple flow has appeared, a page that still declares the legacy
+// flow (Rules page and dashboard before PR 4/PR 5) is incomplete, never a pass
+// and never silently accepted: it is reported NOT YET IMPLEMENTED by name.
+func TestLegacySurfaceIsReportedNotYetImplemented(t *testing.T) {
+	if os.Getenv("CHATKEEPER_E2E") != "1" {
+		t.Skip("set CHATKEEPER_E2E=1 for Chrome")
+	}
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(`<!doctype html><html data-flow="legacy"><body><h1>Dashboard</h1></body></html>`))
+	}))
+	defer server.Close()
+	alloc, cancel := chromedp.NewExecAllocator(context.Background(), append(chromedp.DefaultExecAllocatorOptions[:], chromedp.NoSandbox)...)
+	defer cancel()
+	ctx, cancel := chromedp.NewContext(alloc)
+	defer cancel()
+	h := &harness{ctx: ctx, out: t.TempDir(), current: &result{ID: "signal"}, seenScreens: map[string]bool{}, newSurface: true, flowKnown: true}
+	if e := chromedp.Do(ctx, chromedp.Navigate(server.URL)); e != nil {
+		t.Fatal(e)
+	}
+	detail, e := h.unavailable("Rules page")
+	if e != nil || !strings.HasPrefix(detail, missing) || !strings.Contains(detail, `"Dashboard"`) {
+		t.Fatalf("legacy surface: %q %v", detail, e)
 	}
 }

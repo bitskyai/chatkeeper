@@ -4,6 +4,7 @@ package main
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -139,8 +140,9 @@ func simpleCopyPage(route, _ string) bool {
 }
 
 func (h *harness) uiMissing(detail string) error {
-	if h.newSurface {
-		return fmt.Errorf("%s missing", detail)
+	got, e := h.unavailable(detail)
+	if e != nil {
+		return e
 	}
-	return fmt.Errorf("%s: %s", missing, detail)
+	return errors.New(got)
 }
