@@ -35,7 +35,8 @@
           "author": {"type": "string", "description": "Display name"},
           "text": {"type": "string", "description": "Message text with mentions resolved to names"},
           "reactions": {"type": "array", "items": {"type": "object", "required": ["name", "count"], "properties": {"name": {"type": "string"}, "count": {"type": "integer"}}}},
-          "source_deleted_at": {"type": "string", "description": "Set when the message was deleted from the chat after archiving"}
+          "source_deleted_at": {"type": "string", "description": "Set when the message was deleted from the chat after archiving"},
+          "omitted_reactions": {"type": "integer", "minimum": 0, "description": "Reactions left out to fit a size limit"}
         }
       }
     },
@@ -49,7 +50,10 @@
       }
     },
     "gaps": {"type": "array", "items": {"type": "string"}, "description": "Referenced items the capture could not store"},
-    "truncated": {"type": "boolean", "description": "True when messages were left out to fit a workflow output limit"},
-    "omitted_messages": {"type": "integer", "minimum": 0}
+    "truncated": {"type": "boolean", "description": "True when messages, metadata items or text were left out to fit a workflow output limit"},
+    "omitted_messages": {"type": "integer", "minimum": 0},
+    "omitted_participants": {"type": "integer", "minimum": 0, "description": "Participants left out to fit a size limit"},
+    "omitted_files": {"type": "integer", "minimum": 0, "description": "Files left out to fit a size limit"},
+    "omitted_gaps": {"type": "integer", "minimum": 0, "description": "Gaps left out to fit a size limit"}
   }
 }

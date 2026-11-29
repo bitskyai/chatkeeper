@@ -36,6 +36,8 @@ type Message struct {
 	Text            string     `json:"text"`
 	Reactions       []Reaction `json:"reactions"`
 	SourceDeletedAt string     `json:"source_deleted_at,omitempty"`
+	// OmittedReactions counts reactions left out to fit a size limit.
+	OmittedReactions int `json:"omitted_reactions,omitempty"`
 }
 
 // Person is a participant: everyone who wrote a message, in order of first message.
@@ -74,6 +76,10 @@ type Thread struct {
 	// OmittedMessages counts them and ArchiveLink leads to the full thread.
 	Truncated       bool `json:"truncated"`
 	OmittedMessages int  `json:"omitted_messages,omitempty"`
+	// Metadata lists left out to fit a size limit (counts only).
+	OmittedParticipants int `json:"omitted_participants,omitempty"`
+	OmittedFiles        int `json:"omitted_files,omitempty"`
+	OmittedGaps         int `json:"omitted_gaps,omitempty"`
 }
 
 // Build reads a verified snapshot through the platform's content hooks.
@@ -224,6 +230,9 @@ func (t Thread) Markdown() string {
 			fmt.Fprintf(&b, "- %s (%d bytes)\n", f.Name, f.Size)
 		}
 	}
+	if t.OmittedFiles > 0 {
+		fmt.Fprintf(&b, "- %d more files\n", t.OmittedFiles)
+	}
 	t.omittedNote(&b, "\n_")
 	return b.String()
 }
@@ -253,6 +262,9 @@ func (t Thread) Text() string {
 			}
 			b.WriteString(f.Name)
 		}
+		if t.OmittedFiles > 0 {
+			fmt.Fprintf(&b, " and %d more", t.OmittedFiles)
+		}
 		b.WriteString("\n")
 	}
 	t.omittedNote(&b, "\n")
@@ -279,44 +291,107 @@ func (t Thread) names() string {
 	for _, p := range t.Participants {
 		names = append(names, p.Name)
 	}
+	if t.OmittedParticipants > 0 {
+		names = append(names, fmt.Sprintf("%d more", t.OmittedParticipants))
+	}
 	return strings.Join(names, ", ")
 }
 
 // Fit returns the longest rendering of t, made by render, that is at most
 // limit bytes. Messages are dropped from the end (the root is always kept)
-// and the result says how many were left out; when the root alone is too long
-// its text is shortened. truncated reports whether anything was left out.
+// and the result says how many were left out. When the root alone is too
+// long, metadata lists (participants, files, gaps, reactions) are shortened
+// with counts of what was left out, then texts are shortened. A JSON
+// rendering is never cut mid-document: if no valid document fits, Fit
+// returns "". truncated reports whether anything was left out.
 func Fit(t Thread, limit int, render func(Thread) string) (out string, truncated bool) {
-	if s := render(t); len(s) <= limit {
-		return s, false
+	full := render(t)
+	if len(full) <= limit {
+		return full, false
 	}
+	isJSON := json.Valid([]byte(full))
 	total := len(t.Messages)
 	// Binary search the number of kept messages.
-	lo, hi := 1, total-1
-	best := ""
+	if s, ok := search(1, total-1, func(n int) string { return render(cut(t, n, total)) }, limit); ok {
+		return s, true
+	}
+	c := cut(t, min(1, total), total)
+	// Then the number of kept metadata items, with the root text intact.
+	most := max(len(c.Participants), len(c.Files), len(c.Gaps))
+	for _, m := range c.Messages {
+		most = max(most, len(m.Reactions))
+	}
+	if s, ok := search(0, most, func(n int) string { return render(bound(c, n)) }, limit); ok {
+		return s, true
+	}
+	c = bound(c, 0)
+	for budget := limit / 2; budget > 0; budget /= 2 {
+		d := c
+		d.Messages = append([]Message{}, c.Messages...)
+		for i := range d.Messages {
+			d.Messages[i].Text = shorten(c.Messages[i].Text, budget)
+			d.Messages[i].Author = shorten(c.Messages[i].Author, budget)
+		}
+		d.Title, d.Permalink = shorten(c.Title, budget), shorten(c.Permalink, budget)
+		if s := render(d); len(s) <= limit {
+			return s, true
+		}
+	}
+	// Smallest document: identifiers and counts only.
+	d := c
+	d.Messages = append([]Message{}, c.Messages...)
+	for i := range d.Messages {
+		d.Messages[i].Text, d.Messages[i].Author = "", ""
+	}
+	d.Title, d.Permalink, d.ArchiveLink = "", "", shorten(c.ArchiveLink, 200)
+	if s := render(d); len(s) <= limit {
+		return s, true
+	} else if !isJSON {
+		return shorten(s, limit), true
+	}
+	return "", true
+}
+
+// search finds the largest n in [lo, hi] whose rendering fits, assuming
+// renderings grow with n.
+func search(lo, hi int, render func(int) string, limit int) (string, bool) {
+	best, found := "", false
 	for lo <= hi {
 		mid := (lo + hi) / 2
-		c := cut(t, mid, total)
-		if s := render(c); len(s) <= limit {
-			best, lo = s, mid+1
+		if s := render(mid); len(s) <= limit {
+			best, found, lo = s, true, mid+1
 		} else {
 			hi = mid - 1
 		}
 	}
-	if best != "" {
-		return best, true
-	}
-	c := cut(t, min(1, total), total)
+	return best, found
+}
+
+// bound keeps at most n participants, files, gaps and reactions per message,
+// counting the rest.
+func bound(t Thread, n int) Thread {
+	c := t
 	c.Truncated = true
-	for budget := limit / 2; budget > 0; budget /= 2 {
-		for i := range c.Messages {
-			c.Messages[i].Text = shorten(t.Messages[i].Text, budget)
-		}
-		if s := render(c); len(s) <= limit {
-			return s, true
+	if len(c.Participants) > n {
+		c.OmittedParticipants += len(c.Participants) - n
+		c.Participants = append([]Person{}, c.Participants[:n]...)
+	}
+	if len(c.Files) > n {
+		c.OmittedFiles += len(c.Files) - n
+		c.Files = append([]File{}, c.Files[:n]...)
+	}
+	if len(c.Gaps) > n {
+		c.OmittedGaps += len(c.Gaps) - n
+		c.Gaps = append([]string{}, c.Gaps[:n]...)
+	}
+	c.Messages = append([]Message{}, t.Messages...)
+	for i := range c.Messages {
+		if m := &c.Messages[i]; len(m.Reactions) > n {
+			m.OmittedReactions += len(m.Reactions) - n
+			m.Reactions = append([]Reaction{}, m.Reactions[:n]...)
 		}
 	}
-	return shorten(render(c), limit), true
+	return c
 }
 
 func cut(t Thread, keep, total int) Thread {

@@ -65,7 +65,7 @@ func apiErr(format string, args ...any) error {
 	return fmt.Errorf("%w: "+format, append([]any{errAPI}, args...)...)
 }
 
-var readMethods = map[string]bool{"auth.test": true, "conversations.history": true, "conversations.replies": true, "reactions.get": true, "users.info": true, "users.list": true, "chat.getPermalink": true, "users.conversations": true, "conversations.list": true, "conversations.info": true, "emoji.list": true, "bots.info": true}
+var readMethods = map[string]bool{"auth.test": true, "conversations.history": true, "conversations.replies": true, "reactions.get": true, "users.info": true, "users.list": true, "chat.getPermalink": true, "users.conversations": true, "conversations.list": true, "conversations.info": true, "conversations.members": true, "emoji.list": true, "bots.info": true}
 
 type Client struct {
 	token string
@@ -335,6 +335,10 @@ type Session struct {
 	roots    rootCache
 	// actions runs workflow steps; nil when the workspace has them turned off.
 	actions pluginapi.ActionDispatcher
+	// Workflow step pools and the channel access cache (initSteps).
+	stepOnce       sync.Once
+	steps, rejects chan struct{}
+	access         *stepAccess
 }
 
 // rootCache maps a reacted message to its thread root, bounded in size.

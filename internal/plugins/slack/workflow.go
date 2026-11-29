@@ -31,9 +31,10 @@ var stepTypes = map[string]string{
 	pluginapi.ParamUsers:   "array",
 }
 
-// stepOutputLimit caps each text output. Slack documents no limit for step
-// strings, so it matches the largest message Slack keeps untruncated
-// (40,000 characters): any output can go straight into "Send a message".
+// stepOutputLimit caps each text output in bytes. Slack documents no limit
+// for step strings, so it stays under the largest message Slack keeps
+// untruncated (40,000 characters, and a character is at least one byte): any
+// output can go straight into "Send a message".
 // Longer threads keep their first messages; the full JSON is at export_link.
 const stepOutputLimit = 39000
 
@@ -80,7 +81,7 @@ func stepParams(b *strings.Builder, key string, params []pluginapi.ActionParam) 
 func WorkflowManifest(actions []pluginapi.ActionSpec) string {
 	m := AppManifest
 	m = strings.Replace(m, "      - message.groups\n", "      - message.groups\n      - function_executed\n", 1)
-	m = strings.Replace(m, "  org_deploy_enabled: false\n", "  org_deploy_enabled: true\n  function_runtime: remote\n", 1)
+	m = strings.Replace(m, "  org_deploy_enabled: false\n", "  org_deploy_enabled: true\n  function_runtime: remote\n  interactivity:\n    is_enabled: true\n", 1)
 	var b strings.Builder
 	b.WriteString(m)
 	b.WriteString("functions:\n")
@@ -93,7 +94,7 @@ func WorkflowManifest(actions []pluginapi.ActionSpec) string {
 }
 
 const workflowInstructions = `1. In ChatKeeper, turn on Workflow steps below and keep ChatKeeper running: steps run on this computer or server over Socket Mode, so the app-level token (xapp-) is required.
-2. Open your Slack app (Your apps > ChatKeeper) > App Manifest, replace it with the manifest below, and Save Changes. It adds the steps, the function_executed event, function_runtime: remote and org_deploy_enabled: true.
+2. Open your Slack app (Your apps > ChatKeeper) > App Manifest, replace it with the manifest below, and Save Changes. It adds the steps, the function_executed event, Interactivity (for the confirmation buttons), function_runtime: remote and org_deploy_enabled: true.
 3. If Slack asks, reinstall the app (Install App > Reinstall to Workspace > Allow).
 4. In Slack open Tools > Workflows > New workflow > Build Workflow. Choose a start event, for example "When an emoji reaction is used", pick the emoji and channel.
 5. Add a ChatKeeper step (search "ChatKeeper" under Steps from apps). Set Message link to the trigger's message link and Person to the person who reacted.
@@ -101,8 +102,9 @@ const workflowInstructions = `1. In ChatKeeper, turn on Workflow steps below and
 7. Publish. React in that channel to test; the workflow's activity shows each step's result.`
 
 const workflowRequirements = `Custom workflow steps need a paid Slack plan (they cannot be developed or used on the Free plan); on Enterprise Grid the app must be installed at the organization level. Steps only run while ChatKeeper is running and connected: Slack waits for a result and a step's token expires after 15 minutes, so run the workflow again if ChatKeeper was offline.
-Text outputs are capped at 39,000 characters so they fit in a Slack message; for longer threads, later messages are left out, Truncated is true, and the Full JSON link (or Save thread file) has everything.
-Delete thread from Slack keeps every cleanup safety check: cleanup must be on, the thread must already be archived and complete, the Person must be a cleanup owner, and the archived root must carry that owner's delete-approval reaction (make the workflow's emoji your delete-approval reaction). Setting a different Person in the step does not bypass the reaction check.`
+Text outputs are capped at 39,000 bytes so they fit in a Slack message; for longer threads, later messages are left out, Truncated is true, and the Full JSON link (or Save thread file) has everything.
+Slack does not tell a step who ran the workflow: the Person input is whatever the workflow's builder chose. So ChatKeeper never trusts it alone. Delete thread from Slack sends the Person a direct message with a Delete button and deletes only when that person, a cleanup owner, clicks it within 10 minutes; private-channel threads and owner-only archiving ask the same way, and the person must be a member of the channel. Search only returns captured public channels.
+Delete thread from Slack also keeps every cleanup safety check: cleanup must be on, the thread must already be archived and complete, and the archived root must carry that owner's delete-approval reaction (make the workflow's emoji your delete-approval reaction).`
 
 // workflowHelp is the "?" guidance for each click in Slack. Same shape as the
 // setup help topics; images are added with the annotated screenshots.
@@ -186,18 +188,83 @@ type stepEvent struct {
 
 var executionPattern = regexp.MustCompile(`^[A-Za-z0-9_-]{1,64}$`)
 
-// functionExecuted translates one step run and hands it to the host. Thread
-// lookups mirror reactionRoot: one bounded read in the event loop.
-func (s *Session) functionExecuted(ctx context.Context, raw pluginapi.Message) {
+const (
+	// maxStepJobs bounds step handlers running off the Socket Mode reader;
+	// maxStepRejects bounds the goroutines that answer "busy" beyond that.
+	maxStepJobs    = 8
+	maxStepRejects = 4
+)
+
+var errStepBusy = errors.New("ChatKeeper is busy; retry the workflow in a minute")
+
+func (s *Session) initSteps() {
+	s.stepOnce.Do(func() {
+		s.steps = make(chan struct{}, maxStepJobs)
+		s.rejects = make(chan struct{}, maxStepRejects)
+		s.access = newStepAccess(s.client)
+	})
+}
+
+// goStep runs f on a bounded goroutine; false means the pool is full.
+func (s *Session) goStep(f func()) bool {
+	s.initSteps()
+	select {
+	case s.steps <- struct{}{}:
+	default:
+		return false
+	}
+	go func() {
+		defer func() { <-s.steps }()
+		f()
+	}()
+	return true
+}
+
+// spawnStep hands a function_executed event off the Socket Mode reader so it
+// never blocks on Slack API calls. The envelope is already acknowledged.
+func (s *Session) spawnStep(ctx context.Context, raw pluginapi.Message) {
+	base := context.WithoutCancel(ctx)
+	if s.goStep(func() { s.functionExecuted(base, raw) }) {
+		return
+	}
+	select {
+	case s.rejects <- struct{}{}:
+		go func() {
+			defer func() { <-s.rejects }()
+			if ev, token, ok := s.parseStep(raw); ok {
+				c, cancel := context.WithTimeout(base, 10*time.Second)
+				defer cancel()
+				s.stepCompleter(ev.ExecutionID, token)(c, pluginapi.ActionResult{}, errStepBusy)
+			}
+		}()
+	default:
+		if s.client.log != nil {
+			s.client.log.Warn("workflow step dropped: overloaded")
+		}
+	}
+}
+
+func (s *Session) parseStep(raw pluginapi.Message) (stepEvent, string, bool) {
 	b, _ := json.Marshal(raw)
 	var ev stepEvent
 	if json.Unmarshal(b, &ev) != nil || !executionPattern.MatchString(ev.ExecutionID) {
-		return
+		return ev, "", false
 	}
 	token := s.client.token
 	if validToken(ev.Token, "xwfp-") {
 		token = ev.Token
 	}
+	return ev, token, true
+}
+
+// functionExecuted translates one step run and hands it to the host. It runs
+// on a step goroutine, never on the Socket Mode reader.
+func (s *Session) functionExecuted(ctx context.Context, raw pluginapi.Message) {
+	ev, token, ok := s.parseStep(raw)
+	if !ok {
+		return
+	}
+	s.initSteps()
 	complete := s.stepCompleter(ev.ExecutionID, token)
 	fail := func(message string) {
 		c, cancel := context.WithTimeout(ctx, 10*time.Second)
@@ -216,7 +283,9 @@ func (s *Session) functionExecuted(ctx context.Context, raw pluginapi.Message) {
 		fail("This step is not supported by this ChatKeeper version; update ChatKeeper.")
 		return
 	}
-	req := pluginapi.ActionRequest{Action: ev.Function.CallbackID, Query: str(ev.Inputs["query"]), Format: str(ev.Inputs["format"]), Folder: str(ev.Inputs["folder"]), Limit: number(ev.Inputs["limit"]), OutputLimit: stepOutputLimit}
+	req := pluginapi.ActionRequest{Action: ev.Function.CallbackID, Query: str(ev.Inputs["query"]), Format: str(ev.Inputs["format"]), Folder: str(ev.Inputs["folder"]), Limit: number(ev.Inputs["limit"]), OutputLimit: stepOutputLimit, Access: s.access}
+	// The Person input is author-controlled: it only names whom to ask for a
+	// confirmation (workflow_confirm.go). It is never VerifiedActor.
 	if actor := str(ev.Inputs["user_id"]); actor != "" {
 		if !id(actor, "user") {
 			fail("The step's person is not a Slack user.")
@@ -250,7 +319,7 @@ func (s *Session) functionExecuted(ctx context.Context, raw pluginapi.Message) {
 		}
 		req.Thread = pluginapi.Key{Channel: channel, RootTS: root}
 	}
-	s.actions.Dispatch(req, complete)
+	s.actions.Dispatch(req, s.confirming(req, complete))
 }
 
 // stepCompleter reports a step result with the execution's function-scoped
@@ -276,6 +345,10 @@ func (s *Session) stepCompleter(execution, token string) pluginapi.ActionComplet
 }
 
 func postStep(ctx context.Context, client *http.Client, method, token string, body map[string]any) error {
+	return postStepDoc(ctx, client, method, token, body, nil)
+}
+
+func postStepDoc(ctx context.Context, client *http.Client, method, token string, body map[string]any, out *map[string]any) error {
 	b, e := json.Marshal(body)
 	if e != nil {
 		return e
@@ -296,13 +369,17 @@ func postStep(ctx context.Context, client *http.Client, method, token string, bo
 	if e != nil || int64(len(raw)) > maxJSON {
 		return apiErr("%s response unreadable", method)
 	}
-	if _, e = parse(raw); e != nil {
+	doc, e := parse(raw)
+	if e != nil {
 		var api apiError
 		if errors.As(e, &api) {
 			api.method = method
 			return api
 		}
 		return e
+	}
+	if out != nil {
+		*out = doc
 	}
 	return nil
 }

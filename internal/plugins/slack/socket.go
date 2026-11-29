@@ -68,6 +68,12 @@ func (s *Session) listen(ctx context.Context, sink pluginapi.EventSink) error {
 		if kind == "disconnect" {
 			return nil
 		}
+		if kind == "interactive" {
+			// Confirmation clicks; handled off the reader like steps.
+			payload := envelope["payload"]
+			_ = s.goStep(func() { s.interaction(ctx, payload) })
+			continue
+		}
 		if kind != "events_api" {
 			continue
 		}
@@ -79,7 +85,7 @@ func (s *Session) listen(ctx context.Context, sink pluginapi.EventSink) error {
 			continue
 		}
 		if str(payload.Event["type"]) == "function_executed" {
-			s.functionExecuted(ctx, payload.Event)
+			s.spawnStep(ctx, payload.Event)
 			continue
 		}
 		event := Event(payload.Event)

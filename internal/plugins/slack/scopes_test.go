@@ -15,6 +15,7 @@ func TestManifestCoversArchiveScopes(t *testing.T) {
 		"conversations.replies": {"channels:history", "groups:history"},
 		"conversations.info":    {"channels:read", "groups:read"},
 		"users.conversations":   {"channels:read", "groups:read"},
+		"conversations.members": {"channels:read", "groups:read"},
 		"conversations.list":    {"channels:read", "groups:read"},
 		"reactions.get":         {"reactions:read"},
 		"users.info":            {"users:read"},

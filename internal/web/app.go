@@ -52,6 +52,7 @@ type App struct {
 	maintenanceDone   chan struct{}
 	cleanupJobs       sync.WaitGroup
 	actionJobs        sync.WaitGroup
+	actionSlots       chan struct{}
 	cleanupSettingsMu sync.Mutex
 	mu, authMu        sync.Mutex
 	viewerMu          sync.Mutex
@@ -163,7 +164,7 @@ func NewApp(o Options) (*App, error) {
 		return nil, e
 	}
 	ctx, cancel := context.WithCancel(context.Background())
-	a := &App{opts: o, db: db, ctx: ctx, cancel: cancel, launchToken: o.LaunchToken, attempts: map[string]attempts{}, wizards: map[string]*wizard{}, reports: map[string]*core.CheckReport{}}
+	a := &App{opts: o, db: db, ctx: ctx, cancel: cancel, launchToken: o.LaunchToken, attempts: map[string]attempts{}, wizards: map[string]*wizard{}, reports: map[string]*core.CheckReport{}, actionSlots: make(chan struct{}, maxActionJobs)}
 	if o.Mode == "desktop" {
 		_, _ = db.Exec("DELETE FROM sessions; DELETE FROM setup_sessions")
 	}

@@ -1,6 +1,9 @@
 package pluginapi
 
-import "context"
+import (
+	"context"
+	"errors"
+)
 
 // Actions are platform-neutral operations a plugin may expose as steps in the
 // platform's own automation tool (a workflow builder, for example). The host
@@ -58,10 +61,10 @@ func Actions() []ActionSpec {
 		{Name: "channel_id", Title: "Channel", Description: "Channel of the message. Not needed with a message link.", Type: ParamChannel},
 		{Name: "message_ts", Title: "Message", Description: "The message; a reply selects its whole thread. Not needed with a message link.", Type: ParamMessage},
 	}
-	actor := ActionParam{Name: "user_id", Title: "Person running the workflow", Description: "Use the person who reacted or started the workflow.", Type: ParamUser}
+	actor := ActionParam{Name: "user_id", Title: "Person running the workflow", Description: "Use the person who reacted or started the workflow. ChatKeeper asks this person to confirm before it shares a private conversation or acts as an archive owner.", Type: ParamUser}
 	deleteActor := actor
 	deleteActor.Required = true
-	deleteActor.Description = "Use the person who reacted or started the workflow. Must be a ChatKeeper cleanup owner."
+	deleteActor.Description = "Use the person who reacted or started the workflow. Must be a ChatKeeper cleanup owner: ChatKeeper sends them a confirmation and deletes only after they confirm."
 	inputs := func(extra ...ActionParam) []ActionParam {
 		return append(append(append([]ActionParam{}, thread...), actor), extra...)
 	}
@@ -129,15 +132,49 @@ func Actions() []ActionSpec {
 // names the thread root (the plugin resolves replies to their root).
 // OutputLimit is the platform's per-output size limit in bytes (0: none);
 // the host fits long text outputs under it.
+//
+// Actor is the person the automation names for this run. Whoever built the
+// automation chooses it, so it only says whom to ask: hosts never authorize
+// with it. VerifiedActor is set only when the platform itself attested who
+// acted (for example the person who clicked a confirmation sent to Actor).
+// Access, when set, answers who may read a channel; without it hosts treat
+// every channel as unreadable.
 type ActionRequest struct {
-	Action      string
-	Thread      Key
-	Actor       string
-	Query       string
-	Format      string
-	Folder      string
-	Limit       int
-	OutputLimit int
+	Action        string
+	Thread        Key
+	Actor         string
+	VerifiedActor string
+	Access        ActionAccess
+	Query         string
+	Format        string
+	Folder        string
+	Limit         int
+	OutputLimit   int
+}
+
+// ActionAccess reports channel visibility from the platform. Errors mean
+// "unknown" and callers must deny.
+type ActionAccess interface {
+	// Public reports whether every full member of the workspace can read channel.
+	Public(ctx context.Context, channel string) (bool, error)
+	// Member reports whether user is a member of channel.
+	Member(ctx context.Context, user, channel string) (bool, error)
+}
+
+// ConfirmError is returned to the plugin (through ActionComplete) when an
+// action needs a platform-attested person: the plugin asks Actor to confirm
+// in the platform and dispatches the request again with VerifiedActor set to
+// whoever confirmed, or reports the step failed. Prompt says what the person
+// is approving and must be safe to display.
+type ConfirmError struct{ Prompt string }
+
+func (e *ConfirmError) Error() string { return "confirmation required: " + e.Prompt }
+
+// NeedsConfirmation reports whether err asks for a confirmation.
+func NeedsConfirmation(err error) (*ConfirmError, bool) {
+	var c *ConfirmError
+	ok := errors.As(err, &c)
+	return c, ok
 }
 
 // ActionResult carries outputs keyed by ActionParam.Name; counts are int,
@@ -153,8 +190,10 @@ type ActionComplete func(context.Context, ActionResult, error)
 
 // ActionDispatcher is supplied by the host through Env.Actions when actions
 // are enabled for a workspace. Dispatch must return promptly: the host runs
-// the action on its own goroutine, which may outlive the session (a delete
-// suspends capture, which stops the session), and then calls complete.
+// the action on its own bounded pool, which may outlive the session (a delete
+// suspends capture, which stops the session), and then calls complete. When
+// the pool is full Dispatch rejects the request by calling complete with a
+// "busy" error on the caller's goroutine before returning.
 type ActionDispatcher interface {
 	Dispatch(ActionRequest, ActionComplete)
 }

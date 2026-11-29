@@ -65,6 +65,15 @@ All thread steps take the same inputs:
 
 Archive-type steps check the workspace's archive owners when trigger `who: owner` is set. They archive the thread now (the step is the trigger) and keep the channel boundary.
 
+### Who ran the step (trust model)
+
+Slack's `function_executed` event does not say who ran the workflow. Its fields are `function`, `inputs`, `function_execution_id`, `workflow_execution_id`, `event_ts` and `bot_access_token` ([function_executed](https://docs.slack.dev/reference/events/function_executed)). The Person input is whatever the workflow's builder mapped into it, and interactivity inputs are not available to custom steps in Workflow Builder. So ChatKeeper treats Person only as *whom to ask*. The one Slack-attested identity is the `user` of a `block_actions` interaction ([block_actions payload](https://docs.slack.dev/reference/interaction-payloads/block_actions-payload)), delivered over the app's authenticated Socket Mode connection.
+
+- **Asking for confirmation.** When a step needs a real person, ChatKeeper sends the Person a direct message with **Confirm** (or **Delete thread**) and **Cancel**, and the step stays open. The step runs only when that same person clicks a button in that message within 10 minutes; the step's token is valid for 15. Clicks by anyone else, on another message, or on a used or expired button do nothing. A message that cannot be sent, a cancel or a timeout fails the step. Nothing is deleted or shared in any of these cases.
+- **What needs confirmation.** Delete always does, and the person who confirms must be a cleanup owner. A thread in a non-public conversation needs it too, and the person who confirms must be a member (`conversations.members`, cached for 2 minutes). So does owner-only archiving (`who: owner`).
+- **Search.** It returns only captured, public channels, or captured channels the confirmed person is a member of. If visibility is unknown, the step fails.
+- **Manifest.** Interactivity must be on for the buttons; the workflow manifest sets `settings.interactivity.is_enabled`. Socket Mode needs no request URL.
+
 | Step | Extra inputs | Outputs |
 |---|---|---|
 | **Export thread** | `format`: all, json, markdown or text | `thread_json` (schema `chatkeeper.thread.v1`), `thread_markdown`, `thread_text`, `title`, `file_name`, `message_count`, `participants` (user ids), `permalink`, `channel_id`, `root_ts`, `archive_link`, `export_link` (full JSON), `truncated` |
@@ -75,17 +84,18 @@ Archive-type steps check the workspace's archive owners when trigger `who: owner
 
 How the steps behave:
 
-- **Truncation.** When a rendering exceeds the limit, later messages are dropped (the root is always kept) and the renderer adds a "N more messages were left out" note. The JSON stays valid, with `truncated: true` and `omitted_messages`. A huge root has its text shortened. The full export is at `export_link`, which is `…/view/<ws>/<channel>/<root>/export.json` (also `export.md` and `export.txt`). It needs a signed-in ChatKeeper browser session, so it is for people, not for other apps.
+- **Truncation.** When a rendering exceeds the limit, later messages are dropped (the root is always kept) and the renderer adds a "N more messages were left out" note. The JSON stays valid, with `truncated: true` and `omitted_messages`. A huge root first has its metadata lists (participants, files, gaps, reactions) cut, with `omitted_participants`, `omitted_files`, `omitted_gaps` and `omitted_reactions` counts; then its texts are shortened. A JSON output is never cut mid-document: if not even a minimal document fits, it is left empty. The full export is at `export_link`, which is `…/view/<ws>/<channel>/<root>/export.json` (also `export.md` and `export.txt`). It needs a signed-in ChatKeeper browser session, so it is for people, not for other apps.
 - **Delete gates.** Every cleanup gate still applies:
   - cleanup is enabled;
-  - the step's Person is a cleanup owner;
+  - the step's Person is a cleanup owner, and that person confirms with the Delete button;
   - the thread is archived and complete;
   - the owner's delete-approval reaction is on the archived root;
   - capture is suspended during the delete;
   - the delete is bound to the preview.
 
-  Setting a different Person in the step does not bypass the reaction check.
-- **Files.** Save thread file writes with mode `0600` and an atomic rename. The subfolder name is sanitised so it cannot escape the export folder.
+  Setting a different Person in the step only changes who gets the confirmation; it never authorizes anything.
+- **Files.** Save thread file writes through an `os.Root` opened on the export folder, so a symlink in a parent folder or at the file name cannot redirect the write outside it. It writes a temporary file created exclusively (`O_EXCL`, `O_NOFOLLOW`, mode `0600`) with a random name in the same folder, then renames it into place. The subfolder name is also sanitised.
+- **Load.** The Socket Mode reader acknowledges every envelope and hands steps to a bounded pool (8 per connection), so it never waits on Slack API calls. ChatKeeper runs at most 4 steps at once. Any beyond that fail at once with "busy, retry the workflow" instead of queueing without limit.
 
 The JSON schema is in `docs/schemas/thread-export-v1.json`. Golden tests in `internal/export/testdata` pin the three renderings, and a test checks every emitted field against the schema.
 

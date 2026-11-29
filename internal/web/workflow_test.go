@@ -115,9 +115,66 @@ func (f *workflowFixture) waitConnected() {
 // run emits one function_executed event and waits for its completion.
 func (f *workflowFixture) run(callback string, inputs map[string]any) slacktest.Completion {
 	f.t.Helper()
+	return f.wait(f.start(callback, inputs))
+}
+
+// start emits one function_executed event and returns its execution id.
+func (f *workflowFixture) start(callback string, inputs map[string]any) string {
+	f.t.Helper()
+	f.mu.Lock()
 	f.runs++
 	id := fmt.Sprintf("Fx%d", f.runs)
+	f.mu.Unlock()
 	f.fake.Emit("TFIXTURE", map[string]any{"type": "function_executed", "function": map[string]any{"callback_id": callback}, "inputs": inputs, "function_execution_id": id, "workflow_execution_id": "Wx1", "bot_access_token": "xwfp-synthetic", "event_ts": "1000000000.000002"})
+	return id
+}
+
+// completed reports a step's completion, if any yet.
+func (f *workflowFixture) completed(id string) (slacktest.Completion, bool) {
+	for _, c := range f.fake.Completions() {
+		if c.Body["function_execution_id"] == id {
+			return c, true
+		}
+	}
+	return slacktest.Completion{}, false
+}
+
+// confirmation waits for the n-th confirmation message (1-based) sent to user
+// and returns its nonce and message ts.
+func (f *workflowFixture) confirmation(n int, user string) (nonce, ts string) {
+	f.t.Helper()
+	deadline := time.Now().Add(20 * time.Second)
+	for time.Now().Before(deadline) {
+		seen := 0
+		for i, p := range f.fake.Posts() {
+			if p.Method != "chat.postMessage" || p.Body["channel"] != user {
+				continue
+			}
+			if seen++; seen == n {
+				if p.Token != "xoxb-synthetic" {
+					f.t.Error("confirmation posted with the wrong credential")
+				}
+				b, _ := json.Marshal(p.Body["blocks"])
+				m := regexp.MustCompile(`"value":"([0-9a-f]{32})"`).FindStringSubmatch(string(b))
+				if m == nil {
+					f.t.Fatal("confirmation has no buttons", string(b))
+				}
+				return m[1], fmt.Sprintf("2000000000.%06d", i+1)
+			}
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	f.t.Fatal("no confirmation sent to", user)
+	return "", ""
+}
+
+// click delivers a block_actions interaction as Slack would.
+func (f *workflowFixture) click(user, action, nonce, ts string) {
+	f.fake.EmitInteractive(map[string]any{"type": "block_actions", "team": map[string]any{"id": "TFIXTURE"}, "user": map[string]any{"id": user}, "container": map[string]any{"type": "message", "channel_id": "DFIXTURE", "message_ts": ts}, "actions": []any{map[string]any{"action_id": action, "value": nonce}}})
+}
+
+func (f *workflowFixture) wait(id string) slacktest.Completion {
+	f.t.Helper()
 	deadline := time.Now().Add(20 * time.Second)
 	for time.Now().Before(deadline) {
 		for _, c := range f.fake.Completions() {
@@ -130,7 +187,7 @@ func (f *workflowFixture) run(callback string, inputs map[string]any) slacktest.
 		}
 		time.Sleep(20 * time.Millisecond)
 	}
-	f.t.Fatal("step never completed", callback)
+	f.t.Fatal("step never completed", id)
 	return slacktest.Completion{}
 }
 
@@ -146,7 +203,16 @@ func TestWorkflowStepsOverSocketMode(t *testing.T) {
 	link := "https://fixture.slack.com/archives/CFIXTURE/p1000000000000001"
 	key := pluginapi.Key{Channel: "CFIXTURE", RootTS: "1000000000.000001"}
 
-	wantError(t, f.run(pluginapi.ActionDeleteThread, map[string]any{"message_link": link, "user_id": "UOWNER"}), "not archived")
+	posts := 0
+	confirmDelete := func(inputs map[string]any) slacktest.Completion {
+		t.Helper()
+		id := f.start(pluginapi.ActionDeleteThread, inputs)
+		posts++
+		nonce, ts := f.confirmation(posts, "UOWNER")
+		f.click("UOWNER", "chatkeeper_step_confirm", nonce, ts)
+		return f.wait(id)
+	}
+	wantError(t, confirmDelete(map[string]any{"message_link": link, "user_id": "UOWNER"}), "not archived")
 	wantError(t, f.run(pluginapi.ActionArchiveThread, map[string]any{"channel_id": "CNOTCAPTURED", "message_ts": "1000000000.000001"}), "does not capture this channel")
 	wantError(t, f.run(pluginapi.ActionArchiveThread, map[string]any{"message_link": "https://example.com/archives/CFIXTURE/p1000000000000001"}), "not a Slack message link")
 	wantError(t, f.run("unknown_step", map[string]any{}), "not supported")
@@ -187,11 +253,27 @@ func TestWorkflowStepsOverSocketMode(t *testing.T) {
 	// The Person input alone never authorizes deletion.
 	wantError(t, f.run(pluginapi.ActionDeleteThread, map[string]any{"message_link": link, "user_id": "UOTHER"}), "cleanup owners")
 	wantError(t, f.run(pluginapi.ActionDeleteThread, map[string]any{"message_link": link}), "cleanup owners")
-	if f.deletes != 0 {
+	// A workflow author spoofs the owner as Person: the owner is asked, and
+	// clicks by anyone else, replayed or on another message, do nothing.
+	id := f.start(pluginapi.ActionDeleteThread, map[string]any{"message_link": link, "user_id": "UOWNER"})
+	posts++
+	nonce, ts := f.confirmation(posts, "UOWNER")
+	f.click("UATTACKER", "chatkeeper_step_confirm", nonce, ts)
+	f.click("UOWNER", "chatkeeper_step_confirm", nonce, "2000000000.999999")
+	f.click("UOWNER", "chatkeeper_step_confirm", "00000000000000000000000000000000", ts)
+	time.Sleep(300 * time.Millisecond)
+	if _, done := f.completed(id); done || f.fake.Calls("chat.delete") != 0 {
+		t.Fatal("a click by someone other than the named owner ran the step")
+	}
+	f.click("UOWNER", "chatkeeper_step_cancel", nonce, ts)
+	wantError(t, f.wait(id), "cancelled")
+	f.click("UOWNER", "chatkeeper_step_confirm", nonce, ts) // used buttons are dead
+	time.Sleep(200 * time.Millisecond)
+	if f.fake.Calls("chat.delete") != 0 {
 		t.Fatal("unauthorized step deleted")
 	}
 
-	c = f.run(pluginapi.ActionDeleteThread, map[string]any{"channel_id": "CFIXTURE", "message_ts": "1000000000.000001", "user_id": "UOWNER"})
+	c = confirmDelete(map[string]any{"channel_id": "CFIXTURE", "message_ts": "1000000000.000001", "user_id": "UOWNER"})
 	out, _ = c.Body["outputs"].(map[string]any)
 	if c.Method != "functions.completeSuccess" || out["status"] != "deleted" || out["deleted_count"] != float64(1) {
 		t.Fatal("delete outputs", c.Method, c.Body)
@@ -215,7 +297,7 @@ func TestWorkflowStepsOverSocketMode(t *testing.T) {
 	}
 	// Capture resumes and reconnects; a repeat run reports the thread as cleaned.
 	f.waitConnected()
-	c = f.run(pluginapi.ActionDeleteThread, map[string]any{"message_link": link, "user_id": "UOWNER"})
+	c = confirmDelete(map[string]any{"message_link": link, "user_id": "UOWNER"})
 	out, _ = c.Body["outputs"].(map[string]any)
 	if c.Method != "functions.completeSuccess" || out["status"] != "cleaned" || out["deleted_count"] != float64(0) {
 		t.Fatal("repeat delete", c.Method, c.Body)
@@ -355,5 +437,92 @@ func TestWorkflowExportTruncatesLongThreads(t *testing.T) {
 	}
 	if !strings.Contains(fmt.Sprint(out["thread_markdown"]), "more messages were left out") {
 		t.Fatal("markdown truncation note missing")
+	}
+}
+
+// Private conversations: the step's Person is author-chosen, so search hides
+// them and thread steps need a confirmed member.
+func TestWorkflowPrivateChannelNeedsConfirmedMember(t *testing.T) {
+	f := newWorkflowFixture(t, true)
+	f.fake.Overrides["conversations.info"] = func(w http.ResponseWriter, r *http.Request) {
+		fmt.Fprintf(w, `{"ok":true,"channel":{"id":%q,"is_private":true,"is_member":true}}`, r.URL.Query().Get("channel"))
+	}
+	link := "https://fixture.slack.com/archives/CFIXTURE/p1000000000000001"
+	posts := map[string]int{}
+	confirmed := func(callback, person, clicker string) slacktest.Completion {
+		t.Helper()
+		id := f.start(callback, map[string]any{"message_link": link, "user_id": person})
+		posts[person]++
+		nonce, ts := f.confirmation(posts[person], person)
+		f.click(clicker, "chatkeeper_step_confirm", nonce, ts)
+		return f.wait(id)
+	}
+	wantError(t, f.run(pluginapi.ActionExportThread, map[string]any{"message_link": link}), "private conversation")
+	if c := confirmed(pluginapi.ActionArchiveThread, "UOWNER", "UOWNER"); c.Method != "functions.completeSuccess" {
+		t.Fatal("member archive", c.Body)
+	}
+	// Search never returns a private channel without a confirmed member.
+	out, _ := f.run(pluginapi.ActionSearchArchive, map[string]any{"query": "Deploy", "user_id": "UOWNER"}).Body["outputs"].(map[string]any)
+	if out["result_count"] != float64(0) || strings.Contains(fmt.Sprint(out["results_json"]), "Deploy") {
+		t.Fatal("search leaked a private channel", out)
+	}
+	// A confirmed person who is not a member gets nothing.
+	c := confirmed(pluginapi.ActionExportThread, "UOTHER", "UOTHER")
+	wantError(t, c, "not a member")
+	if strings.Contains(fmt.Sprint(c.Body), "Deploy notes") {
+		t.Fatal("export leaked content to a non-member")
+	}
+	c = confirmed(pluginapi.ActionExportThread, "UOWNER", "UOWNER")
+	if out, _ := c.Body["outputs"].(map[string]any); c.Method != "functions.completeSuccess" || out["title"] != "Deploy notes" {
+		t.Fatal("member export", c.Body)
+	}
+	if f.fake.Calls("conversations.members") == 0 {
+		t.Fatal("membership never checked")
+	}
+	// Unknown visibility denies.
+	f2 := newWorkflowFixture(t, true)
+	f2.fake.Overrides["conversations.info"] = func(w http.ResponseWriter, r *http.Request) {
+		fmt.Fprint(w, `{"ok":false,"error":"channel_not_found"}`)
+	}
+	wantError(t, f2.run(pluginapi.ActionExportThread, map[string]any{"message_link": link, "user_id": "UOWNER"}), "could not check")
+}
+
+// The Socket Mode reader never waits on step work: while one step's Slack
+// lookup hangs, other envelopes are still read, acknowledged and run.
+func TestWorkflowSlowStepDoesNotBlockReader(t *testing.T) {
+	f := newWorkflowFixture(t, true)
+	release, entered := make(chan struct{}), make(chan struct{}, 1)
+	inner := f.fake.Overrides["conversations.replies"]
+	f.fake.Overrides["conversations.replies"] = func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Query().Get("ts") == "1000000000.000009" {
+			select {
+			case entered <- struct{}{}:
+			default:
+			}
+			select {
+			case <-release:
+			case <-time.After(15 * time.Second):
+			}
+		}
+		inner(w, r)
+	}
+	defer close(release)
+	slow := f.start(pluginapi.ActionExportThread, map[string]any{"channel_id": "CFIXTURE", "message_ts": "1000000000.000009"})
+	select {
+	case <-entered:
+	case <-time.After(10 * time.Second):
+		t.Fatal("slow lookup never started")
+	}
+	acks := f.fake.Acknowledgements()
+	started := time.Now()
+	c := f.run(pluginapi.ActionSearchArchive, map[string]any{"query": "anything"})
+	if c.Method != "functions.completeSuccess" || time.Since(started) > 5*time.Second {
+		t.Fatal("a slow step blocked the reader", c.Method, time.Since(started))
+	}
+	if f.fake.Acknowledgements() <= acks {
+		t.Fatal("envelope not acknowledged while a step was slow")
+	}
+	if _, done := f.completed(slow); done {
+		t.Fatal("slow step finished early")
 	}
 }

@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"flag"
+	"fmt"
+	"math/rand/v2"
 	"os"
 	"path/filepath"
 	"strings"
@@ -168,5 +170,64 @@ func TestFitShortensAHugeRoot(t *testing.T) {
 	var doc Thread
 	if !truncated || len(out) > 8000 || json.Unmarshal([]byte(out), &doc) != nil || !doc.Truncated || !strings.HasSuffix(doc.Messages[0].Text, "…") {
 		t.Fatal(truncated, len(out))
+	}
+}
+
+// Property: whatever the thread holds (huge participant, file, gap and
+// reaction lists, long texts and names), a fitted JSON rendering is valid
+// JSON with the schema's required fields and never exceeds the limit; text
+// renderings never exceed it either.
+func TestFitAlwaysValidAndBounded(t *testing.T) {
+	rng := rand.New(rand.NewPCG(1, 2))
+	word := func(n int) string { return strings.Repeat(string(rune('a'+rng.IntN(26)))+"é\"\\<", 1+rng.IntN(n)) }
+	for iter := 0; iter < 300; iter++ {
+		th := build(t, fixture(rng.IntN(30), word(4000)))
+		for i := 0; i < rng.IntN(5000); i++ {
+			th.Participants = append(th.Participants, Person{ID: fmt.Sprintf("U%07d", i), Name: word(40)})
+		}
+		for i := 0; i < rng.IntN(5000); i++ {
+			th.Files = append(th.Files, File{ID: fmt.Sprintf("F%07d", i), Name: word(60), Size: int64(i), SHA256: strings.Repeat("a", 64), Path: "files/" + word(20)})
+		}
+		for i := 0; i < rng.IntN(500); i++ {
+			th.Gaps = append(th.Gaps, "file F: "+word(30))
+		}
+		for i := range th.Messages {
+			for j := 0; j < rng.IntN(300); j++ {
+				th.Messages[i].Reactions = append(th.Messages[i].Reactions, Reaction{Name: word(10), Count: j})
+			}
+			th.Messages[i].Author = word(200)
+		}
+		limit := 1024 + rng.IntN(60000)
+		out, truncated := Fit(th, limit, Thread.JSON)
+		if len(out) > limit || out == "" {
+			t.Fatalf("iter %d: len %d limit %d", iter, len(out), limit)
+		}
+		if !json.Valid([]byte(out)) {
+			t.Fatalf("iter %d: invalid JSON at limit %d", iter, limit)
+		}
+		var doc map[string]any
+		_ = json.Unmarshal([]byte(out), &doc)
+		for _, k := range []string{"schema", "workspace", "channel", "root_ts", "title", "exported_at", "message_count", "participants", "messages", "files", "truncated"} {
+			if _, ok := doc[k]; !ok {
+				t.Fatalf("iter %d: required %s missing", iter, k)
+			}
+		}
+		if truncated != (len(th.JSON()) > limit) || doc["truncated"] != truncated {
+			t.Fatalf("iter %d: truncated=%v", iter, truncated)
+		}
+		var back Thread
+		_ = json.Unmarshal([]byte(out), &back)
+		if back.OmittedParticipants+len(back.Participants) != len(th.Participants) || back.OmittedFiles+len(back.Files) != len(th.Files) || back.OmittedMessages+len(back.Messages) != len(th.Messages) {
+			t.Fatalf("iter %d: participant count lost", iter)
+		}
+		for _, render := range []func(Thread) string{Thread.Markdown, Thread.Text} {
+			if s, _ := Fit(th, limit, render); len(s) > limit {
+				t.Fatalf("iter %d: text rendering %d > %d", iter, len(s), limit)
+			}
+		}
+	}
+	// Below the smallest valid document, JSON is left empty, never cut.
+	if s, cut := Fit(build(t, fixture(0, "root")), 20, Thread.JSON); s != "" || !cut {
+		t.Fatal("tiny limit", s)
 	}
 }

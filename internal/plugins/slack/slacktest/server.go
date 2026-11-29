@@ -38,6 +38,32 @@ type Server struct {
 	Overrides      map[string]func(http.ResponseWriter, *http.Request)
 	thread         []map[string]any
 	completions    []Completion
+	posts          []Completion
+}
+
+// Posts returns chat.postMessage and chat.update calls (Method, Token, Body).
+func (s *Server) Posts() []Completion {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return append([]Completion{}, s.posts...)
+}
+
+// EmitInteractive sends one interactive (block_actions) envelope.
+func (s *Server) EmitInteractive(payload map[string]any) {
+	s.mu.Lock()
+	c := s.conn
+	s.sequence++
+	seq := s.sequence
+	s.mu.Unlock()
+	if c == nil {
+		return
+	}
+	b, _ := json.Marshal(map[string]any{"envelope_id": fmt.Sprintf("synthetic-%d", seq), "type": "interactive", "payload": payload})
+	s.writeMu.Lock()
+	defer s.writeMu.Unlock()
+	ctx, cancel := context.WithTimeout(s.ctx, time.Second)
+	defer cancel()
+	_ = c.Write(ctx, websocket.MessageText, b)
 }
 
 // Completions returns the workflow step results reported so far.
@@ -284,6 +310,24 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		doc["url"] = "wss://socket.slack.com/socket"
+	case "conversations.members":
+		doc["members"] = []any{"UOWNER", "UBOT"}
+	case "chat.postMessage", "chat.update":
+		var body map[string]any
+		if r.Method != "POST" || json.NewDecoder(r.Body).Decode(&body) != nil {
+			doc["ok"] = false
+			doc["error"] = "invalid_arguments"
+			break
+		}
+		s.mu.Lock()
+		s.posts = append(s.posts, Completion{Method: method, Token: strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer "), Body: body})
+		n := len(s.posts)
+		s.mu.Unlock()
+		doc["channel"] = "DFIXTURE"
+		doc["ts"] = fmt.Sprintf("2000000000.%06d", n)
+		if method == "chat.update" {
+			doc["ts"] = body["ts"]
+		}
 	case "functions.completeSuccess", "functions.completeError":
 		var body map[string]any
 		if r.Method != "POST" || json.NewDecoder(r.Body).Decode(&body) != nil || body["function_execution_id"] == nil {
