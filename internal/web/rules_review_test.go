@@ -1,0 +1,169 @@
+//go:build !noslack && !windows
+
+package web
+
+import (
+	"net/http"
+	"net/url"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/bitskyai/chatkeeper/pkg/pluginapi"
+)
+
+// Review of the Rules page (PR #60): Delete off stops every deletion path,
+// unrelated saves never change who may delete, and no other page turns
+// Delete on without the consent.
+
+func rulesPost(t *testing.T, f *builtinFixture, v url.Values) string {
+	t.Helper()
+	send := f.session()
+	csrf := csrfOf(t, send("GET", "/rules?workspace=fixture", nil).Body.String())
+	v.Set("csrf", csrf)
+	return send("POST", "/rules?workspace=fixture", v).Body.String()
+}
+
+// P1: Delete off disables the built-in step, the batch schedule and the
+// platform's automation deletes, and calls off pending deletes.
+func TestRulesDeleteOffStopsEveryPath(t *testing.T) {
+	f := newBuiltinFixtureWith(t, `{mode: builtin, delete: {enabled: true, undo_minutes: 60, marker: hourglass_flowing_sand}}`, func(f *builtinFixture) {
+		ownerToken(t, f)
+		f.cleanup = "{enabled: true, token_env: WORKFLOW_DELETE_TOKEN, every_hours: 1, approval: {who: owner, owners: [UOWNER], reactions: [wastebasket]}}"
+	})
+	f.waitArmed()
+	f.react("white_check_mark", "UOWNER", true)
+	f.react("wastebasket", "UOWNER", true)
+	f.waitRun("scheduled", stepIs(stepDelete, statusScheduled))
+
+	page := rulesPost(t, f, url.Values{"delete": {"off"}})
+	if !strings.Contains(page, "and leaves it in Slack.") || !strings.Contains(page, `aria-checked="false"`) {
+		t.Fatal("delete off not shown", visible(page))
+	}
+	ws := f.workspace()
+	if ws.Cleanup.Enabled || ws.Workflow.Delete.Enabled || deletesAny(ws) {
+		t.Fatal("a deletion path is still on", ws.Cleanup, ws.Workflow.Delete)
+	}
+	r, _ := f.a.loadRun("fixture", builtinKey)
+	if s := r.Steps[stepDelete]; s.Status != statusSkipped || s.Error != keptOff || s.Marked {
+		t.Fatal("pending delete survived Delete off", s)
+	}
+	if f.posts("reactions.remove", "hourglass_flowing_sand") != 1 {
+		t.Fatal("marker left after Delete was turned off")
+	}
+	f.a.runScheduledCleanup(f.a.ctx, time.Now().Add(3*time.Hour))
+	var runs int
+	_ = f.a.db.QueryRow("SELECT count(*) FROM cleanup_runs WHERE workspace='fixture'").Scan(&runs)
+	if runs != 0 || f.fake.Calls("chat.delete") != 0 {
+		t.Fatal("batch delete ran after Delete off", runs)
+	}
+}
+
+// P1: a workspace that deletes only by an older batch schedule shows Delete
+// on, never "leaves it", and Delete off stops the schedule.
+func TestRulesLegacyScheduleIsDelete(t *testing.T) {
+	f := newBuiltinFixtureWith(t, `{mode: builtin, delete: {enabled: false}}`, func(f *builtinFixture) {
+		ownerToken(t, f)
+		f.cleanup = "{enabled: true, token_env: WORKFLOW_DELETE_TOKEN, every_hours: 24, approval: {who: owner, owners: [UOWNER], reactions: [wastebasket]}}"
+	})
+	page := f.session()("GET", "/rules?workspace=fixture", nil).Body.String()
+	if strings.Contains(page, "leaves it in Slack") || !strings.Contains(page, `role="switch" aria-checked="true"`) {
+		t.Fatal("batch deletes shown as off", visible(page))
+	}
+	// An unrelated change keeps the schedule and needs no consent.
+	if p := rulesPost(t, f, url.Values{"delete": {"on"}, "options": {"1"}, "notify": {"on"}}); !strings.Contains(p, "Saved.") {
+		t.Fatal(visible(p))
+	}
+	if ws := f.workspace(); !ws.Cleanup.Enabled || ws.Cleanup.Every != 24*time.Hour {
+		t.Fatal("schedule changed by an unrelated save", ws.Cleanup)
+	}
+	page = rulesPost(t, f, url.Values{"delete": {"off"}})
+	if !strings.Contains(page, "and leaves it in Slack.") {
+		t.Fatal("off not shown", visible(page))
+	}
+	if ws := f.workspace(); ws.Cleanup.Enabled {
+		t.Fatal("batch schedule still on")
+	}
+}
+
+// P1: saves that do not touch who may save never change who may delete;
+// the who control adds deleters only after its confirmation.
+func TestRulesSavesKeepDeleteOwners(t *testing.T) {
+	f := newBuiltinFixtureWith(t, simpleWorkflow, func(f *builtinFixture) {
+		ownerToken(t, f)
+		f.trigger = "{reactions: [file_cabinet], match: any, who: owner, owners: [UOWNER, UANA]}"
+		f.cleanup = "{enabled: true, token_env: WORKFLOW_DELETE_TOKEN, scope: thread, min_age_hours: 0, allow_zero_age: true, approval: {who: owner, owners: [UOWNER, UBEN], reactions: [file_cabinet]}}"
+	})
+	f.a.probeMu.Lock()
+	f.a.dirs = map[string]*ruleDirectory{"fixture": {at: time.Now(), people: []pluginapi.Choice{{ID: "UOWNER", Label: "Owner"}, {ID: "UANA", Label: "Ana"}, {ID: "UBEN", Label: "Ben"}, {ID: "UCAT", Label: "Cat"}}}}
+	f.a.probeMu.Unlock()
+	owners := func() string { return strings.Join(f.workspace().CleanupApproval().Owners, ",") }
+	// The form posts every control, as the page does.
+	for _, v := range []url.Values{
+		{"delete": {"on"}, "who": {"people"}, "owners": {"UANA", "UBEN"}, "minutes": {"10"}},
+		{"delete": {"on"}, "who": {"people"}, "owners": {"UANA"}, "reaction": {"bookmark"}},
+		{"delete": {"on"}, "who": {"any"}, "options": {"1"}, "save_file": {"on"}},
+		{"delete": {"on"}, "who": {"people"}, "owners": {"UANA"}, "recommended": {"1"}, "consent": {"1"}},
+	} {
+		rulesPost(t, f, v)
+		if owners() != "UOWNER,UBEN" {
+			t.Fatal("delete owners changed by", v, owners())
+		}
+	}
+	if ws := f.workspace(); strings.Join(ws.Trigger.Owners, ",") != "UOWNER,UANA" || ws.Trigger.Who != "owner" {
+		t.Fatal("who may save changed by unrelated saves", ws.Trigger)
+	}
+	// Adding a deleter through the who control asks first.
+	page := rulesPost(t, f, url.Values{"delete": {"on"}, "who_changed": {"1"}, "who": {"people"}, "owners": {"UANA", "UBEN", "UCAT"}})
+	if !strings.Contains(page, "Ana and Cat will be able to delete threads by reacting.") || owners() != "UOWNER,UBEN" {
+		t.Fatal("deleters added without confirmation", owners(), visible(page))
+	}
+	rulesPost(t, f, url.Values{"delete": {"on"}, "who_changed": {"1"}, "owners_consent": {"1"}, "who": {"people"}, "owners": {"UANA", "UBEN", "UCAT"}})
+	if owners() != "UOWNER,UANA,UBEN,UCAT" {
+		t.Fatal("confirmed deleters not saved", owners())
+	}
+	// Removing people needs no confirmation.
+	rulesPost(t, f, url.Values{"delete": {"on"}, "who_changed": {"1"}, "who": {"owner"}})
+	if owners() != "UOWNER" || strings.Join(f.workspace().Trigger.Owners, ",") != "UOWNER" {
+		t.Fatal("you only not saved", owners())
+	}
+}
+
+// P1: Integrations and Advanced cannot turn Delete on; they link to Rules.
+func TestIntegrationsCannotTurnDeleteOn(t *testing.T) {
+	f := newBuiltinFixture(t, "")
+	send := f.session()
+	page := send("GET", "/settings/integrations?workspace=fixture", nil).Body.String()
+	if strings.Contains(page, `name="delete_enabled"`) || !strings.Contains(page, `href="/rules?workspace=fixture"`) {
+		t.Fatal("Integrations still offers Delete")
+	}
+	csrf := csrfOf(t, page)
+	form := url.Values{"csrf": {csrf}, "workspace": {"fixture"}, "mode": {"builtin"}, "builtin_form": {"1"}, "trigger_reactions": {"white_check_mark"}, "match": {"any"}, "who": {"any"}, "channels": {"CFIXTURE"}, "save_format": {"markdown"}, "undo_minutes": {"0"}, "delete_enabled": {"true"}, "action": {"save"}}
+	for _, path := range []string{"/settings/integrations", "/settings/advanced", "/settings/workflow"} {
+		if w := send("POST", path, form); w.Code != http.StatusSeeOther {
+			t.Fatal(path, w.Code, w.Body.String())
+		}
+		if ws := f.workspace(); ws.Workflow.Delete.Enabled {
+			t.Fatal(path, "turned Delete on without the consent")
+		}
+	}
+}
+
+// P2, P3: the sentence names the folder in words; the dashboard has no
+// session note.
+func TestRulesSentenceFolderInWords(t *testing.T) {
+	f, do, _ := newRulesFixture(t)
+	storage := f.workspace().Storage
+	for _, path := range []string{"/rules?workspace=fixture", "/"} {
+		page := body(t, do("GET", path, nil))
+		if !strings.Contains(page, "saves the whole thread to <a") && !strings.Contains(page, "saves the whole thread to <span") || !strings.Contains(page, "your ChatKeeper folder") || !strings.Contains(page, `title="`+storage+`"`) {
+			t.Fatal(path, "folder not in words")
+		}
+		if strings.Contains(page, "saves the whole thread to <code>") || path == "/" && strings.Contains(page, "<code>"+storage+"</code>") {
+			t.Fatal(path, "shows the folder path in the sentence")
+		}
+		if strings.Contains(page, "Sessions expire") {
+			t.Fatal(path, "shows the session note")
+		}
+	}
+}

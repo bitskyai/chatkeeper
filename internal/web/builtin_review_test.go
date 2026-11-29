@@ -34,7 +34,7 @@ func TestBuiltinSettingsWithTriggerOwners(t *testing.T) {
 	for k, v := range form {
 		bad[k] = v
 	}
-	bad["undo_minutes"] = []string{"-1"}
+	bad["save_folder"] = []string{"../outside"}
 	if w := send("POST", "/settings/integrations", bad); w.Code != http.StatusBadRequest || !strings.Contains(w.Body.String(), "UOWNER") {
 		t.Fatal("invalid save", w.Code)
 	}

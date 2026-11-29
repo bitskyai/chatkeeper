@@ -39,7 +39,9 @@
       if (owner && owner.checked && people) people.checked = true;
     }
     if (t.name === 'save_folder') return;
-    send(form);
+    // Only the who control changes who may save and delete.
+    if (t.name === 'who' || t.name === 'owners') send(form, {who_changed: '1'});
+    else send(form);
   }, true);
   document.addEventListener('focusout', event => {
     const form = event.target.closest('form[data-rules]');
@@ -60,6 +62,10 @@
       if (recommend) recommend.hidden = false;
     } else if (event.target.closest('[data-recommend-continue]')) {
       send(form, {recommended: '1', consent: '1'});
+    } else if (event.target.closest('[data-owners-continue]')) {
+      send(form, {who_changed: '1', owners_consent: '1'});
+    } else if (event.target.closest('[data-owners-cancel]')) {
+      window.location.assign(form.getAttribute('action'));
     } else if (event.target.closest('[data-consent-cancel]')) {
       if (consent) consent.hidden = true;
       if (recommend) recommend.hidden = true;

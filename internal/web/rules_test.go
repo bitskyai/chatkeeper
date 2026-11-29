@@ -119,7 +119,7 @@ func TestRulesSentenceAndDeleteToggle(t *testing.T) {
 // Anyone saves; only the installer and chosen people delete.
 func TestRulesAnyoneSavesOnlyOwnersDelete(t *testing.T) {
 	f, do, _ := newRulesFixture(t)
-	page := body(t, do("POST", "/rules?workspace=fixture", url.Values{"who": {"any"}, "delete": {"on"}}))
+	page := body(t, do("POST", "/rules?workspace=fixture", url.Values{"who_changed": {"1"}, "who": {"any"}, "delete": {"on"}}))
 	if !strings.Contains(page, "only when the reaction is from you") {
 		t.Fatal("anyone clause missing")
 	}
@@ -127,25 +127,29 @@ func TestRulesAnyoneSavesOnlyOwnersDelete(t *testing.T) {
 	if ws.Trigger.Who != "any" || ws.CleanupApproval().Who != "owner" || strings.Join(ws.CleanupApproval().Owners, ",") != "UOWNER" {
 		t.Fatal("anyone may delete", ws.Trigger, ws.CleanupApproval())
 	}
-	// A chosen person deletes too, and the page says so.
+	// A chosen person deletes too, after the confirmation.
 	f.a.probeMu.Lock()
 	f.a.dirs = map[string]*ruleDirectory{"fixture": {at: time.Now(), people: []pluginapi.Choice{{ID: "UOWNER", Label: "Owner"}, {ID: "UANA", Label: "Ana"}}}}
 	f.a.probeMu.Unlock()
-	page = body(t, do("POST", "/rules?workspace=fixture", url.Values{"who": {"people"}, "owners": {"UANA"}, "delete": {"on"}}))
-	if !strings.Contains(page, "Ana will be able to delete threads by reacting.") {
-		t.Fatal("no notice for the added person")
+	page = body(t, do("POST", "/rules?workspace=fixture", url.Values{"who_changed": {"1"}, "who": {"people"}, "owners": {"UANA"}, "delete": {"on"}}))
+	if !strings.Contains(page, "Ana will be able to delete threads by reacting.") || !strings.Contains(page, "data-owners-continue") || strings.Contains(strings.Join(f.workspace().CleanupApproval().Owners, ","), "UANA") {
+		t.Fatal("no confirmation for the added person")
+	}
+	page = body(t, do("POST", "/rules?workspace=fixture", url.Values{"who_changed": {"1"}, "owners_consent": {"1"}, "who": {"people"}, "owners": {"UANA"}, "delete": {"on"}}))
+	if !strings.Contains(page, "Ana can also delete threads by reacting.") {
+		t.Fatal("no note for the added person")
 	}
 	ws = f.workspace()
 	if ws.Trigger.Who != "owner" || strings.Join(ws.CleanupApproval().Owners, ",") != "UOWNER,UANA" || strings.Join(ws.Trigger.Owners, ",") != "UOWNER,UANA" {
 		t.Fatal("people not saved", ws.Trigger, ws.CleanupApproval())
 	}
 	// Back to you only.
-	body(t, do("POST", "/rules?workspace=fixture", url.Values{"who": {"owner"}, "owners": {"UANA"}, "delete": {"on"}}))
+	body(t, do("POST", "/rules?workspace=fixture", url.Values{"who_changed": {"1"}, "who": {"owner"}, "owners": {"UANA"}, "delete": {"on"}}))
 	if ws = f.workspace(); strings.Join(ws.Trigger.Owners, ",") != "UOWNER" || strings.Join(ws.CleanupApproval().Owners, ",") != "UOWNER" {
 		t.Fatal("you only not saved", ws.Trigger)
 	}
 	// An unknown person cannot be added by posting an id.
-	body(t, do("POST", "/rules?workspace=fixture", url.Values{"who": {"people"}, "owners": {"UMALLORY"}, "delete": {"on"}}))
+	body(t, do("POST", "/rules?workspace=fixture", url.Values{"who_changed": {"1"}, "owners_consent": {"1"}, "who": {"people"}, "owners": {"UMALLORY"}, "delete": {"on"}}))
 	if ws = f.workspace(); strings.Contains(strings.Join(ws.CleanupApproval().Owners, ","), "UMALLORY") {
 		t.Fatal("unknown person gained delete")
 	}

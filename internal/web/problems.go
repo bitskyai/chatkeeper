@@ -149,6 +149,14 @@ func deleteOn(ws pluginapi.Workspace) bool {
 	return ws.Builtin() && ws.Workflow.Delete.Enabled && ws.Cleanup.Enabled
 }
 
+// deletesAny reports whether anything deletes from the platform without a
+// person asking each time: the built-in Delete step, an older batch
+// schedule, or the platform's own automation steps. All of them need
+// cleanup on, so Delete off turns cleanup off.
+func deletesAny(ws pluginapi.Workspace) bool {
+	return ws.Cleanup.Enabled && (deleteOn(ws) || ws.Cleanup.Every > 0 || !ws.Builtin() && ws.WorkflowSteps)
+}
+
 // problems lists what keeps the workspace from doing what its rule says,
 // worst first, at most two.
 func (a *App) problems(running *app.Running, p probeState, csrf string) []problemCard {

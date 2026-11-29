@@ -39,7 +39,9 @@ var ruleMinutes = []int{0, 1, 10, 60, 1440}
 // sentenceView is the rule as words, shared by the dashboard and Rules.
 type sentenceView struct {
 	Who, Verb, Emoji, Channels, Folder, Delay, Platform string
-	Delete, Anyone                                      bool
+	// Delete is true while anything deletes; Older when only settings the
+	// sentence cannot say (a batch schedule, platform steps) do.
+	Delete, Older, Anyone bool
 }
 
 type ruleChoice struct {
@@ -54,6 +56,7 @@ type rulesView struct {
 	WhoMode, Installer        string
 	People                    []ruleChoice
 	OwnerNotes                []string
+	ConfirmOwners             string
 	Emoji                     string
 	Reactions                 []ruleChoice
 	ChannelMode               string
@@ -192,7 +195,7 @@ func (a *App) sentence(running *app.Running, dir ruleDirectory, access pluginapi
 	if n := personLabel(access.Name, installer); n != "a member" && access.Who.UserID == installer {
 		names[installer] = n
 	}
-	v := sentenceView{Verb: "react", Folder: ws.Storage, Platform: platform, Delete: deleteOn(ws), Delay: delayLabel(minutesOf(ws.Workflow.Delete.Undo))}
+	v := sentenceView{Verb: "react", Folder: ws.Storage, Platform: platform, Delete: deletesAny(ws), Older: deletesAny(ws) && !deleteOn(ws), Delay: delayLabel(minutesOf(ws.Workflow.Delete.Undo))}
 	switch {
 	case ws.Trigger.Who != "owner":
 		v.Who, v.Verb, v.Anyone = "anyone", "reacts", true
@@ -351,15 +354,23 @@ func (a *App) rules(w http.ResponseWriter, r *http.Request, csrf string) {
 		return
 	}
 	ctx := context.WithoutCancel(r.Context())
-	notice, problem := "", ""
+	notice, problem, confirm := "", "", ""
 	if r.Method == "POST" {
-		notice, problem = a.applyRule(ctx, ws.ID, r.PostForm)
+		notice, problem, confirm = a.applyRule(ctx, ws.ID, r.PostForm)
 		if updated := a.running(ws.ID); updated != nil {
 			running = updated
 		}
 	}
 	v := a.rulesView(ctx, running, csrf)
 	v.Notice, v.Error = notice, problem
+	if confirm != "" {
+		// Show the choice waiting for its confirmation.
+		v.ConfirmOwners, v.WhoMode = confirm, r.PostForm.Get("who")
+		for i := range v.People {
+			v.People[i].Selected = slices.Contains(r.PostForm["owners"], v.People[i].ID)
+		}
+		v.Open = "who"
+	}
 	if j := r.FormValue("join"); j != "" && r.Method == "GET" {
 		for _, id := range running.Entry.Workspace.Channels {
 			if id == j {
@@ -376,7 +387,9 @@ func (a *App) rules(w http.ResponseWriter, r *http.Request, csrf string) {
 			}
 		}
 	}
-	v.Open = r.FormValue("open")
+	if v.Open == "" {
+		v.Open = r.FormValue("open")
+	}
 	a.render(w, page{Simple: true, Title: "Rules", Kind: "rules", CSRF: csrf, Rules: v, Platform: v.Platform})
 }
 
@@ -390,20 +403,14 @@ func (a *App) rulesView(ctx context.Context, running *app.Running, csrf string) 
 	v.Sentence = a.sentence(running, dir, p.access)
 	installer := installerOf(ws, p.access)
 	v.Installer = "you"
-	chosen := map[string]bool{}
-	for _, id := range ws.Trigger.Owners {
-		chosen[id] = true
-	}
-	for _, id := range deleters(ws) {
-		chosen[id] = true
-	}
+	deletes := deleters(ws)
 	for _, person := range dir.people {
 		if person.ID == installer {
 			continue
 		}
-		c := ruleChoice{ID: person.ID, Label: personLabel(person.Label, person.ID), Selected: chosen[person.ID]}
+		c := ruleChoice{ID: person.ID, Label: personLabel(person.Label, person.ID), Selected: slices.Contains(ws.Trigger.Owners, person.ID)}
 		v.People = append(v.People, c)
-		if c.Selected {
+		if deletesAny(ws) && slices.Contains(deletes, person.ID) {
 			v.OwnerNotes = append(v.OwnerNotes, c.Label)
 		}
 	}
@@ -466,7 +473,7 @@ func (a *App) rulesView(ctx context.Context, running *app.Running, csrf string) 
 	if ws.Workflow.Delete.Undo == 0 && !ws.Workflow.Delete.Enabled {
 		v.Minutes = "1"
 	}
-	v.Delete = deleteOn(ws)
+	v.Delete = deletesAny(ws)
 	v.TokenURL = connectURL(ws.ID)
 	switch {
 	case !p.done:
@@ -494,6 +501,24 @@ func (a *App) rulesView(ctx context.Context, running *app.Running, csrf string) 
 	return v
 }
 
+// personName is how the who control names a person.
+func personName(people []pluginapi.Choice, id string) string {
+	for _, p := range people {
+		if p.ID == id {
+			return personLabel(p.Label, id)
+		}
+	}
+	return "a member"
+}
+
+// andList joins names as "Ana", "Ana and Cat", "Ana, Ben and Cat".
+func andList(names []string) string {
+	if len(names) < 2 {
+		return strings.Join(names, "")
+	}
+	return strings.Join(names[:len(names)-1], ", ") + " and " + names[len(names)-1]
+}
+
 func firstNonEmpty(s ...string) string {
 	for _, v := range s {
 		if v != "" {
@@ -515,16 +540,21 @@ func mapIn(m map[string]any, key string) map[string]any {
 var reactionName = regexp.MustCompile(`^[a-z0-9_+'-]{1,100}$`)
 
 // applyRule saves one change of the sentence or More options. It returns a
-// short notice on success or what to fix.
-func (a *App) applyRule(ctx context.Context, id string, f url.Values) (string, string) {
+// short notice on success, what to fix, or the sentence a person confirms
+// before the people they chose can delete.
+//
+// Who may delete changes only through the who control (who_changed), and
+// adding someone needs owners_consent; every other save keeps the delete
+// owners exactly as they are.
+func (a *App) applyRule(ctx context.Context, id string, f url.Values) (string, string, string) {
 	if !config.Writable(a.opts.Config) {
-		return "", "This configuration is managed. Change it in the configuration file."
+		return "", "This configuration is managed. Change it in the configuration file.", ""
 	}
 	a.rulesMu.Lock()
 	defer a.rulesMu.Unlock()
 	cfg, e := config.Load(a.opts.Config, false)
 	if e != nil {
-		return "", "The configuration could not be read, so nothing was changed."
+		return "", "The configuration could not be read, so nothing was changed.", ""
 	}
 	var entry *config.Entry
 	for i := range cfg.Workspaces {
@@ -533,7 +563,7 @@ func (a *App) applyRule(ctx context.Context, id string, f url.Values) (string, s
 		}
 	}
 	if entry == nil {
-		return "", "This workspace no longer exists."
+		return "", "This workspace no longer exists.", ""
 	}
 	entry.Credentials = maps.Clone(entry.Credentials)
 	ws := entry.Workspace
@@ -545,7 +575,7 @@ func (a *App) applyRule(ctx context.Context, id string, f url.Values) (string, s
 	}
 	raw := map[string]any{}
 	if json.Unmarshal(ws.Settings, &raw) != nil {
-		return "", "The configuration could not be read, so nothing was changed."
+		return "", "The configuration could not be read, so nothing was changed.", ""
 	}
 	before, _ := json.Marshal(raw)
 	tr := mapIn(raw, "trigger")
@@ -558,10 +588,10 @@ func (a *App) applyRule(ctx context.Context, id string, f url.Values) (string, s
 	reactions := ws.Trigger.Reactions
 	if emoji := strings.Trim(f.Get("reaction"), ":"); emoji != "" && (len(reactions) == 0 || emoji != reactions[0] || recommended) {
 		if !reactionName.MatchString(emoji) {
-			return "", "Choose an emoji from the list."
+			return "", "Choose an emoji from the list.", ""
 		}
 		if emoji == ws.Workflow.Notify.Reaction || emoji == ws.Workflow.Delete.Marker {
-			return "", "ChatKeeper adds that emoji itself. Choose another one."
+			return "", "ChatKeeper adds that emoji itself. Choose another one.", ""
 		}
 		reactions = []string{emoji}
 		tr["reactions"], tr["match"] = reactions, "any"
@@ -570,52 +600,68 @@ func (a *App) applyRule(ctx context.Context, id string, f url.Values) (string, s
 		tr["reactions"], tr["match"] = reactions, "any"
 	}
 
-	// Who.
+	// Who. Only the who control changes who may save, and with it who may
+	// delete; anyone it adds to the deleters needs the confirmation.
 	installer := installerOf(ws, access)
-	known := map[string]bool{}
-	for _, p := range dir.people {
-		known[p.ID] = true
-	}
-	for _, o := range ws.Trigger.Owners {
-		known[o] = true
-	}
-	for _, o := range deleters(ws) {
-		known[o] = true
-	}
-	picked := []string{}
-	for _, o := range f["owners"] {
-		if o != installer && known[o] && !slices.Contains(picked, o) {
-			picked = append(picked, o)
+	owners := slices.Clone(ws.Trigger.Owners)
+	if f.Get("who_changed") == "1" {
+		known := map[string]bool{}
+		for _, p := range dir.people {
+			known[p.ID] = true
 		}
-	}
-	who := f.Get("who")
-	if who == "" {
-		who = map[bool]string{true: "any", false: "owner"}[ws.Trigger.Who != "owner"]
-		if who == "owner" && len(ws.Trigger.Owners) > 1 {
-			who = "people"
+		for _, o := range ws.Trigger.Owners {
+			known[o] = true
 		}
-	}
-	if who == "people" && len(picked) == 0 {
-		who = "owner"
-	}
-	if who != "owner" && who != "people" && who != "any" {
-		return "", "Choose who can save threads."
-	}
-	owners := []string{}
-	if installer != "" {
-		owners = append(owners, installer)
-	}
-	if who != "owner" {
-		owners = append(owners, picked...)
-	}
-	if who != "any" && installer == "" {
-		return "", "Paste your token first, so ChatKeeper knows who you are."
-	}
-	tr["who"] = map[bool]string{true: "any", false: "owner"}[who == "any"]
-	if len(owners) > 0 {
-		tr["owners"] = owners
-	} else {
-		delete(tr, "owners")
+		for _, o := range deleters(ws) {
+			known[o] = true
+		}
+		picked := []string{}
+		for _, o := range f["owners"] {
+			if o != installer && known[o] && !slices.Contains(picked, o) {
+				picked = append(picked, o)
+			}
+		}
+		who := f.Get("who")
+		if who == "people" && len(picked) == 0 {
+			who = "owner"
+		}
+		if who != "owner" && who != "people" && who != "any" {
+			return "", "Choose who can save threads.", ""
+		}
+		owners = []string{}
+		if installer != "" {
+			owners = append(owners, installer)
+		}
+		if who != "owner" {
+			owners = append(owners, picked...)
+		}
+		if who != "any" && installer == "" {
+			return "", "Paste your token first, so ChatKeeper knows who you are.", ""
+		}
+		current := ws.CleanupApproval().Owners
+		added := []string{}
+		for _, o := range owners {
+			if o != installer && !slices.Contains(current, o) {
+				added = append(added, personName(dir.people, o))
+			}
+		}
+		if len(added) > 0 && f.Get("owners_consent") != "1" {
+			return "", "", andList(added) + " will be able to delete threads by reacting."
+		}
+		tr["who"] = map[bool]string{true: "any", false: "owner"}[who == "any"]
+		if len(owners) > 0 {
+			tr["owners"] = owners
+			ap := mapIn(mapIn(raw, "cleanup"), "approval")
+			ap["who"], ap["owners"] = "owner", owners
+			if _, has := ap["reactions"]; !has && len(reactions) > 0 {
+				ap["reactions"] = reactions
+			}
+			if _, has := ap["match"]; !has {
+				ap["match"] = "any"
+			}
+		} else {
+			delete(tr, "owners")
+		}
 	}
 
 	// Channels.
@@ -640,7 +686,7 @@ func (a *App) applyRule(ctx context.Context, id string, f url.Values) (string, s
 			}
 		}
 		if len(list) == 0 {
-			return "", "Choose at least one channel."
+			return "", "Choose at least one channel.", ""
 		}
 		if ws.AutoChannels || !slices.Equal(list, ws.Channels) {
 			if hook, ok := entry.Plugin.(pluginapi.SimpleSetup); ok {
@@ -654,7 +700,7 @@ func (a *App) applyRule(ctx context.Context, id string, f url.Values) (string, s
 					if len(res.Messages) > 0 {
 						msg = res.Messages[0]
 					}
-					return "", msg
+					return "", msg, ""
 				}
 			}
 			raw["channels"], channelsChanged = list, true
@@ -665,7 +711,7 @@ func (a *App) applyRule(ctx context.Context, id string, f url.Values) (string, s
 	if m := f.Get("minutes"); m != "" {
 		n, e := strconv.Atoi(m)
 		if e != nil || !slices.Contains(ruleMinutes, n) {
-			return "", "Choose one of the listed times."
+			return "", "Choose one of the listed times.", ""
 		}
 		if minutesOf(ws.Workflow.Delete.Undo) != m {
 			del["undo_minutes"] = n
@@ -681,7 +727,7 @@ func (a *App) applyRule(ctx context.Context, id string, f url.Values) (string, s
 		}
 		folder := strings.TrimSpace(f.Get("save_folder"))
 		if !config.ValidFolderTemplate(folder) {
-			return "", "The subfolder must be a relative path of up to 4 folders, for example {channel}/{yyyy}-{mm}."
+			return "", "The subfolder must be a relative path of up to 4 folders, for example {channel}/{yyyy}-{mm}.", ""
 		}
 		if folder == "" {
 			delete(sf, "folder")
@@ -705,13 +751,18 @@ func (a *App) applyRule(ctx context.Context, id string, f url.Values) (string, s
 		}
 	}
 
-	// Delete.
-	turnOn := f.Get("delete") == "on" && !deleteOn(ws)
+	// Delete. Off stops every path that deletes: the built-in step, an
+	// older batch schedule and the platform's automation steps all need
+	// cleanup on. Pending deletes are then kept (builtinReconcile).
+	turnOn := f.Get("delete") == "on" && !deletesAny(ws)
 	switch {
-	case f.Get("delete") == "off" && deleteOn(ws):
+	case f.Get("delete") == "off" && (deletesAny(ws) || ws.Workflow.Delete.Enabled):
 		del["enabled"] = false
+		if cl, ok := raw["cleanup"].(map[string]any); ok {
+			cl["enabled"] = false
+		}
 	case turnOn && f.Get("consent") != "1":
-		return "", "Confirm that marked threads will be deleted before turning delete on."
+		return "", "Confirm that marked threads will be deleted before turning delete on.", ""
 	case turnOn:
 		if running != nil && (access.Level == "" || access.Level == "none") {
 			da, ok := entry.Plugin.(pluginapi.DeleteAccessor)
@@ -723,7 +774,7 @@ func (a *App) applyRule(ctx context.Context, id string, f url.Values) (string, s
 			}
 		}
 		if access.Level != "own" && access.Level != "all" {
-			return "", "ChatKeeper can save threads but can't delete them yet. Paste your token first."
+			return "", "ChatKeeper can save threads but can't delete them yet. Paste your token first.", ""
 		}
 		if installer == "" {
 			installer = access.Who.UserID
@@ -757,6 +808,16 @@ func (a *App) applyRule(ctx context.Context, id string, f url.Values) (string, s
 	if recommended {
 		wf["mode"] = pluginapi.WorkflowBuiltin
 		raw["workflow_steps"] = false
+		// Older deletes become the built-in step, as the consent says.
+		if deletesAny(ws) && !deleteOn(ws) {
+			del["enabled"] = true
+			if _, has := del["undo_minutes"]; !has {
+				del["undo_minutes"] = 1
+			}
+			if _, has := del["in_thread"]; !has {
+				del["in_thread"] = true
+			}
+		}
 		if cl, ok := raw["cleanup"].(map[string]any); ok {
 			cl["scope"], cl["min_age_hours"], cl["allow_zero_age"] = "thread", 0, true
 			delete(cl, "every_hours")
@@ -764,28 +825,32 @@ func (a *App) applyRule(ctx context.Context, id string, f url.Values) (string, s
 		}
 	}
 
-	// One reaction does both; the deleters follow who may save.
-	if cl, ok := raw["cleanup"].(map[string]any); ok && (cl["enabled"] == true || turnOn) && len(owners) > 0 {
-		ap := mapIn(cl, "approval")
-		ap["who"], ap["owners"] = "owner", owners
-		old := ws.CleanupApproval().Reactions
-		if len(old) == 0 || slices.Equal(old, ws.Trigger.Reactions) || recommended {
-			ap["reactions"] = reactions
+	// One reaction does both. The delete owners stay as they are: Delete
+	// turned on for the first time deletes for the installer only.
+	if cl, ok := raw["cleanup"].(map[string]any); ok && (cl["enabled"] == true || turnOn) {
+		if _, has := cl["approval"]; !has && turnOn && installer != "" {
+			cl["approval"] = map[string]any{"who": "owner", "owners": []string{installer}}
 		}
-		if _, has := ap["match"]; !has {
-			ap["match"] = "any"
+		if ap, ok := cl["approval"].(map[string]any); ok {
+			old := ws.CleanupApproval().Reactions
+			if len(old) == 0 || slices.Equal(old, ws.Trigger.Reactions) || recommended {
+				ap["reactions"] = reactions
+			}
+			if _, has := ap["match"]; !has {
+				ap["match"] = "any"
+			}
 		}
 	}
 
 	after, _ := json.Marshal(raw)
 	if string(after) == string(before) {
-		return "", ""
+		return "", "", ""
 	}
 	if e := config.UpdateValidated(a.opts.Config, ws.ID, raw, func(path string) error { _, err := config.Load(path, false); return err }); e != nil {
-		return "", "That change was not saved: the settings did not pass the check. Try another choice."
+		return "", "That change was not saved: the settings did not pass the check. Try another choice.", ""
 	}
 	if e := a.Manager.Reload(); e != nil {
-		return "", "Saved, but ChatKeeper could not restart this workspace. Open Logs for details."
+		return "", "Saved, but ChatKeeper could not restart this workspace. Open Logs for details.", ""
 	}
 	a.reconcileBuiltin()
 	a.forgetProbe(ws.ID)
@@ -793,9 +858,9 @@ func (a *App) applyRule(ctx context.Context, id string, f url.Values) (string, s
 		a.forgetDirectory(ws.ID)
 	}
 	if turnOn {
-		return "Delete is on. Threads marked from now on are saved, then deleted.", ""
+		return "Delete is on. Threads marked from now on are saved, then deleted.", "", ""
 	}
-	return "Saved.", ""
+	return "Saved.", "", ""
 }
 
 // ruleAction handles the per-thread, brake and join buttons.
