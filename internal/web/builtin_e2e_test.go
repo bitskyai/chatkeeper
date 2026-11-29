@@ -39,14 +39,14 @@ func TestBrowserBuiltinWorkflow(t *testing.T) {
 			defer cancel()
 			ctx, cancel = context.WithTimeout(ctx, 60*time.Second)
 			defer cancel()
-			run := func(actions ...chromedp.Action) {
+			run := func(actions ...chromedp.Action[chromedp.Void]) {
 				t.Helper()
-				if e := chromedp.Run(ctx, actions...); e != nil {
+				if e := chromedp.Do(ctx, actions...); e != nil {
 					t.Fatal(e)
 				}
 			}
-			has := func(text string) chromedp.Action {
-				return chromedp.Poll("document.body.innerText.includes("+jsString(text)+")", nil)
+			has := func(text string) chromedp.Action[chromedp.Void] {
+				return chromedp.Poll[chromedp.Void]("document.body.innerText.includes(" + jsString(text) + ")")
 			}
 			capture := func(name string) {
 				t.Helper()
@@ -54,7 +54,7 @@ func TestBrowserBuiltinWorkflow(t *testing.T) {
 					return
 				}
 				var b []byte
-				run(chromedp.Screenshot("main", &b, chromedp.ByQuery))
+				run(browserCapture(&b, chromedp.Screenshot(chromedp.CSS("main"))))
 				if e := os.MkdirAll(dir, 0o755); e != nil {
 					t.Fatal(e)
 				}
@@ -62,21 +62,22 @@ func TestBrowserBuiltinWorkflow(t *testing.T) {
 					t.Fatal(e)
 				}
 			}
-			run(chromedp.Navigate(f.a.LaunchURL(server.URL)), chromedp.Poll(`document.querySelector('h1') !== null`, nil))
+			run(chromedp.Navigate(f.a.LaunchURL(server.URL)), chromedp.Poll[chromedp.Void](`document.querySelector('h1') !== null`))
 			run(chromedp.Navigate(server.URL+"/settings/workflow?workspace=fixture"), has("Built-in workflow"), has("5 · Delete from Slack"), has("Recent runs"))
 			// No horizontal scrolling at any width.
 			var overflow bool
-			run(chromedp.Evaluate(`document.documentElement.scrollWidth > window.innerWidth + 1`, &overflow))
+			run(browserEvaluate(`document.documentElement.scrollWidth > window.innerWidth + 1`, &overflow))
 			if overflow {
 				t.Error("settings page scrolls horizontally at", size.w)
 			}
 			capture("builtin")
-			run(chromedp.Evaluate(`var d = document.querySelector('[id^="help-builtin-delete-"]'); d.open = true; d.scrollIntoView(); true`, nil), has("To undo, remove"))
+			var opened bool
+			run(browserEvaluate(`var d = document.querySelector('[id^="help-builtin-delete-"]'); d.open = true; d.scrollIntoView(); true`, &opened), has("To undo, remove"))
 			capture("help")
 			save := func(mode, want string) {
 				t.Helper()
-				run(chromedp.Click(`input[name=mode][value=`+mode+`]`, chromedp.ByQuery))
-				if _, e := chromedp.RunResponse(ctx, chromedp.Click(`button[value=save]`, chromedp.ByQuery)); e != nil {
+				run(chromedp.Click(chromedp.CSS(`input[name=mode][value=` + mode + `]`)))
+				if _, e := chromedp.RunResponse(ctx, chromedp.Click(chromedp.CSS(`button[value=save]`))); e != nil {
 					t.Fatal(e)
 				}
 				run(has("Saved."), has(want))
@@ -99,4 +100,20 @@ func jsString(s string) string {
 		}
 	}
 	return string(append(b, '"'))
+}
+
+// browserCapture retains an action result while composing a sequence of steps
+// (this file is package web; the shared helper lives in package web_test).
+func browserCapture[T any](dst *T, action chromedp.Action[T]) chromedp.Action[chromedp.Void] {
+	return chromedp.Func(func(ctx context.Context, target *chromedp.Target) error {
+		value, err := action(ctx, target)
+		if err == nil {
+			*dst = value
+		}
+		return err
+	})
+}
+
+func browserEvaluate[T any](expr string, dst *T) chromedp.Action[chromedp.Void] {
+	return browserCapture(dst, chromedp.Evaluate[T](expr))
 }
