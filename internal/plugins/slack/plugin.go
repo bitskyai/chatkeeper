@@ -17,7 +17,7 @@ func (Plugin) Manifest() pluginapi.Manifest {
 	return pluginapi.Manifest{ID: "slack", Name: "Slack", Version: "0.1.0", APIVersion: 1, Capabilities: pluginapi.Capabilities{ReadHistory: true, Realtime: true, Delete: true}, ClaimsLegacy: true, DefaultReactions: []string{"white_check_mark"}, Defaults: pluginapi.InstallDefaults{Trigger: "file_cabinet", Notify: "inbox_tray", Marker: "hourglass_flowing_sand"}}
 }
 func (Plugin) ConfigSchema() json.RawMessage {
-	return json.RawMessage(`{"type":"object","properties":{"team_id":{"type":"string","pattern":"^T[A-Z0-9]+$"},"app_id":{"type":"string","pattern":"^A[A-Z0-9]+$"}},"required":["team_id"]}`)
+	return json.RawMessage(`{"type":"object","properties":{"team_name":{"type":"string"},"team_id":{"type":"string","pattern":"^T[A-Z0-9]+$"},"app_id":{"type":"string","pattern":"^A[A-Z0-9]+$"}},"required":["team_id"]}`)
 }
 func (Plugin) CredentialSchema() json.RawMessage {
 	return json.RawMessage(`{"type":"object","properties":{"bot_token":{"type":"string","x-secret":true,"x-env-default":"SLACK_BOT_TOKEN"},"app_token":{"type":"string","x-secret":true,"x-env-default":"SLACK_APP_TOKEN"},"cleanup_token":{"type":"string","x-secret":true,"x-env-default":"SLACK_USER_TOKEN"}},"required":["bot_token"]}`)

@@ -279,5 +279,5 @@ func inspectCleanupCredential(ctx context.Context, w pluginapi.Workspace, env pl
 	if validToken(token, "xoxp-") && (u["is_admin"] == true || u["is_owner"] == true) {
 		level, note = "all", "@"+str(u["name"])+" · admin — can delete everyone's messages"
 	}
-	return pluginapi.DeleteAccess{Level: level, Who: pluginapi.Identity{TeamID: str(me["team_id"]), UserID: str(me["user_id"])}, Note: note}, nil
+	return pluginapi.DeleteAccess{Level: level, Name: "@" + str(u["name"]), Who: pluginapi.Identity{TeamID: str(me["team_id"]), UserID: str(me["user_id"])}, Note: note}, nil
 }

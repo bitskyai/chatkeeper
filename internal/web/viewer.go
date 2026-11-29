@@ -25,7 +25,7 @@ import (
 
 //go:embed templates/*.html
 var templates embed.FS
-var pages = template.Must(template.ParseFS(templates, "templates/*.html"))
+var pages = template.Must(template.New("viewer").Funcs(simpleTemplateFuncs()).ParseFS(templates, "templates/*.html"))
 
 type Source struct {
 	Store   storage.Store

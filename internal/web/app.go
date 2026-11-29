@@ -30,7 +30,7 @@ import (
 
 //go:embed static/*
 var assets embed.FS
-var adminPages = template.Must(template.ParseFS(templates, "templates/admin.html"))
+var adminPages = template.Must(template.New("admin.html").Funcs(simpleTemplateFuncs()).ParseFS(templates, "templates/admin.html"))
 var workspacePattern = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]{0,63}$`)
 
 type Options struct {
@@ -60,6 +60,7 @@ type App struct {
 	// last called off, per workspace (builtin.mu).
 	sweptEpoch        map[string]string
 	cleanupSettingsMu sync.Mutex
+	installMu         sync.Mutex
 	mu, authMu        sync.Mutex
 	viewerMu          sync.Mutex
 	attempts          map[string]attempts
@@ -72,6 +73,9 @@ type App struct {
 	labels            labelCache
 }
 type wizard struct {
+	Simple            bool
+	TestStarted       time.Time
+	TestPosted        bool
 	CredentialVersion uint64
 	mu                sync.Mutex
 	Platform          string
@@ -116,6 +120,9 @@ type workspaceRow struct {
 	CSRF                                                     string
 }
 type page struct {
+	Simple                                                       bool
+	Rule                                                         *simpleRuleView
+	Try                                                          *simpleTryView
 	Title, Kind, Body, CSRF, Error, Storage, Workspace, Reaction string
 	AfterArchive, Platform, DeleteNote                           string
 	Step, Steps                                                  int
@@ -382,8 +389,8 @@ func (a *App) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case r.URL.Path == "/logs/":
 		a.logsPage(w, r, csrf)
 	case r.URL.Path == "/" && r.Method == "GET":
-		if len(a.Manager.List()) == 0 {
-			a.startPage(w, csrf)
+		if len(a.Manager.List()) == 0 && !a.existingConfig {
+			a.setup(w, r, id, csrf)
 		} else {
 			a.dashboard(w, r, csrf, false)
 		}
@@ -455,7 +462,7 @@ func (a *App) render(w http.ResponseWriter, p page) {
 		w.Header().Set("Content-Security-Policy", "default-src 'self'; img-src 'self' "+p.ImageOrigins+"; script-src 'self'; style-src 'self'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'")
 	}
 	if a.opts.Dev {
-		t, e := template.ParseFiles("internal/web/templates/admin.html")
+		t, e := template.New("admin.html").Funcs(simpleTemplateFuncs()).ParseFiles("internal/web/templates/admin.html")
 		if e == nil {
 			_ = t.ExecuteTemplate(w, "admin", p)
 			return
@@ -618,9 +625,23 @@ func (a *App) persist(id string, z *wizard) {
 	_, _ = a.db.Exec("INSERT OR REPLACE INTO setup_sessions(id,platform,step,data,expires) VALUES(?,?,?,?,?)", id, z.Platform, z.Step, string(data), time.Now().Add(time.Hour).Unix())
 }
 func (a *App) setup(w http.ResponseWriter, r *http.Request, id, csrf string) {
-	if r.URL.Path == "/setup/" && r.Method == "GET" {
-		a.startPage(w, csrf)
-		return
+	if (r.URL.Path == "/setup/" || r.URL.Path == "/") && r.Method == "GET" {
+		var available []pluginapi.Plugin
+		for _, p := range pluginapi.Plugins() {
+			if p.Manifest().APIVersion == pluginapi.APIVersion && len(p.SetupFlow()) > 0 {
+				available = append(available, p)
+			}
+		}
+		if len(available) != 1 {
+			a.startPage(w, csrf)
+			return
+		}
+		if r.Form == nil {
+			r.Form = url.Values{}
+		}
+		r.Form.Set("platform", available[0].Manifest().ID)
+		r.URL.Path = "/setup/start"
+		r.Method = "POST"
 	}
 	if r.URL.Path == "/setup/start" && r.Method == "POST" {
 		p, ok := pluginapi.Lookup(r.FormValue("platform"))
@@ -629,6 +650,7 @@ func (a *App) setup(w http.ResponseWriter, r *http.Request, id, csrf string) {
 			return
 		}
 		z := &wizard{Platform: p.Manifest().ID, Data: pluginapi.SetupState{}, Credentials: pluginapi.Credentials{}, Started: time.Now()}
+		_, z.Simple = p.(pluginapi.SimpleSetup)
 		z.References = map[string]string{}
 		var cs struct {
 			Properties map[string]struct {
@@ -677,6 +699,14 @@ func (a *App) setup(w http.ResponseWriter, r *http.Request, id, csrf string) {
 		return
 	}
 	steps := wizardSteps(p)
+	if z.Simple && len(steps) > 1 {
+		steps = steps[:1]
+	}
+	if z.Simple && z.Step > 0 {
+		if a.simpleSetup(w, r, id, csrf, z, p) {
+			return
+		}
+	}
 	runHook := func(hook func(context.Context, pluginapi.SetupState, json.RawMessage, pluginapi.Env) (pluginapi.StepResult, error), input json.RawMessage) (pluginapi.StepResult, error) {
 		// A timed-out, noncooperative plugin must not retain mutable wizard maps.
 		state := pluginapi.SetupState{}
@@ -706,9 +736,6 @@ func (a *App) setup(w http.ResponseWriter, r *http.Request, id, csrf string) {
 		return
 	}
 	if r.URL.Path == "/setup/finish" && r.Method == "POST" {
-		if a.offerCleanupStep(w, r, csrf, z, p) {
-			return
-		}
 		a.mu.Lock()
 		if a.wizards[id] == z {
 			delete(a.wizards, id)
@@ -766,6 +793,9 @@ func (a *App) setup(w http.ResponseWriter, r *http.Request, id, csrf string) {
 			case step.Run != nil:
 				result, e = runHook(step.Run, input)
 			}
+			if z.Simple {
+				result = simpleConnectionResult(result)
+			}
 			if !tested && e == nil && result.OK {
 				e = z.merge(result.Data)
 				if e == nil {
@@ -797,7 +827,10 @@ func (a *App) setup(w http.ResponseWriter, r *http.Request, id, csrf string) {
 			e = prepareErr
 		}
 		parts, copies := stepBody(step.Body, step.Copy)
-		pg := page{Title: step.Title, Kind: "step", Body: step.Body, BodyParts: parts, CSRF: csrf, Step: z.Step + 1, Steps: len(steps) + 2, Links: mergeLinks(step.Links, prepared.Links, result.Links), Copy: copies, Fields: schemaFields(step.Schema), CanBack: z.Step > 0, Skip: step.Skip, CanTest: step.Test != nil, CredentialSlots: step.CredentialSlots}
+		pg := page{Simple: z.Simple, Title: step.Title, Kind: "step", Body: step.Body, BodyParts: parts, CSRF: csrf, Step: z.Step + 1, Steps: len(steps) + 2, Links: mergeLinks(step.Links, prepared.Links, result.Links), Copy: copies, Fields: schemaFields(step.Schema), CanBack: z.Step > 0, Skip: step.Skip, CanTest: step.Test != nil, CredentialSlots: step.CredentialSlots}
+		if z.Simple {
+			pg.Steps = 3
+		}
 		pg.CredentialAvailable = map[string]bool{}
 		for _, slot := range step.CredentialSlots {
 			pg.CredentialAvailable[slot.Key] = z.Credentials[slot.Key] != ""
@@ -813,12 +846,19 @@ func (a *App) setup(w http.ResponseWriter, r *http.Request, id, csrf string) {
 		if z.Step == 0 {
 			if pg.Perms = help.permissions(p); pg.Perms != nil {
 				pg.Perms.Open = len(step.CredentialSlots) == 0
+				if z.Simple {
+					pg.Perms.Simple = true
+					pg.Perms.Copy = pg.Copy
+					pg.Copy = nil
+				}
 			}
 		}
 		pg.Messages = append(pg.Messages, prepared.Messages...)
 		pg.Messages = append(pg.Messages, result.Messages...)
 		if r.Method == "POST" {
-			pg.Checks = result.Checks
+			if !z.Simple {
+				pg.Checks = result.Checks
+			}
 			pg.Tested = tested
 		}
 		if e != nil {

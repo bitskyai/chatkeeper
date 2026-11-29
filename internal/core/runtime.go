@@ -56,6 +56,7 @@ type Runtime struct {
 	watermarks                        map[string]time.Time
 	lastFull                          time.Time
 	lastPoll                          time.Time
+	setupPollUntil                    time.Time
 	checks                            chan checkRequest
 	archives                          chan archiveRequest
 	activity                          []Activity
@@ -84,6 +85,19 @@ func New(ws pluginapi.Workspace, p pluginapi.Plugin, env pluginapi.Env, store st
 	return &Runtime{Workspace: ws, Plugin: p, Env: env, Store: store, Queue: NewQueue(1024), HookTimeout: 30 * time.Second, StopTimeout: 10 * time.Second, Backoff: 5 * time.Second, marked: map[pluginapi.Key]bool{}, failures: map[pluginapi.Key]string{}, gaps: map[pluginapi.Key][]pluginapi.Gap{}, active: map[string]bool{}, names: map[string]string{}, watermarks: map[string]time.Time{}, checks: make(chan checkRequest), archives: make(chan archiveRequest)}
 }
 func (r *Runtime) Health() Health { r.mu.RLock(); defer r.mu.RUnlock(); return r.health }
+
+// SetSetupPolling leases five-second checks while the test page sends heartbeats.
+// A zero deadline ends the lease immediately; normal polling remains unchanged.
+func (r *Runtime) SetSetupPolling(until time.Time) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.setupPollUntil = until
+}
+func (r *Runtime) setupPolling() bool {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	return !r.setupPollUntil.IsZero() && time.Now().Before(r.setupPollUntil)
+}
 
 // NameTTL is how long cached channel names are trusted before a refresh, so a
 // renamed channel shows its new name within the hour even without an event.
@@ -857,6 +871,8 @@ func (r *Runtime) runOnce(ctx context.Context) error {
 		interval = 120 * time.Second
 	}
 	ticker := time.NewTicker(interval)
+	setupTicker := time.NewTicker(5 * time.Second)
+	defer setupTicker.Stop()
 	defer ticker.Stop()
 	r.Queue.Push(pluginapi.Event{Kind: "backfill"})
 	// One consumer owns mutable capture state. Timer enqueueing stays responsive to floods.
@@ -865,6 +881,10 @@ func (r *Runtime) runOnce(ctx context.Context) error {
 			select {
 			case <-child.Done():
 				return
+			case <-setupTicker.C:
+				if r.setupPolling() {
+					r.Queue.Push(pluginapi.Event{Kind: "backfill"})
+				}
 			case <-ticker.C:
 				r.Queue.Push(pluginapi.Event{Kind: "backfill"})
 			}

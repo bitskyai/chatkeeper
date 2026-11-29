@@ -66,7 +66,8 @@ const createBody = `Create the ChatKeeper app in Slack, then paste its two token
 In Slack: pick your workspace → Next → Create → Install to Workspace → Allow.
 On OAuth & Permissions, copy the Bot User OAuth Token and User OAuth Token. Paste them together or one at a time, in any order. Your token lets ChatKeeper delete messages; Continue needs only ChatKeeper's token. Without your token ChatKeeper saves threads but can't delete them.
 
-If Slack shows a different screen, choose Paste a manifest, Continue, switch to YAML and paste the manifest below.`
+If Slack shows Request to install, your workspace needs an admin to approve new apps. This page keeps your place; come back when it is approved.
+For a different screen, open the app manifest under What will ChatKeeper be able to do?, choose Paste a manifest, Continue, switch to YAML and paste it.`
 
 // Slack has no API that creates app-level tokens (apps.manifest.create returns
 // only the app id and OAuth credentials), so this step guides the user through
@@ -188,7 +189,7 @@ func validateBot(ctx context.Context, _ pluginapi.SetupState, _ json.RawMessage,
 	if len(missing) > 0 {
 		return pluginapi.StepResult{Checks: checks, Messages: []string{"Missing scopes: " + strings.Join(missing, ", ") + ". Add these bot permissions in OAuth & Permissions, then reinstall the app."}}, nil
 	}
-	data := map[string]any{"team_id": doc["team_id"]}
+	data := map[string]any{"team_id": doc["team_id"], "team_name": doc["team"]}
 	if appID != "" {
 		data["app_id"] = appID
 	}
@@ -485,9 +486,18 @@ func setupChannels(ctx context.Context, _ pluginapi.SetupState, in json.RawMessa
 				}
 				label := "#" + str(ch["name"])
 				if !members[cid] {
-					label += " — invite the bot: /invite @ChatKeeper"
+					if ch["is_private"] == true {
+						label += " — /invite @ChatKeeper"
+					}
 				}
-				all[cid] = pluginapi.Choice{ID: cid, Label: label}
+				group := "public"
+				if ch["is_private"] == true {
+					group = "private"
+				}
+				if members[cid] {
+					group = "member"
+				}
+				all[cid] = pluginapi.Choice{ID: cid, Label: label, Group: group}
 			}
 			cursor, e = nextCursor(doc)
 			if e != nil {
@@ -526,6 +536,12 @@ func setupChannels(ctx context.Context, _ pluginapi.SetupState, in json.RawMessa
 				return pluginapi.StepResult{Choices: choices, Messages: []string{"Choose All invited channels alone"}}, nil
 			}
 			return pluginapi.StepResult{OK: true, Data: json.RawMessage(`{"channels":"auto"}`)}, nil
+		}
+		if !members[id] && all[id].Group == "public" {
+			if _, err := postJSON(ctx, c, "conversations.join", map[string]any{"channel": id}); err != nil {
+				return pluginapi.StepResult{Choices: choices, Messages: []string{"Could not join the selected channel. Try again or invite ChatKeeper."}}, nil
+			}
+			members[id] = true
 		}
 		if !members[id] {
 			return pluginapi.StepResult{Choices: choices, Messages: []string{"Invite the bot to the selected channel: /invite @ChatKeeper, then try again."}}, nil

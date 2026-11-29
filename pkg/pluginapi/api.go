@@ -407,6 +407,7 @@ type CredentialSlot struct {
 // Level is none, own, or all. Note and Fix are safe to show to the user.
 type DeleteAccess struct {
 	Level     string
+	Name      string
 	Who       Identity
 	Note, Fix string
 }
@@ -641,4 +642,13 @@ func (e *CleanupError) Error() string { return e.Reason }
 // CleanupBoundary validates source-specific workspace identity offline.
 type CleanupBoundary interface {
 	CleanupBoundary(Workspace, ArchiveManifest) string
+}
+
+// SimpleSetup supplies platform-specific choices for the three-screen setup.
+// Rule input uses channels and reactions; returned Data is validated setup state.
+// Choices use Group "member" for joined channels, "public" for joinable channels.
+type SimpleSetup interface {
+	SetupRule(context.Context, SetupState, json.RawMessage, Env) (StepResult, error)
+	SetupPeople(context.Context, SetupState, Env) ([]Choice, error)
+	PostTestThread(context.Context, Workspace, Env, string) error
 }

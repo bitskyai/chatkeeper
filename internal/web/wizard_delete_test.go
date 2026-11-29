@@ -3,6 +3,7 @@
 package web_test
 
 import (
+	"fmt"
 	"net/http"
 	"net/http/cookiejar"
 	"net/http/httptest"
@@ -26,10 +27,14 @@ func TestWizardDeleteConsentAndDefaults(t *testing.T) {
 	for _, tc := range []struct {
 		name, user, choice string
 		deletes            bool
+		admin              bool
+		optout             bool
 	}{
-		{"keep this on", "xoxp-synthetic-user", "delete", true},
-		{"archive only", "xoxp-synthetic-user", "keep", false},
-		{"no user token", "", "delete", false},
+		{"keep this on", "xoxp-synthetic-user", "delete", true, false, false},
+		{"admin", "xoxp-synthetic-user", "delete", true, true, false},
+		{"optional steps off", "xoxp-synthetic-user", "delete", true, true, true},
+		{"archive only", "xoxp-synthetic-user", "keep", false, false, false},
+		{"no user token", "", "delete", false, false, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			fake := slacktest.New(t)
@@ -43,7 +48,7 @@ func TestWizardDeleteConsentAndDefaults(t *testing.T) {
 				_, _ = w.Write([]byte(`{"ok":true,"team_id":"TFIXTURE","team":"Fixture","user_id":"UBOT","user":"fixturebot","bot_id":"BFIXTURE"}`))
 			}
 			fake.Overrides["users.info"] = func(w http.ResponseWriter, r *http.Request) {
-				_, _ = w.Write([]byte(`{"ok":true,"user":{"id":"UOWNER","name":"owner","is_admin":false}}`))
+				fmt.Fprintf(w, `{"ok":true,"user":{"id":"UOWNER","name":"owner","is_admin":%t}}`, tc.admin)
 			}
 			home := t.TempDir()
 			cfgPath := filepath.Join(home, "config.yaml")
@@ -64,29 +69,35 @@ func TestWizardDeleteConsentAndDefaults(t *testing.T) {
 				form.Set("cleanup_token", tc.user)
 			}
 			c.do("POST", "/setup/step", form)
-			c.expect("Choose channels")
-			c.do("POST", "/setup/step", url.Values{"channels": {"CFIXTURE"}})
-			c.expect("Choose reactions", `value="file_cabinet" checked`)
-			c.do("POST", "/setup/step", url.Values{"reactions": {"file_cabinet"}, "match": {"any"}})
-			c.do("POST", "/setup/step", nil)
-			c.expect("Where should we save your threads?", "Threads you mark will be deleted from Slack one minute after they are archived.", "Keep this on", "Archive only")
+			c.expect("Your rule", "More options")
 			if tc.user == "" && !strings.Contains(c.body, "can't delete them") {
 				t.Fatal("no notice that nothing can be deleted without the user's token")
 			}
-			c.do("POST", "/setup/step", url.Values{"workspace": {"fixture"}, "storage": {filepath.Join(home, "data", "fixture")}, "after_archive": {tc.choice}})
+			save := url.Values{"workspace": {"fixture"}, "storage": {filepath.Join(home, "data", "fixture")}, "after_archive": {tc.choice}, "save_file": {"on"}, "notify": {"on"}, "marker": {"on"}}
+			if tc.optout {
+				save.Del("save_file")
+				save.Del("notify")
+				save.Del("marker")
+				save.Set("minutes", "10")
+			}
+			c.do("POST", "/setup/step", save)
 			cfg, e := config.Load(cfgPath, false)
 			if e != nil || len(cfg.Workspaces) != 1 {
 				t.Fatal(e)
 			}
 			ws := cfg.Workspaces[0].Workspace
 			wf := ws.Workflow
-			if wf.Delete.Enabled != tc.deletes || ws.Cleanup.Enabled != tc.deletes || !wf.SaveFile.Enabled || !wf.Notify.Enabled || wf.Notify.Reaction != "inbox_tray" {
+			if wf.Delete.Enabled != tc.deletes || ws.Cleanup.Enabled != tc.deletes || wf.SaveFile.Enabled == tc.optout || wf.Notify.Enabled == tc.optout || wf.Notify.Reaction != "inbox_tray" {
 				t.Fatalf("defaults: %+v %+v", wf, ws.Cleanup)
 			}
 			if tc.user != "" && (ws.Trigger.Who != "owner" || ws.Trigger.Owners[0] != "UOWNER") {
 				t.Fatal("the installer is not the owner", ws.Trigger)
 			}
-			if tc.deletes && (wf.Delete.Undo.Minutes() != 1 || wf.Delete.Marker == "" || ws.Cleanup.AllowOthers || ws.CleanupApproval().Owners[0] != "UOWNER") {
+			wantMinutes := float64(1)
+			if tc.optout {
+				wantMinutes = 10
+			}
+			if tc.deletes && (wf.Delete.Undo.Minutes() != wantMinutes || (wf.Delete.Marker == "") != tc.optout || ws.Cleanup.AllowOthers != tc.admin || ws.CleanupApproval().Owners[0] != "UOWNER") {
 				t.Fatalf("delete defaults: %+v %+v", wf.Delete, ws.Cleanup)
 			}
 		})

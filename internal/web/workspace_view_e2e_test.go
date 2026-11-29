@@ -102,7 +102,9 @@ func TestBrowserWorkspaceView(t *testing.T) {
 			capture("settings-card", "#workspace-fixture")
 
 			// Check now runs in the background and the panel refreshes itself.
-			run(chromedp.Click(chromedp.CSS(`#workspace-fixture form[action="/settings/check"] button`)), has("Check now results"), has("What this means"), has("How capture works now"))
+			run(chromedp.Evaluate[chromedp.Void](`window.checkSwaps = 0; document.addEventListener('htmx:afterSwap', e => { if (e.detail.target.id === 'check-fixture') window.checkSwaps++; });`),
+				chromedp.Click(chromedp.CSS(`#workspace-fixture form[action="/settings/check"] button`)),
+				chromedp.Poll[chromedp.Void](`window.checkSwaps > 0 && !document.querySelector('#check-fixture .running') && document.querySelector('#check-fixture').innerText.includes('Check now results')`), has("What this means"), has("How capture works now"))
 			body = text()
 			if strings.Contains(body, "still running") {
 				t.Error("check panel stayed stale")
@@ -110,7 +112,7 @@ func TestBrowserWorkspaceView(t *testing.T) {
 			if !strings.Contains(body, "#fixture · app is a member · ") {
 				t.Error("check panel lacks the channel step", body)
 			}
-			capture("check-now", "#check-fixture")
+			capture("check-now", "main")
 
 			// Dashboard shows the same card.
 			run(chromedp.Navigate(server.URL+"/"), has("Recent runs"), has("#fixture · Release notes"))

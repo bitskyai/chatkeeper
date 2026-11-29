@@ -128,8 +128,7 @@ func TestBrowserHelpPopovers(t *testing.T) {
 		_, e := cdp.Call(ctx, target, page.AddScriptToEvaluateOnNewDocument, page.AddScriptToEvaluateOnNewDocumentParams{Source: `document.addEventListener('securitypolicyviolation', () => sessionStorage.setItem('csp', String(+(sessionStorage.getItem('csp') || 0) + 1)))`})
 		return e
 	}))
-	run(chromedp.Navigate(a.LaunchURL(server.URL)), title("What would you like to connect?"))
-	nav("form:has(input[value=slack]) button", "Connect Slack")
+	run(chromedp.Navigate(a.LaunchURL(server.URL)), title("Connect Slack"))
 	run(chromedp.Poll[chromedp.Void](`document.querySelector('details.perms[open]') === null`), chromedp.Click(chromedp.CSS("details.perms > summary")))
 	if artifacts != "" {
 		var b []byte
@@ -277,27 +276,14 @@ func TestBrowserHelpPopovers(t *testing.T) {
 		away()
 	}
 
-	// Continue directly from the single paste box to channels.
+	// The compact flow keeps help on Connect, with permissions collapsed.
 	run(chromedp.Evaluate[chromedp.Void](`document.querySelector('#token-paste').value = "xoxb-synthetic"; document.querySelector('#token-paste').dispatchEvent(new Event('input'));`))
 	run(chromedp.Poll[chromedp.Void](`!document.querySelector('button[value="continue"]').disabled`))
-	nav("main .actions button[type=submit]:last-of-type", "Choose channels")
-	for n, k := range keys() {
-		if k == "invite_bot" && !shot[k] {
-			shot[k] = true
-			x, y := center("#" + nthToggle(t, ctx, n))
-			run(chromedp.MouseEvent(chromedp.MouseMoved, x, y))
-			want(n, true, "hover "+k)
-			shoot(n, "help-"+k)
-			away()
-		}
-	}
-	if !shot["invite_bot"] {
-		t.Fatal("channels step lacks invite help")
-	}
-
-	// Phone width: tap opens a bottom sheet that fits the screen.
+	nav("main .actions button[type=submit]:last-of-type", "Your rule")
+	nav(`button[formaction="/setup/back"]`, "Connect Slack")
 	run(chromedp.EmulateViewport(390, 844, chromedp.EmulateMobile, chromedp.EmulateTouch))
-	run(chromedp.Reload(), title("Choose channels"))
+	run(chromedp.Reload(), title("Connect Slack"))
+	run(chromedp.Click(chromedp.CSS("details.perms > summary")))
 	run(chromedp.Click(chromedp.CSS(`[data-help] .help-toggle`)))
 	want(0, true, "tap on phone")
 	var sheet bool
@@ -305,7 +291,7 @@ func TestBrowserHelpPopovers(t *testing.T) {
 	if !sheet {
 		t.Fatal("phone popover must fit the screen")
 	}
-	shoot(0, "help-phone-invite_bot")
+	shoot(0, "help-phone-connect")
 
 	var violations int
 	run(browserEvaluate(`+(sessionStorage.getItem('csp') || 0)`, &violations))

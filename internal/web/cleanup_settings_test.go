@@ -427,23 +427,42 @@ func TestBrowserCleanupCredentialSteps(t *testing.T) {
 	if e != nil || inside || !strings.Contains(text, "User OAuth Token") || !strings.Contains(text, "xoxp-") {
 		t.Fatal(e, inside, text)
 	}
-	// Pasted bot token while deleting others is on.
-	e = chromedp.Do(ctx, chromedp.Click(`input[name="owners"][value="UOWNER"]`), chromedp.SetValue(`input[name="cleanup_token"]`, "xoxb-synthetic-browser"), chromedp.Click(`button[value="test"]`), chromedp.WaitVisible(`[role="alert"]`), browserCapture(&errText, chromedp.Text(`[role="alert"]`)))
+	// Wait for each response before querying its replacement document.
+	testCredential := func() {
+		t.Helper()
+		if _, err := chromedp.RunResponse(ctx, chromedp.Click(`button[value="test"]`)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	e = chromedp.Do(ctx, chromedp.Click(`input[name="owners"][value="UOWNER"]`), chromedp.SetValue(`input[name="cleanup_token"]`, "xoxb-synthetic-browser"))
+	if e != nil {
+		t.Fatal(e)
+	}
+	testCredential()
+	e = chromedp.Do(ctx, chromedp.WaitVisible(`[role="alert"]`), browserEvaluate(`document.querySelector('[role="alert"]').innerText`, &errText))
 	if e != nil || !strings.Contains(errText, "You pasted a Bot User OAuth Token (xoxb-).") || strings.Contains(errText, "synthetic-browser") {
 		t.Fatal(e, errText)
 	}
-	// Save a bot token, then test blank with others on.
-	e = chromedp.Do(ctx, chromedp.Click(`input[name="allow_others"]`), chromedp.SetValue(`input[name="cleanup_token"]`, "xoxb-synthetic-browser"), chromedp.Click(`button[value="test"]`), chromedp.WaitVisible(`[role="status"]`),
-		chromedp.Click(`input[name="allow_others"]`), chromedp.Click(`button[value="test"]`), chromedp.WaitVisible(`[role="alert"]`), browserCapture(&errText, chromedp.Text(`[role="alert"]`)), browserCapture(&saved, chromedp.Text(`p.saved-credential`)))
+	e = chromedp.Do(ctx, chromedp.Click(`input[name="allow_others"]`), chromedp.SetValue(`input[name="cleanup_token"]`, "xoxb-synthetic-browser"))
+	if e != nil {
+		t.Fatal(e)
+	}
+	testCredential()
+	e = chromedp.Do(ctx, chromedp.WaitVisible(`[role="status"]`), chromedp.Click(`input[name="allow_others"]`))
+	if e != nil {
+		t.Fatal(e)
+	}
+	testCredential()
+	e = chromedp.Do(ctx, chromedp.WaitVisible(`[role="alert"]`), browserEvaluate(`document.querySelector('[role="alert"]').innerText`, &errText), browserEvaluate(`document.querySelector('p.saved-credential').innerText`, &saved))
 	if e != nil || !strings.Contains(errText, "No new token pasted — tested the saved bot token (xoxb-).") || !strings.Contains(saved, "bot token (xoxb-)") {
 		t.Fatal(e, errText, saved)
 	}
-	// Copy button gives feedback.
-	var label string
-	e = chromedp.Do(ctx, chromedp.Click(`ol.cred-steps button[data-copy]`), browserCapture(&label, chromedp.Text(`ol.cred-steps button[data-copy]`)))
-	if e != nil || label == "Copy" {
-		t.Fatal(e, label)
+	// Clipboard completion is asynchronous; wait for its visible feedback.
+	e = chromedp.Do(ctx, chromedp.Click(`ol.cred-steps button[data-copy]`), chromedp.Poll[chromedp.Void](`['Copied ✓', 'Selected · press Ctrl/⌘+C'].includes(document.querySelector('ol.cred-steps button[data-copy]').textContent)`))
+	if e != nil {
+		t.Fatal(e)
 	}
+
 }
 
 func TestCleanupRotationKeepsSetupCredentialReference(t *testing.T) {

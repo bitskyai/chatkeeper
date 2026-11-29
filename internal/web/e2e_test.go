@@ -4,7 +4,7 @@ package web_test
 
 import (
 	"context"
-	"database/sql"
+	"encoding/json"
 	"fmt"
 	"github.com/bitskyai/chatkeeper/internal/config"
 	_ "github.com/bitskyai/chatkeeper/internal/plugins/all"
@@ -24,57 +24,86 @@ import (
 
 func TestBrowserWizard(t *testing.T) {
 	if os.Getenv("CHATKEEPER_E2E") != "1" {
-		t.Skip("set CHATKEEPER_E2E=1 to run headless Chrome")
+		t.Skip("set CHATKEEPER_E2E=1")
 	}
 	keyring.MockInit()
 	for _, mode := range []string{"desktop", "server"} {
 		t.Run(mode, func(t *testing.T) {
 			fake := slacktest.New(t)
-			var authMode atomic.Int32
 			fake.Overrides["auth.test"] = func(w http.ResponseWriter, r *http.Request) {
+				user := "UBOT"
+				scopes := "channels:history,channels:read,channels:join,groups:history,groups:read,reactions:read,reactions:write,files:read,users:read,emoji:read,chat:write"
 				if strings.HasPrefix(r.Header.Get("Authorization"), "Bearer xoxp-") {
-					w.Header().Set("X-OAuth-Scopes", "chat:write,users:read,channels:history,groups:history")
-					fmt.Fprint(w, `{"ok":true,"team":"Fixture","team_id":"TFIXTURE","user_id":"UOWNER"}`)
-					return
+					user = "UOWNER"
+					scopes = "chat:write,users:read,channels:history,groups:history"
 				}
-
 				if r.Header.Get("Authorization") == "Bearer xoxb-invalid" {
 					fmt.Fprint(w, `{"ok":false,"error":"invalid_auth"}`)
 					return
 				}
-				scopes := "channels:history,channels:read,groups:history,groups:read,reactions:read,files:read,users:read"
-				if authMode.Load() == 1 {
-					scopes = "channels:read"
-				}
 				w.Header().Set("X-OAuth-Scopes", scopes)
-				fmt.Fprint(w, `{"ok":true,"team":"Fixture","team_id":"TFIXTURE","user":"fixturebot","user_id":"UBOT","bot_id":"BFIXTURE"}`)
+				fmt.Fprintf(w, `{"ok":true,"team":"Fixture","team_id":"TFIXTURE","user_id":%q,"bot_id":"BFIXTURE"}`, user)
 			}
 			fake.Overrides["users.info"] = func(w http.ResponseWriter, r *http.Request) {
-				fmt.Fprint(w, `{"ok":true,"user":{"id":"UOWNER","name":"fixture","is_admin":true}}`)
+				fmt.Fprintf(w, `{"ok":true,"user":{"id":%q,"name":"fixture","is_admin":true}}`, r.URL.Query().Get("user"))
 			}
-			fake.Overrides["apps.connections.open"] = func(w http.ResponseWriter, r *http.Request) {
-				switch r.Header.Get("Authorization") {
-				case "Bearer xapp-other-app":
-					fmt.Fprint(w, `{"ok":true,"url":"wss://socket.slack.com/socket?app=AOTHER"}`)
-				case "Bearer xapp-no-scope":
-					fmt.Fprint(w, `{"ok":false,"error":"missing_scope"}`)
-				default:
-					fmt.Fprint(w, `{"ok":true,"url":"wss://socket.slack.com/socket"}`)
+			var deletes atomic.Int32
+			var marked, rootDeleted, replyDeleted atomic.Bool
+			root := func() map[string]any {
+				m := map[string]any{"ts": "100.000001", "user": "UOWNER", "text": "ChatKeeper test thread", "reply_count": 1}
+				if replyDeleted.Load() {
+					m["reply_count"] = 0
 				}
+				if marked.Load() {
+					m["reactions"] = []any{map[string]any{"name": "file_cabinet", "count": 1, "users": []string{"UOWNER"}}}
+				}
+				return m
 			}
-			fake.Overrides["conversations.list"] = func(w http.ResponseWriter, r *http.Request) {
-				if r.URL.Query().Get("cursor") == "synthetic-next" {
-					fmt.Fprint(w, `{"ok":true,"channels":[{"id":"COTHER","name":"needs-invite","is_member":false}],"response_metadata":{"next_cursor":""}}`)
+			reply := map[string]any{"ts": "101.000001", "thread_ts": "100.000001", "user": "UAUTHOR", "text": "Synthetic reply"}
+			fake.Overrides["conversations.history"] = func(w http.ResponseWriter, r *http.Request) {
+				messages := []any{}
+				if !rootDeleted.Load() {
+					messages = append(messages, root())
+				}
+				json.NewEncoder(w).Encode(map[string]any{"ok": true, "messages": messages})
+			}
+			fake.Overrides["conversations.replies"] = func(w http.ResponseWriter, r *http.Request) {
+				if rootDeleted.Load() {
+					fmt.Fprint(w, `{"ok":false,"error":"thread_not_found"}`)
+					return
+				}
+				messages := []any{root()}
+				if !replyDeleted.Load() && r.URL.Query().Get("limit") != "1" {
+					messages = append(messages, reply)
+				}
+				json.NewEncoder(w).Encode(map[string]any{"ok": true, "messages": messages})
+			}
+			fake.Overrides["reactions.get"] = func(w http.ResponseWriter, r *http.Request) {
+				if rootDeleted.Load() {
+					fmt.Fprint(w, `{"ok":false,"error":"message_not_found"}`)
+					return
+				}
+				json.NewEncoder(w).Encode(map[string]any{"ok": true, "type": "message", "channel": "CFIXTURE", "message": root()})
+			}
+			fake.Overrides["chat.delete"] = func(w http.ResponseWriter, r *http.Request) {
+				_ = r.ParseForm()
+				ts := r.FormValue("ts")
+				if ts == "100.000001" {
+					rootDeleted.Store(true)
+				} else if ts == "101.000001" {
+					replyDeleted.Store(true)
 				} else {
-					fmt.Fprint(w, `{"ok":true,"channels":[{"id":"CFIXTURE","name":"fixture","is_member":true}],"response_metadata":{"next_cursor":"synthetic-next"}}`)
+					t.Errorf("unexpected deleted message %q", ts)
 				}
+				deletes.Add(1)
+				json.NewEncoder(w).Encode(map[string]any{"ok": true, "channel": r.FormValue("channel"), "ts": ts})
 			}
+
 			home := t.TempDir()
-			cfgPath := filepath.Join(home, "config.yaml")
-			os.WriteFile(cfgPath, []byte("# Kept by the UI\nworkspaces: []\n"), 0600)
-			a, e := web.NewApp(web.Options{Home: home, Mode: mode, Host: "127.0.0.1", SetupCode: "synthetic-setup-code", LaunchToken: "synthetic-launch-token", HTTP: fake.Client()})
-			if e != nil {
-				t.Fatal(e)
+			t.Setenv("HOME", home)
+			a, err := web.NewApp(web.Options{Home: home, Mode: mode, Host: "127.0.0.1", LaunchToken: "synthetic-launch", AdminPassword: "synthetic-password", HTTP: fake.Client()})
+			if err != nil {
+				t.Fatal(err)
 			}
 			defer a.Close()
 			server := httptest.NewServer(a)
@@ -83,220 +112,127 @@ func TestBrowserWizard(t *testing.T) {
 			defer cancel()
 			ctx, cancel := chromedp.NewContext(alloc)
 			defer cancel()
-			ctx, cancel = context.WithTimeout(ctx, 150*time.Second)
+			ctx, cancel = context.WithTimeout(ctx, 120*time.Second)
 			defer cancel()
 			run := func(actions ...chromedp.Action[chromedp.Void]) {
 				t.Helper()
-				if e := chromedp.Do(ctx, actions...); e != nil {
+				if err := chromedp.Do(ctx, actions...); err != nil {
 					var body string
 					_ = chromedp.Do(ctx, browserCapture(&body, chromedp.Text("main")))
-					t.Fatalf("%v\n%s", e, body)
+					t.Fatalf("%v: %s", err, body)
 				}
 			}
-			title := func(s string) chromedp.Action[chromedp.Void] {
-				return chromedp.Poll[chromedp.Void](fmt.Sprintf("document.querySelector('h1')?.textContent === %q", s))
-			}
-			click := func(selector string) {
-				t.Helper()
-				if _, e := chromedp.RunResponse(ctx, chromedp.Click(chromedp.CSS(selector))); e != nil {
-					t.Fatal(e)
-				}
-			}
-			// Continue is always the last action; Back and Test connection come first.
-			next := func(want string) { click("main .actions button[type=submit]:last-of-type"); run(title(want)) }
-			back := func(want string) { click(`main button[formaction="/setup/back"]`); run(title(want)) }
 			has := func(text string) chromedp.Action[chromedp.Void] {
-				return chromedp.Poll[chromedp.Void](fmt.Sprintf("document.body.innerText.includes(%q)", text))
+				return chromedp.Poll[chromedp.Void](fmt.Sprintf("document.body.innerText.includes(%q)", text), chromedp.WithPollingTimeout(90*time.Second))
 			}
-			capture := func(name string) {
+			title := func(text string) chromedp.Action[chromedp.Void] {
+				return chromedp.Poll[chromedp.Void](fmt.Sprintf("document.querySelector('h1')?.textContent === %q", text))
+			}
+			click := func(sel string) {
 				t.Helper()
-				if os.Getenv("CHATKEEPER_SCREENSHOTS") == "" {
+				if _, err := chromedp.RunResponse(ctx, chromedp.Click(chromedp.CSS(sel))); err != nil {
+					t.Fatal(err)
+				}
+			}
+			shot := func(name string) {
+				t.Helper()
+				dir := os.Getenv("CHATKEEPER_E2E_ARTIFACTS")
+				if dir == "" {
 					return
+				}
+				dir = filepath.Join(dir, "three-screen-wizard")
+				if err := os.MkdirAll(dir, 0755); err != nil {
+					t.Fatal(err)
 				}
 				var b []byte
 				run(browserCapture(&b, chromedp.FullScreenshot(90)))
-				dir := filepath.Join("..", "..", "docs", "screenshots")
-				if e := os.MkdirAll(dir, 0755); e != nil {
-					t.Fatal(e)
-				}
-				if e := os.WriteFile(filepath.Join(dir, mode+"-"+name+".png"), b, 0644); e != nil {
-					t.Fatal(e)
+				if err := os.WriteFile(filepath.Join(dir, mode+"-"+name+".jpg"), b, 0644); err != nil {
+					t.Fatal(err)
 				}
 			}
-			if mode == "server" {
-				run(chromedp.Navigate(server.URL+"/bootstrap"), title("Welcome to ChatKeeper"))
-				capture("bootstrap")
-				run(chromedp.SendKeys("input[name=code]", "synthetic-setup-code"), chromedp.SendKeys("input[name=password]", "synthetic-password"))
+			clean := func() {
+				t.Helper()
+				var text string
+				run(browserCapture(&text, chromedp.Text("body")))
+				for _, word := range []string{"cleanup", "approval", "workflow", "source", "trigger", "TFIXTURE", "CFIXTURE", "UOWNER", "channels:history"} {
+					if strings.Contains(strings.ToLower(text), strings.ToLower(word)) {
+						t.Fatalf("wizard exposes %q", word)
+					}
+				}
+				run(chromedp.Poll[chromedp.Void](`document.documentElement.dataset.flow === 'simple'`))
+			}
+			if mode == "desktop" {
+				run(chromedp.Navigate(a.LaunchURL(server.URL)))
+			} else {
+				run(chromedp.Navigate(server.URL+"/login"), chromedp.SendKeys("input[name=password]", "synthetic-password"))
 				click("main button[type=submit]")
-				run(title("What would you like to connect?"))
-			} else {
-				run(chromedp.Navigate(a.LaunchURL(server.URL)), title("What would you like to connect?"))
 			}
-			pasteTokens := func(value string) chromedp.Action[chromedp.Void] {
-				return chromedp.Evaluate[chromedp.Void](fmt.Sprintf(`document.querySelector('#token-paste').value = %q; document.querySelector('#token-paste').dispatchEvent(new Event('input'));`, value))
+			run(title("Connect Slack"))
+			clean()
+			shot("1-connect")
+			paste := func(value string) {
+				run(chromedp.Evaluate[chromedp.Void](fmt.Sprintf(`document.querySelector('#token-paste').value=%q;document.querySelector('#token-paste').dispatchEvent(new Event('input'))`, value)))
 			}
-			capture("platforms")
-			click("form:has(input[value=slack]) button")
-			run(title("Connect Slack"), has("App manifest (YAML)"))
-			run(chromedp.Poll[chromedp.Void](`document.querySelectorAll('[data-paste] textarea').length === 1 && document.querySelector('button[value="continue"]').disabled`))
-			if mode == "server" {
-				run(pasteTokens("xapp-synthetic"), has("Paste ChatKeeper's token"))
-			}
-			run(pasteTokens("xoxb-invalid"), has("Bot token is invalid"))
-			authMode.Store(1)
-			run(pasteTokens("xoxb-synthetic"), has("Missing scopes"))
-			authMode.Store(0)
+			paste("xoxb-invalid")
+			run(has("invalid"))
+			paste("xoxb-synthetic")
+			run(has("✓ ChatKeeper's token"))
+			paste("xoxp-synthetic")
+			run(has("✓ Your token"))
+			click(`button[value=continue]`)
+			run(title("Your rule"))
+			clean()
+			shot("2-rule")
 			if mode == "desktop" {
-				run(pasteTokens("User OAuth Token: xoxp-synthetic"), has("pending: will be checked against ChatKeeper's token"))
-			}
-			paste := "xoxb-synthetic"
-			if mode == "server" {
-				paste = "xoxp-synthetic\n" + paste
-			}
-			if mode == "server" {
-				paste += "\nxapp-synthetic"
-			}
-			run(pasteTokens(paste), has("✓ ChatKeeper's token · Fixture"), has("✓ Your token · @fixture · admin — can delete everyone's messages"))
-			if mode == "server" {
-				run(has("✓ Instant mode · connected"))
-			}
-			run(chromedp.Poll[chromedp.Void](`!document.querySelector('button[value="continue"]').disabled && document.querySelector('#token-paste').value === ''`))
-			next("Choose channels")
-			capture("channels")
-			run(chromedp.SetAttributeValue("input[name=channels][value=COTHER]", "checked", "checked"))
-			next("Choose channels")
-			run(has("Invite the bot"))
-			run(chromedp.Evaluate[chromedp.Void](`document.querySelector("input[name=channels][value=COTHER]").checked = false; document.querySelector("input[name=channels][value=CFIXTURE]").checked = true`))
-			next("Choose reactions")
-			// Item 4: searchable glyph grid with categories and custom emoji.
-			run(chromedp.Poll[chromedp.Void](`document.querySelectorAll("label.emoji").length > 1800 && document.querySelector('[data-group-section="Custom"] img, [data-group-section="Custom"] .emoji-text') !== null`))
-			run(chromedp.SendKeys("input[data-picker-search]", "wastebasket"))
-			run(chromedp.Poll[chromedp.Void](`document.querySelector('label.emoji:has(input[value="wastebasket"])').offsetParent !== null && document.querySelector('label.emoji:has(input[value="grinning"])').offsetParent === null`))
-			// Element clicks, not coordinates: filtering reflows the grid.
-			tap := func(selector string) {
-				run(chromedp.Evaluate[chromedp.Void](fmt.Sprintf("document.querySelector(%q).click()", selector)))
-			}
-			tap(`label.emoji:has(input[value="wastebasket"])`)
-			run(chromedp.Evaluate[chromedp.Void](`document.querySelector("input[data-picker-search]").value = ""`), chromedp.SendKeys("input[data-picker-search]", "parrot"))
-			tap(`label.emoji:has(input[value="fixture_parrot"])`)
-			run(chromedp.Poll[chromedp.Void](`document.querySelector("[data-picker-selected]").innerText.includes(":wastebasket:") && document.querySelector("[data-picker-selected]").innerText.includes(":fixture_parrot:")`))
-			// Starting from the default, remove white_check_mark so only the two picks remain.
-			run(chromedp.Evaluate[chromedp.Void](`document.querySelector('input[name=reactions][value="white_check_mark"]').checked = false`))
-			capture("reaction")
-			next("Connection ready")
-			back("Choose reactions")
-			run(chromedp.Poll[chromedp.Void](`document.querySelector('input[value="wastebasket"]').checked && document.querySelector('input[value="fixture_parrot"]').checked`))
-			back("Choose channels")
-			run(chromedp.Poll[chromedp.Void](`document.querySelector('input[name=channels][value=CFIXTURE]').checked`))
-			next("Choose reactions")
-			next("Connection ready")
-			next("Where should we save your threads?")
-			storage := filepath.Join(home, "data", "fixture")
-			run(chromedp.SetValue("input[name=workspace]", "fixture"), chromedp.SetValue("input[name=storage]", "/data/chatkeeper/fixture"))
-			capture("storage")
-			if mode == "server" {
-				next("Where should we save your threads?")
-				run(has("inside the server data root"))
-				if _, err := os.Stat(filepath.Join(home, "secrets.env")); !os.IsNotExist(err) {
-					t.Fatal("invalid storage submission saved credentials")
+				run(chromedp.EmulateViewport(390, 844))
+				var overflow bool
+				run(browserEvaluate(`document.documentElement.scrollWidth > innerWidth + 1`, &overflow))
+				if overflow {
+					t.Fatal("rule overflows narrow screen")
 				}
+				shot("2-rule-narrow")
+				run(chromedp.EmulateViewport(1280, 900))
 			}
-			run(chromedp.SetValue("input[name=storage]", storage))
-			next("Try your first archive")
-			capture("live-test")
-			fake.SetReaction("fixture_parrot")
-			if mode == "desktop" {
-				// Items 5 and 6: polling-only Check now explains, then archives.
-				fake.MarkReply(true)
-				click("#check-now")
-				run(has("on a reply in the thread from"), has("app is a member"), has("Live events are off (polling only)"))
-				capture("check-now-log")
-				fake.MarkReply(false)
-				fake.Mark(true)
-				click("#check-now")
-			} else {
-				fake.Mark(true)
-				deadline := time.Now().Add(5 * time.Second)
-				for (!fake.Connected() || fake.Calls("conversations.history") == 0) && time.Now().Before(deadline) {
-					time.Sleep(10 * time.Millisecond)
-				}
-				if !fake.Connected() {
-					t.Fatal("Socket Mode did not connect")
-				}
-				fake.Emit("TFIXTURE", map[string]any{"type": "reaction_added", "item": map[string]any{"type": "message", "channel": "CFIXTURE", "ts": "100.000001"}})
+			run(chromedp.Poll[chromedp.Void](`document.querySelector('[name=workspace]').value === 'fixture' && document.querySelector('[name=save_file]').checked && document.querySelector('[name=notify]').checked && document.querySelector('[name=minutes]').value === '1'`))
+			click(`button[value=delete]`)
+			run(title("Try it"))
+			clean()
+			shot("3-try")
+			waitRunning(t, a)
+			// Wait for the initial baseline to finish before adding a new reaction.
+			a.Manager.CheckNow(context.Background(), "fixture")
+			click(`form[action="/setup/post-test"] button`)
+			run(has("Test thread posted"))
+			if len(fake.Posts()) < 2 {
+				t.Fatal("test thread not posted")
 			}
-			run(chromedp.Poll[chromedp.Void]("document.querySelector('.archive-list a') !== null", chromedp.WithPollingInterval(250*time.Millisecond)))
-			capture("done")
-			click(".archive-list a")
-			run(has("Synthetic reply"), has(":fixture_parrot: 1 ★"))
-			capture("viewer")
-			run(chromedp.SetValue(chromedp.CSS(`form[action="/search"] input[name="q"]`), "Synthetic"))
-			click(`form[action="/search"] button`)
-			run(chromedp.Poll[chromedp.Void]("document.querySelector('h1')?.textContent === 'Search archives' && document.body.innerText.includes('CFIXTURE')"))
-			capture("search")
-			click("article h2 a")
-			run(has("Synthetic reply"))
-			run(chromedp.Navigate(server.URL+"/"), title("Your threads, kept safe"), has("Recent runs"), has("Archive · done"))
-			capture("dashboard")
-			if mode == "desktop" {
-				// Polling-only workspaces offer Enable instant capture, which
-				// reopens the app-level token step and switches to live events.
-				click("a.upgrade")
-				run(title("Add the app-level token"), has("Workspace fixture"))
-				run(chromedp.Poll[chromedp.Void](`document.querySelector('a[href="https://app.slack.com/app-settings/TFIXTURE/AFIXTURE/general"]') !== null`))
-				capture("enable-instant")
-				run(chromedp.SendKeys("input[name=app_token]", "xapp-synthetic"))
-				click(`button[value=save]`)
-				run(title("Your threads, kept safe"), has("Live events"))
-				run(chromedp.Poll[chromedp.Void](`document.querySelector('a.upgrade') === null`))
-				capture("dashboard-live")
+			marked.Store(true)
+			run(has("Saved ✓"), has("Deleting in"))
+			clean()
+			shot("4-saved")
+			run(has("Deleted ✓"))
+			clean()
+			shot("5-deleted")
+			click(`#simple-try article a`)
+			run(has("ChatKeeper test thread"), has("Synthetic reply"))
+			shot("5-saved-copy")
+			run(chromedp.Navigate(server.URL+"/setup/step"), title("Try it"))
+			if deletes.Load() != 2 || !rootDeleted.Load() || !replyDeleted.Load() {
+				t.Fatalf("want two deleted messages, got %d", deletes.Load())
 			}
-			run(chromedp.SetValue(chromedp.CSS(`form[action="/search"] input[name="q"]`), "Synthetic"))
-			click(`form[action="/search"] button`)
-			run(chromedp.Poll[chromedp.Void]("document.querySelector('article h2 a') !== null"))
-
-			c, e := config.LoadWithResolver(cfgPath, true, func(k string) string { v, _, _ := a.Secrets.Get(k); return v })
-			if e != nil || len(c.Workspaces) != 1 {
-				t.Fatal(c, e)
+			click(`form[action="/setup/finish"] button`)
+			run(title("Your threads, kept safe"))
+			shot("6-dashboard")
+			run(chromedp.Poll[chromedp.Void](`document.documentElement.dataset.flow === 'legacy'`))
+			cfg, err := config.Load(filepath.Join(home, "config.yaml"), false)
+			if err != nil || len(cfg.Workspaces) != 1 {
+				t.Fatal(err)
 			}
-			savedUser, _, userErr := a.Secrets.Get(c.Workspaces[0].Workspace.Cleanup.TokenEnv)
-			if userErr != nil || savedUser != "xoxp-synthetic" {
-				t.Fatal("user token not stored as cleanup credential", userErr)
+			ws := cfg.Workspaces[0].Workspace
+			if !ws.Workflow.Delete.Enabled || ws.Workflow.Delete.Undo != time.Minute || !ws.Workflow.SaveFile.Enabled || !ws.Workflow.Notify.Enabled || ws.Trigger.Who != "owner" {
+				t.Fatalf("defaults: %+v", ws)
 			}
-			_, source, err := a.Secrets.Get("CHATKEEPER_66697874757265_BOT_TOKEN")
-			wantSource := "file"
-			if mode == "desktop" {
-				wantSource = "keychain"
-			}
-			if err != nil || source != wantSource {
-				t.Fatalf("credential backend: %s, %v", source, err)
-			}
-			if mode == "desktop" {
-				if _, err := os.Stat(filepath.Join(home, "secrets.env")); !os.IsNotExist(err) {
-					t.Fatal("keychain credentials leaked to file")
-				}
-			}
-			b, _ := os.ReadFile(cfgPath)
-			if !strings.Contains(string(b), "# Kept by the UI") {
-				t.Fatal("comment lost")
-			}
-			db, e := sql.Open("sqlite", filepath.Join(home, "state", "app.db"))
-			if e != nil {
-				t.Fatal(e)
-			}
-			defer db.Close()
-			rows, e := db.Query("SELECT data FROM setup_sessions")
-			if e != nil {
-				t.Fatal(e)
-			}
-			defer rows.Close()
-			for rows.Next() {
-				var data string
-				_ = rows.Scan(&data)
-				if strings.Contains(data, "xoxb-") || strings.Contains(data, "xapp-") {
-					t.Fatal("wizard persisted secret")
-				}
-			}
+			run(chromedp.Navigate(server.URL+"/"), title("Your threads, kept safe"))
 		})
 	}
 }

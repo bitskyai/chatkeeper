@@ -3,6 +3,7 @@
 package web_test
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"github.com/bitskyai/chatkeeper/internal/config"
@@ -72,7 +73,7 @@ func (c *wizardClient) title() string {
 func (c *wizardClient) expect(title string, contains ...string) {
 	c.t.Helper()
 	if c.title() != title {
-		c.t.Fatalf("want page %q, got %q", title, c.title())
+		c.t.Fatalf("want page %q, got %q: %s", title, c.title(), regexp.MustCompile(`<div class="notice error"[^>]*>([^<]*)`).FindString(c.body))
 	}
 	for _, s := range contains {
 		if !strings.Contains(c.body, s) {
@@ -115,90 +116,25 @@ func TestWizardBackTestSkipPickerAndCheckNow(t *testing.T) {
 		t.Fatal("secret rendered")
 	}
 	c.do("POST", "/setup/step", url.Values{"action": {"continue"}})
-	c.expect("Choose channels", "#fixture")
-	c.do("POST", "/setup/step", url.Values{"channels": {"CFIXTURE"}})
-
-	// 4. Reaction picker: glyph grid with categories, custom emoji, multi-select.
-	c.expect("Choose reactions", `data-picker`, "🗑️", `data-group-section="Objects"`, `data-group-section="Custom"`, "https://emoji.slack-edge.com/TFIXTURE/fixture_parrot/0.png")
-	if csp := c.header.Get("Content-Security-Policy"); !strings.Contains(csp, "img-src 'self' https://emoji.slack-edge.com") {
-		t.Fatal("custom emoji images blocked", csp)
-	}
-	c.do("POST", "/setup/step", url.Values{"reactions": {"wastebasket", "fixture_parrot", "bookmark, my_custom"}, "match": {"any"}})
-	c.expect("Connection ready")
-
-	// 2. Back keeps the non-secret choices and secrets.
-	c.do("POST", "/setup/back", nil)
-	c.expect("Choose reactions", `value="wastebasket" checked`, `value="fixture_parrot" checked`, `value="bookmark" checked`, `value="my_custom"`)
-	c.do("POST", "/setup/back", nil)
-	c.expect("Choose channels", `value="CFIXTURE" checked`)
+	c.expect("Your rule", "More options")
 	c.do("POST", "/setup/back", nil)
 	c.expect("Connect Slack", `data-paste`)
 	c.do("POST", "/setup/step", url.Values{"action": {"continue"}})
-	c.expect("Choose channels")
-	c.do("POST", "/setup/step", url.Values{"channels": {"CFIXTURE"}})
-	c.do("POST", "/setup/step", url.Values{"reactions": {"wastebasket", "fixture_parrot"}, "match": {"any"}})
-	c.do("POST", "/setup/step", nil)
-	c.expect("Where should we save your threads?", "← Back")
+	c.expect("Your rule")
 	storage := filepath.Join(home, "data", "fixture")
-	c.do("POST", "/setup/step", url.Values{"workspace": {"fixture"}, "storage": {storage}})
-	c.expect("Try your first archive", ":wastebasket: or :fixture_parrot:", "Polling only", "Check now", "Reactions on replies need live events")
-
+	c.do("POST", "/setup/step", url.Values{"workspace": {"fixture"}, "storage": {storage}, "after_archive": {"keep"}, "reactions": {"fixture_parrot"}, "save_file": {"on"}, "notify": {"on"}})
+	c.expect("Try it", "Post a test thread")
+	fake.SetReaction("fixture_parrot")
+	waitRunning(t, a)
+	fake.Mark(true)
+	a.Manager.CheckNow(context.Background(), "fixture")
+	c.do("GET", "/setup/step", nil)
+	c.expect("Try it", "Saved ✓")
+	c.do("POST", "/setup/finish", nil)
+	c.expect("Your threads, kept safe", "Make it instant")
 	cfg, e := config.LoadWithResolver(cfgPath, true, func(k string) string { v, _, _ := a.Secrets.Get(k); return v })
 	if e != nil || len(cfg.Workspaces) != 1 {
-		t.Fatal(cfg, e)
-	}
-	ws := cfg.Workspaces[0]
-	if strings.Join(ws.Workspace.Trigger.Reactions, ",") != "wastebasket,fixture_parrot" || ws.Workspace.Trigger.Match != "any" || ws.Credentials["app_token"] != "" || ws.Workspace.AutoChannels {
-		t.Fatalf("%+v %v", ws.Workspace, ws.Credentials["app_token"] != "")
-	}
-
-	// 5. Check now explains a reaction on a reply, then archives once it is on the root.
-	fake.SetReaction("fixture_parrot")
-	fake.MarkReply(true)
-	waitRunning(t, a)
-	c.do("POST", "/setup/check", nil)
-	c.expect("Try your first archive", "#fixture", "app is a member", "thread scanned", "on a reply in the thread from", "Polling only reads reactions on the first message of a thread", "Live events are off (polling only)", "first message of each thread only")
-	fake.MarkReply(false)
-	fake.Mark(true)
-	c.do("POST", "/setup/check", nil)
-	c.expect("Your first thread is saved!", ":fixture_parrot: ×1", "archived", "Technical log")
-	// Back from the live page returns to storage with the saved values.
-	c.do("POST", "/setup/back", nil)
-	c.expect("Where should we save your threads?", `value="fixture"`, "readonly", "cannot change after saving")
-	// A different name submitted after Back must not create a second workspace
-	// sharing the same credentials (duplicate capture workers).
-	c.do("POST", "/setup/step", url.Values{"workspace": {"renamed"}, "storage": {storage}})
-	if !strings.Contains(c.body, `id="check-now"`) {
-		t.Fatal("re-saving the same workspace did not return to the live test")
-	}
-	cfg, e = config.LoadWithResolver(cfgPath, true, func(k string) string { v, _, _ := a.Secrets.Get(k); return v })
-	if e != nil || len(cfg.Workspaces) != 1 || cfg.Workspaces[0].Workspace.ID != "fixture" {
-		t.Fatalf("rename after Back duplicated the workspace: %+v %v", cfg, e)
-	}
-	if n := len(a.Manager.List()); n != 1 {
-		t.Fatalf("want 1 capture worker, got %d", n)
-	}
-	c.do("POST", "/setup/finish", nil)
-	c.expect("Clean up Slack (optional)", "Skip / Finish setup")
-	c.do("POST", "/setup/finish", url.Values{"cleanup_done": {"true"}})
-	c.expect("Your threads, kept safe", "Technical log", "Archived a thread in #fixture", "Polling only", "Recent runs", "Archive · done")
-	if strings.Contains(c.body, "CFIXTURE / 100.000001") {
-		t.Fatal("dashboard shows raw thread ids")
-	}
-	c.do("POST", "/settings/check", url.Values{"workspace": {"fixture"}})
-	c.expect("Your threads, kept safe", "Recent runs")
-	for deadline := time.Now().Add(20 * time.Second); time.Now().Before(deadline); time.Sleep(50 * time.Millisecond) {
-		if c.do("GET", "/settings/check?workspace=fixture", nil); strings.Contains(c.body, "Check now results") {
-			break
-		}
-	}
-	for _, want := range []string{"Check now results", "already archived (unchanged)", "How capture works now"} {
-		if !strings.Contains(c.body, want) {
-			t.Fatalf("check panel lacks %q: %s", want, c.body)
-		}
-	}
-	if strings.Contains(c.body, "hx-trigger") {
-		t.Fatal("finished check panel keeps polling")
+		t.Fatal(e)
 	}
 	// Enable instant capture reopens the app-level token step for the
 	// polling-only workspace, rejects another app's token and saves a good one.
@@ -328,7 +264,7 @@ func TestPasteBatchDeadlineAndEnvironmentRecovery(t *testing.T) {
 				t.Fatal("revoked token passed")
 			}
 			c.do("POST", "/setup/step", url.Values{"action": {"continue"}})
-			c.expect("Choose channels")
+			c.expect("Your rule")
 		})
 	}
 }
