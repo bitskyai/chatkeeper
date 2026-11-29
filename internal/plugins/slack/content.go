@@ -7,6 +7,7 @@ import (
 	"github.com/bitskyai/chatkeeper/pkg/pluginapi"
 	"net/url"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -119,7 +120,7 @@ func invalid(format string, args ...any) error {
 // Content extracts bounded text and explicit files. Preview media is retained raw,
 // but never interpreted as a resource to fetch or embed.
 func Content(message pluginapi.Message) ([]map[string]any, []string, error) {
-	files, texts, _, _, e := extract(message)
+	files, texts, _, e := extract(message)
 	return files, texts, e
 }
 
@@ -127,78 +128,238 @@ func Content(message pluginapi.Message) ([]map[string]any, []string, error) {
 // reads the same whether it is rendered from its blocks or from its text.
 var escape = strings.NewReplacer("&", "&amp;", "<", "&lt;", ">", "&gt;")
 
-// angled matches the bracketed forms of message text: links, mentions,
-// channels and broadcasts, each with an optional label.
-var angled = regexp.MustCompile(`<([^<>|]+)\|([^<>]*)>`)
-
-// styleRuns match one styled run written with message-text marks, one
-// pattern per mark: the mark follows the start, a space or an opening
-// bracket, encloses text that neither starts nor ends with a space or that
-// mark, and the same mark is followed by the end, a space or punctuation.
-var styleRuns = func() []*regexp.Regexp {
-	var out []*regexp.Regexp
-	for _, mark := range []string{`\*`, `_`, `~`, "`"} {
-		out = append(out, regexp.MustCompile(`(^|[\s(\[{"'])`+mark+`([^\s`+mark+`](?:[^`+mark+`]*[^\s`+mark+`])?)`+mark+`([\s.,;:!?)\]}"']|$)`))
-	}
-	return out
-}()
-
-var unescape = strings.NewReplacer("&lt;", "<", "&gt;", ">", "&amp;", "&")
-
-// normal reduces a text to what it says, for comparing a plain copy with what
-// is already shown. Spacing, escaping, the stale label of a mention, channel
-// or broadcast and a link label repeating its address never count. With
-// styled set, the marks the message text writes for bold, italic, strike and
-// code do not count either: rich text carries those as styles, not characters.
-func normal(s string, styled bool) string {
-	s = angled.ReplaceAllStringFunc(s, func(token string) string {
-		hit := angled.FindStringSubmatch(token)
-		if strings.ContainsAny(hit[1][:1], "@#!") || hit[1] == hit[2] {
-			return "<" + hit[1] + ">"
-		}
-		return token
-	})
-	s = unescape.Replace(s)
-	if styled {
-		// Only a mark that opens and closes a styled run at word edges is
-		// dropped (*bold*, _italic_, ~strike~, `code`). A mark inside a word,
-		// an address or a token stays, so /a_b and /ab never compare equal.
-		for changed := true; changed; {
-			changed = false
-			for _, run := range styleRuns {
-				if next := run.ReplaceAllString(s, "$1$2$3"); next != s {
-					s, changed = next, true
-				}
-			}
-		}
-	}
-	return strings.Join(strings.Fields(s), " ")
-}
-
-// covered reports whether a plain copy says nothing beyond the shown pieces:
-// it equals, once normal, all of them together or one of them whole. It is
-// never matched inside a piece or word by word.
-func covered(plain string, pieces []string, styled bool) bool {
-	want := normal(plain, styled)
-	if want == normal(strings.Join(pieces, "\n"), styled) {
+// repeats reports whether a plain copy is, character for character, a piece
+// already shown or all of the pieces together. Only spacing at its two ends
+// is disregarded; a copy that differs in any other way is not a repeat.
+func repeats(plain string, pieces []string) bool {
+	plain = strings.TrimSpace(plain)
+	if plain == strings.TrimSpace(strings.Join(pieces, "\n")) {
 		return true
 	}
 	for _, piece := range pieces {
-		if want == normal(piece, styled) {
+		if plain == strings.TrimSpace(piece) {
 			return true
 		}
 	}
 	return false
 }
 
+// written returns the message text that is kept beside rich text blocks:
+// bold as *x*, italic as _x_, strike as ~x~, code as `x`, links, mentions,
+// emoji and dates as their tokens, lists, quotes and preformatted text as
+// their lines. It reports false for anything it does not know how to write
+// exactly: a block that is not rich text, an unknown run, an unexpected
+// shape, a field it does not know. It guesses nothing and passes over
+// nothing, so a text equal to it says all that the blocks say.
+func written(m pluginapi.Message) (string, bool) {
+	blocks, ok := m["blocks"].([]any)
+	if !ok || len(blocks) == 0 || len(blocks) > maxList {
+		return "", false
+	}
+	var parts []string
+	for _, v := range blocks {
+		block, _ := v.(map[string]any)
+		elements, ok := block["elements"].([]any)
+		if str(block["type"]) != "rich_text" || !ok || len(elements) > maxList || !only(block, "type", "block_id", "elements") {
+			return "", false
+		}
+		for _, v := range elements {
+			n, _ := v.(map[string]any)
+			kind := str(n["type"])
+			if !only(n, "type", "elements", "style", "indent", "offset", "border", "language") {
+				return "", false
+			}
+			switch kind {
+			case "rich_text_section", "rich_text_preformatted", "rich_text_quote":
+				line, ok := writtenRuns(n, kind != "rich_text_preformatted")
+				if !ok {
+					return "", false
+				}
+				switch kind {
+				case "rich_text_preformatted":
+					line = "```" + line + "```"
+				case "rich_text_quote":
+					line = "&gt; " + strings.ReplaceAll(line, "\n", "\n&gt; ")
+				}
+				parts = append(parts, line)
+			case "rich_text_list":
+				items, ok := n["elements"].([]any)
+				if !ok || len(items) > maxList {
+					return "", false
+				}
+				indent, offset := int64(0), int64(0)
+				if v, has := n["indent"]; has {
+					if indent, ok = integer(v); !ok || indent < 0 || indent > maxContentDepth {
+						return "", false
+					}
+				}
+				if v, has := n["offset"]; has {
+					if offset, ok = integer(v); !ok || offset < 0 {
+						return "", false
+					}
+				}
+				for i, item := range items {
+					m, _ := item.(map[string]any)
+					if str(m["type"]) != "rich_text_section" || !only(m, "type", "elements") {
+						return "", false
+					}
+					line, ok := writtenRuns(m, true)
+					if !ok {
+						return "", false
+					}
+					var mark string
+					switch {
+					case n["style"] == "bullet":
+						mark = []string{"•", "◦", "▪︎"}[indent%3] + " "
+					case n["style"] == "ordered" && indent == 0:
+						mark = strconv.FormatInt(offset+int64(i)+1, 10) + ". "
+					default:
+						// Nested numbering is lettered; it is not guessed here.
+						return "", false
+					}
+					parts = append(parts, strings.Repeat("    ", int(indent))+mark+line)
+				}
+			default:
+				return "", false
+			}
+		}
+	}
+	return strings.Join(parts, "\n"), true
+}
+
+// writtenRuns writes the runs of one rich text line. With styled unset, as in
+// preformatted text, the runs carry no style marks.
+func writtenRuns(n map[string]any, styled bool) (string, bool) {
+	runs, ok := n["elements"].([]any)
+	if !ok || len(runs) > maxList {
+		return "", false
+	}
+	var line strings.Builder
+	for _, run := range runs {
+		m, _ := run.(map[string]any)
+		text, isText := m["text"].(string)
+		if _, has := m["text"]; has && !isText {
+			return "", false
+		}
+		fields := map[string][]string{"text": {"text"}, "link": {"url", "text", "unsafe"}, "emoji": {"name", "unicode", "skin_tone"}, "user": {"user_id"}, "channel": {"channel_id"}, "usergroup": {"usergroup_id"}, "broadcast": {"range"}, "date": {"timestamp", "format", "url", "fallback"}}
+		if !only(m, append([]string{"type", "style"}, fields[str(m["type"])]...)...) {
+			return "", false
+		}
+		var s string
+		switch str(m["type"]) {
+		case "text":
+			if !isText {
+				return "", false
+			}
+			s = escape.Replace(text)
+		case "link":
+			address, _ := m["url"].(string)
+			if address == "" {
+				return "", false
+			}
+			s = "<" + escape.Replace(address) + ">"
+			if text != "" && text != address {
+				s = "<" + escape.Replace(address) + "|" + escape.Replace(text) + ">"
+			}
+		case "emoji":
+			name := str(m["name"])
+			if name == "" || strings.ContainsAny(name, ": \t\n&<>") {
+				return "", false
+			}
+			s = ":" + name + ":"
+			if v, has := m["skin_tone"]; has {
+				tone, ok := integer(v)
+				if !ok || tone < 2 || tone > 6 {
+					return "", false
+				}
+				s += ":skin-tone-" + strconv.FormatInt(tone, 10) + ":"
+			}
+		case "user":
+			if !id(m["user_id"], "user") {
+				return "", false
+			}
+			s = "<@" + str(m["user_id"]) + ">"
+		case "channel":
+			if !id(m["channel_id"], "channel") {
+				return "", false
+			}
+			s = "<#" + str(m["channel_id"]) + ">"
+		case "usergroup":
+			if !usergroupPattern.MatchString(str(m["usergroup_id"])) {
+				return "", false
+			}
+			s = "<!subteam^" + str(m["usergroup_id"]) + ">"
+		case "broadcast":
+			scope := str(m["range"])
+			if scope != "here" && scope != "channel" && scope != "everyone" {
+				return "", false
+			}
+			s = "<!" + scope + ">"
+		case "date":
+			stamp, ok := integer(m["timestamp"])
+			format, _ := m["format"].(string)
+			fallback, _ := m["fallback"].(string)
+			if !ok || stamp < 0 || format == "" || fallback == "" || strings.ContainsAny(format+fallback, "^|") {
+				return "", false
+			}
+			s = "<!date^" + strconv.FormatInt(stamp, 10) + "^" + escape.Replace(format)
+			if v, has := m["url"]; has {
+				address, _ := v.(string)
+				if address == "" || strings.ContainsAny(address, "^|") {
+					return "", false
+				}
+				s += "^" + escape.Replace(address)
+			}
+			s += "|" + escape.Replace(fallback) + ">"
+		default:
+			return "", false
+		}
+		if v, has := m["style"]; has {
+			style, ok := v.(map[string]any)
+			if !ok {
+				return "", false
+			}
+			// Marks enclose the words; spacing at the ends of a run stays
+			// outside them. Code is innermost, bold outermost.
+			core := s
+			if isText && str(m["type"]) == "text" {
+				core = strings.TrimSpace(s)
+			}
+			at := strings.Index(s, core)
+			before, after := s[:at], s[at+len(core):]
+			for _, mark := range [][2]string{{"code", "`"}, {"strike", "~"}, {"italic", "_"}, {"bold", "*"}} {
+				on, isBool := style[mark[0]].(bool)
+				if _, has := style[mark[0]]; has && !isBool {
+					return "", false
+				}
+				if on && styled && core != "" {
+					core = mark[1] + core + mark[1]
+				}
+			}
+			s = before + core + after
+		}
+		line.WriteString(s)
+	}
+	return line.String(), true
+}
+
+// only reports whether a map has no fields beyond the named ones.
+func only(m map[string]any, names ...string) bool {
+	for k := range m {
+		if !slices.Contains(names, k) {
+			return false
+		}
+	}
+	return true
+}
+
+var usergroupPattern = regexp.MustCompile(`^S[A-Z0-9]+$`)
+
 // extract is Content that also reports how many of the texts came from the
-// message's own blocks (the rest come from its attachments), and whether
-// those blocks are nothing but rich text read in full, run by run.
-func extract(message pluginapi.Message) ([]map[string]any, []string, int, bool, error) {
+// message's own blocks (the rest come from its attachments).
+func extract(message pluginapi.Message) ([]map[string]any, []string, int, error) {
 	files := []map[string]any{}
 	var texts []string
-	// odd is set by anything that is not rich text read run by run.
-	odd := false
 	budget := maxContentNodes
 	spend := func(depth int) error {
 		budget--
@@ -260,9 +421,6 @@ func extract(message pluginapi.Message) ([]map[string]any, []string, int, bool, 
 		if e != nil {
 			return "", nil, e
 		}
-		if all, _ := n["elements"].([]any); len(all) != len(runs) {
-			odd = true
-		}
 		var line strings.Builder
 		var rest []string
 		for _, run := range runs {
@@ -309,7 +467,6 @@ func extract(message pluginapi.Message) ([]map[string]any, []string, int, bool, 
 			}
 			// Any other run, or one with an unexpected shape, is read like
 			// every other element and its texts follow the line.
-			odd = true
 			outer := texts
 			texts = nil
 			e = visit(run, depth+1)
@@ -336,15 +493,9 @@ func extract(message pluginapi.Message) ([]map[string]any, []string, int, bool, 
 		n, ok := v.(map[string]any)
 		if !ok {
 			// Scalars inside element lists carry no renderable structure.
-			odd = odd || v != nil
 			return nil
 		}
 		kind, _ := n["type"].(string)
-		switch kind {
-		case "rich_text", "rich_text_section", "rich_text_preformatted", "rich_text_quote", "rich_text_list":
-		default:
-			odd = true
-		}
 		switch kind {
 		case "rich_text_section", "rich_text_preformatted", "rich_text_quote":
 			line, rest, e := inline(n, depth)
@@ -372,13 +523,9 @@ func extract(message pluginapi.Message) ([]map[string]any, []string, int, bool, 
 				indent = 0
 			}
 			offset, _ := integer(n["offset"])
-			if all, _ := n["elements"].([]any); len(all) != len(items) {
-				odd = true
-			}
 			for i, item := range items {
 				m, _ := item.(map[string]any)
 				if str(m["type"]) != "rich_text_section" {
-					odd = true
 					if e = visit(item, depth+1); e != nil {
 						return e
 					}
@@ -416,7 +563,7 @@ func extract(message pluginapi.Message) ([]map[string]any, []string, int, bool, 
 			}
 			return nil
 		case "usergroup":
-			if regexp.MustCompile(`^S[A-Z0-9]+$`).MatchString(str(n["usergroup_id"])) {
+			if usergroupPattern.MatchString(str(n["usergroup_id"])) {
 				texts = append(texts, "@"+str(n["usergroup_id"]))
 			}
 			return nil
@@ -506,12 +653,8 @@ func extract(message pluginapi.Message) ([]map[string]any, []string, int, bool, 
 		if e != nil {
 			return e
 		}
-		if all, _ := c["blocks"].([]any); len(all) != len(a) {
-			odd = true
-		}
 		for _, v := range a {
 			if m, ok := v.(map[string]any); !ok || str(m["type"]) == "" {
-				odd = true
 				continue
 			}
 			if e = visit(v, depth); e != nil {
@@ -565,9 +708,9 @@ func extract(message pluginapi.Message) ([]map[string]any, []string, int, bool, 
 				return e
 			}
 			// The fallback is a plain copy of the attachment for clients that
-			// cannot show it. It is left out only when what is shown already
-			// says all of it.
-			if s, _ := m["fallback"].(string); s != "" && !covered(s, texts[before:], false) {
+			// cannot show it. It is left out only when it is exactly a piece
+			// already shown, or exactly all of them.
+			if s, _ := m["fallback"].(string); s != "" && !repeats(s, texts[before:]) {
 				texts = append(texts, s)
 			}
 			if s, _ := m["footer"].(string); s != "" {
@@ -580,16 +723,16 @@ func extract(message pluginapi.Message) ([]map[string]any, []string, int, bool, 
 		return nil
 	}
 	if e := fileList(message); e != nil {
-		return files, texts, 0, false, e
+		return files, texts, 0, e
 	}
 	if e := blocks(message, 0); e != nil {
-		return files, texts, len(texts), false, e
+		return files, texts, len(texts), e
 	}
-	own, rich := len(texts), !odd
+	own := len(texts)
 	if e := attachments(message, 0); e != nil {
-		return files, texts, own, rich, e
+		return files, texts, own, e
 	}
-	return files, texts, own, rich, nil
+	return files, texts, own, nil
 }
 
 var mentionPattern = regexp.MustCompile(`<@([UW][A-Z0-9]+)(?:\|[^<>]*)?>`)
@@ -636,16 +779,24 @@ func (Hooks) Author(_ context.Context, user pluginapi.Message) (string, error) {
 	return Name(user), nil
 }
 
-// Text renders everything a message says. The message text is often only a
-// plain copy of the blocks, kept for notifications, but it is left out only
-// when that is established: every block was read, and the text says the same
-// as what the blocks show. The marks of bold, italic, strike and code are
-// ignored in that comparison only when the blocks are nothing but rich text
-// read in full. In every other case the text is shown, followed by the blocks.
+// Text renders everything a message says and never drops any of it. The
+// message text is always shown, with one exception: when it is, character for
+// character, a piece its blocks already show. The blocks are always shown,
+// with one exception: when they are rich text whose written form is exactly
+// the message text, which then stands for them, style marks included. Only
+// spacing at the two ends of a text is disregarded, never inside it. Anything
+// else shows both the text and the blocks; a repeat is better than a loss.
 func (Hooks) Text(_ context.Context, m pluginapi.Message, users map[string]pluginapi.Message) (string, error) {
-	_, texts, own, rich, e := extract(m)
-	if text := str(m["text"]); text != "" && (e != nil || !covered(text, texts[:own], rich)) {
-		texts = append([]string{text}, texts...)
+	_, texts, own, e := extract(m)
+	if text := str(m["text"]); text != "" {
+		form, ok := written(m)
+		switch {
+		case e == nil && repeats(text, texts[:own]):
+		case e == nil && ok && strings.TrimSpace(text) == strings.TrimSpace(form):
+			texts = append([]string{text}, texts[own:]...)
+		default:
+			texts = append([]string{text}, texts...)
+		}
 	}
 	if e != nil {
 		// Extraction limits affect only this item; preserve any text already found.
