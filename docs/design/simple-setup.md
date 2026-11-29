@@ -405,3 +405,5 @@ PR 1 and PR 2 are independent and carry the two real unknowns (the manifest user
 1. **Default emoji 🗄️ instead of ✅.** I recommend it because delete is now attached. Say so if ✅ must stay; gate 8 still protects old reactions, but habitual ✅ on new threads would delete them.
 2. **Attached files stay in Slack's file store** after the messages are deleted. Removing them needs `files:write` on the user token and new engine work. I left it out; it would be PR 8.
 3. **User-token-only mode** (no bot, no `/invite`, one paste) is possible in principle and would be simpler still, but it is a re-architecture of capture. Not in this plan.
+
+The simple flow must declare `data-flow="simple"` on the root HTML element from its first screen. The usability harness uses this build-provided signal to treat missing simple-flow controls as failures; the existing flow declares `data-flow="legacy"`.

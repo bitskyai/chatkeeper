@@ -204,3 +204,35 @@ jobs:
           go-version: '1.27.x'
           cache-dependency-path: go.sum
       - run: go run golang.org/x/vuln/cmd/govulncheck@v1.10.0 ./...
+
+  usability:
+    name: Usability acceptance (advisory)
+    runs-on: ubuntu-latest
+    continue-on-error: true
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: '1.27.x'
+          cache-dependency-path: go.sum
+      - name: Install headless Chrome
+        run: |
+          curl -fsSLo /tmp/google-chrome.deb https://dl.google.com/linux/direct/google-chrome-stable_current_amd64.deb
+          sudo apt-get update
+          sudo apt-get install -y /tmp/google-chrome.deb
+      - run: CHATKEEPER_E2E=1 go test ./tools/acceptance/usability -run TestBrowser -count=1
+      - name: Run advisory usability acceptance
+        continue-on-error: true
+        run: go run ./tools/acceptance/usability -fake -out acceptance/usability
+        env:
+          TMPDIR: /tmp
+      - name: Upload usability evidence
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: usability-acceptance
+          path: acceptance/usability
+          if-no-files-found: error

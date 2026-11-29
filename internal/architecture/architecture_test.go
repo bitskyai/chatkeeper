@@ -32,12 +32,14 @@ func TestPlatformBoundaries(t *testing.T) {
 			return nil
 		}
 		inside := strings.HasPrefix(rel, "internal/plugins/")
+		// The standalone platform acceptance driver is outside the shipped core.
+		acceptance := strings.HasPrefix(rel, "tools/acceptance/usability/")
 		if strings.HasSuffix(name, ".go") {
 			f, e := parser.ParseFile(token.NewFileSet(), name, nil, 0)
 			if e != nil {
 				return e
 			}
-			if !inside {
+			if !inside && !acceptance {
 				ast.Inspect(f, func(n ast.Node) bool {
 					if id, ok := n.(*ast.Ident); ok && banned.MatchString(id.Name) {
 						t.Errorf("platform identifier outside plugin: %s: %s", rel, id.Name)
@@ -54,13 +56,16 @@ func TestPlatformBoundaries(t *testing.T) {
 			for _, im := range f.Imports {
 				value, _ := strconv.Unquote(im.Path.Value)
 				if strings.Contains(value, "/internal/plugins/") {
+					if acceptance {
+						continue
+					}
 					if strings.HasPrefix(rel, "cmd/") && strings.HasSuffix(value, "/internal/plugins/all") {
 						continue
 					}
 					if strings.HasPrefix(rel, "internal/plugins/all/") {
 						continue
 					}
-					if !inside {
+					if !inside && !acceptance {
 						t.Errorf("plugin import outside composition root: %s", rel)
 					} else {
 						parts := strings.Split(rel, "/")
@@ -78,7 +83,7 @@ func TestPlatformBoundaries(t *testing.T) {
 				}
 			}
 		} else if strings.HasSuffix(name, ".html") || strings.HasSuffix(name, ".js") || strings.HasSuffix(name, ".css") {
-			if !inside {
+			if !inside && !acceptance {
 				b, e := os.ReadFile(name)
 				if e != nil {
 					return e
