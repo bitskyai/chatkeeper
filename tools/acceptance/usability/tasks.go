@@ -5,6 +5,7 @@ package main
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"github.com/bitskyai/chatkeeper/internal/config"
 	"path/filepath"
 	"regexp"
@@ -51,7 +52,10 @@ func (h *harness) tasks() {
 			return "", errors.New("cannot verify dashboard rule facts")
 		}
 		ws := cfg.Workspaces[0].Workspace
-		if !strings.Contains(s, strings.ToLower(ws.Storage)) || (!strings.Contains(s, "🗄") && !strings.Contains(s, "file_cabinet")) {
+		// The folder is named in words; its path is the tooltip.
+		var folder string
+		_ = h.eval(fmt.Sprintf(`[...document.querySelectorAll('[title]')].some(e=>e.title===%q&&/chatkeeper folder/i.test(e.innerText))?'ok':''`, ws.Storage), &folder)
+		if folder != "ok" && !strings.Contains(s, strings.ToLower(ws.Storage)) || (!strings.Contains(s, "🗄") && !strings.Contains(s, "file_cabinet")) {
 			return "", errors.New("dashboard omits actual archive folder or selected reaction")
 		}
 		return "dashboard names who, reaction, channels, destination and delay", nil
