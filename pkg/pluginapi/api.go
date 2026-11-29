@@ -56,9 +56,24 @@ func (w Workspace) CleanupApproval() Trigger {
 	return Trigger{}
 }
 
+// CleanupStep is one numbered instruction for obtaining the deletion
+// credential. Text may mark labels with ** (see HelpText). Copy lists values
+// shown with a Copy button; Help is a HelpTopic key shown as a "?"; Link
+// appends the OAuthURL link to the step.
+type CleanupStep struct {
+	Text string
+	Copy []string
+	Help string
+	Link bool
+}
+
 type CleanupSetup struct {
-	Title, WizardTitle, Instructions, Details, OAuthURL string
-	Members, Reactions                                  []Choice
+	Title, WizardTitle, Details, OAuthURL string
+	// Steps are shown inline while deleting other people's posts is on;
+	// OwnNote is shown instead while it is off.
+	Steps              []CleanupStep
+	OwnNote            string
+	Members, Reactions []Choice
 	// Help lists HelpTopic keys (see SetupGuide); OAuthHelp is the key shown
 	// next to the OAuthURL link.
 	Help      []string
@@ -66,7 +81,16 @@ type CleanupSetup struct {
 }
 type CleanupConfigurator interface {
 	CleanupSetup(context.Context, Workspace, Env) (CleanupSetup, error)
-	TestCleanupCredential(context.Context, Workspace, Env, string, bool) error
+	// TestCleanupCredential verifies token. pasted is false when no new token
+	// was entered and the saved one is being tested, so errors can say so.
+	TestCleanupCredential(ctx context.Context, w Workspace, env Env, token string, others, pasted bool) error
+}
+
+// CleanupCredentialDescriber is implemented by plugins that can name the kind
+// of a stored deletion credential (for example "bot token"). It must
+// never return the token itself.
+type CleanupCredentialDescriber interface {
+	DescribeCleanupCredential(ctx context.Context, w Workspace, env Env, token string) string
 }
 
 type CleanupPolicy struct {

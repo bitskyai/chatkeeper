@@ -330,3 +330,118 @@ func TestFailedConfigPublishRemovesCredential(t *testing.T) {
 		t.Fatal("failed publication orphaned credential")
 	}
 }
+
+func TestCleanupCredentialStepsAndTokenErrors(t *testing.T) {
+	_, _, _, send := cleanupSettingsFixture(t)
+	page := send("GET", "/settings/cleanup?workspace=fixture", nil).Body.String()
+	i := strings.Index(page, `class="cred-steps`)
+	if i < 0 {
+		t.Fatal("no inline steps")
+	}
+	steps := page[i : i+strings.Index(page[i:], `class="own-only"`)]
+	for _, want := range []string{"User Token Scopes", "Reinstall to Workspace", "User OAuth Token", "xoxp-", "Bot User OAuth Token", `data-copy="cred-step-2-copy-1"`, ">chat:write<", ">users:read<", ">channels:history<", ">groups:history<", "app-settings/TFIXTURE/AFIXTURE/oauth", `data-help-key="user_scopes"`, `data-help-key="copy_user_token"`} {
+		if !strings.Contains(steps, want) {
+			t.Fatalf("steps missing %q", want)
+		}
+	}
+	if strings.Contains(page, "Saved") && strings.Contains(page, "leave blank") {
+		t.Fatal("saved label without credential")
+	}
+	csrf := regexp.MustCompile(`name="csrf" value="([^"]+)"`).FindStringSubmatch(page)[1]
+	v := url.Values{"csrf": {csrf}, "workspace": {"fixture"}, "enabled": {"true"}, "reactions": {"wastebasket"}, "owners": {"UOWNER"}, "scope": {"thread"}, "min_age_hours": {"24"}, "every_hours": {"24"}, "allow_others": {"true"}, "cleanup_token": {"xoxb-synthetic-pasted"}, "action": {"test"}}
+	w := send("POST", "/settings/cleanup", v).Body.String()
+	if !strings.Contains(w, "You pasted a Bot User OAuth Token (xoxb-). To delete other people&#39;s messages, paste the User OAuth Token (xoxp-) from the same page.") || strings.Contains(w, "synthetic-pasted") {
+		t.Fatal("pasted bot token error", w)
+	}
+	// Save a bot token for own posts, then test with a blank field and others on.
+	v.Set("allow_others", "")
+	if w := send("POST", "/settings/cleanup", v).Body.String(); !strings.Contains(w, "Credential verified") {
+		t.Fatal(w)
+	}
+	draft := regexp.MustCompile(`name="credential_draft" value="([^"]+)"`).FindStringSubmatch(send("POST", "/settings/cleanup", v).Body.String())[1]
+	v.Set("credential_draft", draft)
+	v.Set("cleanup_token", "")
+	v.Set("action", "save")
+	if r := send("POST", "/settings/cleanup", v); r.Code != 303 {
+		t.Fatal(r.Code)
+	}
+	if p := send("GET", "/settings/cleanup?workspace=fixture", nil).Body.String(); !strings.Contains(p, "Saved: bot token (xoxb-)") || strings.Contains(p, "synthetic") {
+		t.Fatal("saved label", p)
+	}
+	v.Set("allow_others", "true")
+	v.Set("action", "test")
+	v.Set("credential_draft", "")
+	w = send("POST", "/settings/cleanup", v).Body.String()
+	if !strings.Contains(w, "No new token pasted — tested the saved bot token (xoxb-).") || strings.Contains(w, "synthetic") {
+		t.Fatal("blank field error", w)
+	}
+	// A newly tested user token is labeled as the stored draft, not the
+	// previously saved bot token.
+	v.Set("cleanup_token", "xoxp-synthetic-user")
+	w = send("POST", "/settings/cleanup", v).Body.String()
+	if !strings.Contains(w, "Credential verified") || !strings.Contains(w, "Tested, not yet saved: user token (xoxp-)") || strings.Contains(w, "bot token (xoxb-) ·") || strings.Contains(w, "synthetic-user") {
+		t.Fatal("label after test", w)
+	}
+}
+
+func TestBrowserCleanupCredentialSteps(t *testing.T) {
+	if os.Getenv("CHATKEEPER_E2E") != "1" {
+		t.Skip("set CHATKEEPER_E2E=1")
+	}
+	a, _, _, _ := cleanupSettingsFixture(t)
+	server := httptest.NewServer(a)
+	defer server.Close()
+	alloc, cancel := chromedp.NewExecAllocator(context.Background(), append(chromedp.DefaultExecAllocatorOptions[:], chromedp.NoSandbox)...)
+	defer cancel()
+	ctx, cancel := chromedp.NewContext(alloc)
+	defer cancel()
+	ctx, cancel = context.WithTimeout(ctx, 90*time.Second)
+	defer cancel()
+	var visible, ownVisible, inDetails bool
+	var scopes, errText, saved string
+	var copies int
+	steps := `ol.cred-steps`
+	e := chromedp.Do(ctx, chromedp.Navigate(server.URL+"/login?token=synthetic-launch"), chromedp.Navigate(server.URL+"/settings/cleanup?workspace=fixture"), chromedp.WaitVisible(`input[name="enabled"]`),
+		// Off: the bot-token note shows, the user-token steps do not.
+		browserEvaluate(`getComputedStyle(document.querySelector('ol.cred-steps')).display!=='none'`, &visible),
+		browserEvaluate(`!!document.querySelector('p.own-only') && getComputedStyle(document.querySelector('p.own-only')).display!=='none'`, &ownVisible),
+		chromedp.Click(`input[name="allow_others"]`),
+		chromedp.WaitVisible(steps),
+		browserEvaluate(`getComputedStyle(document.querySelector('p.own-only')).display==='none'`, &inDetails),
+		browserEvaluate(`[...document.querySelectorAll('ol.cred-steps > li:nth-child(2) code')].map(c=>c.textContent).join(',')`, &scopes),
+		browserEvaluate(`document.querySelectorAll('ol.cred-steps button[data-copy]').length`, &copies),
+		browserEvaluate(`!!document.querySelector('ol.cred-steps').closest('details')`, new(bool)),
+	)
+	if e != nil {
+		t.Fatal(e)
+	}
+	if visible || !ownVisible || !inDetails {
+		t.Fatalf("toggle: steps visible=%v own note=%v hidden after on=%v", visible, ownVisible, inDetails)
+	}
+	if scopes != "chat:write,users:read,channels:history,groups:history" || copies != 4 {
+		t.Fatal(scopes, copies)
+	}
+	var inside bool
+	var text string
+	e = chromedp.Do(ctx, browserEvaluate(`!!document.querySelector('ol.cred-steps').closest('details')`, &inside), browserEvaluate(`document.querySelector('ol.cred-steps').innerText`, &text))
+	if e != nil || inside || !strings.Contains(text, "User OAuth Token") || !strings.Contains(text, "xoxp-") {
+		t.Fatal(e, inside, text)
+	}
+	// Pasted bot token while deleting others is on.
+	e = chromedp.Do(ctx, chromedp.Click(`input[name="owners"][value="UOWNER"]`), chromedp.SetValue(`input[name="cleanup_token"]`, "xoxb-synthetic-browser"), chromedp.Click(`button[value="test"]`), chromedp.WaitVisible(`[role="alert"]`), browserCapture(&errText, chromedp.Text(`[role="alert"]`)))
+	if e != nil || !strings.Contains(errText, "You pasted a Bot User OAuth Token (xoxb-).") || strings.Contains(errText, "synthetic-browser") {
+		t.Fatal(e, errText)
+	}
+	// Save a bot token, then test blank with others on.
+	e = chromedp.Do(ctx, chromedp.Click(`input[name="allow_others"]`), chromedp.SetValue(`input[name="cleanup_token"]`, "xoxb-synthetic-browser"), chromedp.Click(`button[value="test"]`), chromedp.WaitVisible(`[role="status"]`),
+		chromedp.Click(`input[name="allow_others"]`), chromedp.Click(`button[value="test"]`), chromedp.WaitVisible(`[role="alert"]`), browserCapture(&errText, chromedp.Text(`[role="alert"]`)), browserCapture(&saved, chromedp.Text(`p.saved-credential`)))
+	if e != nil || !strings.Contains(errText, "No new token pasted — tested the saved bot token (xoxb-).") || !strings.Contains(saved, "bot token (xoxb-)") {
+		t.Fatal(e, errText, saved)
+	}
+	// Copy button gives feedback.
+	var label string
+	e = chromedp.Do(ctx, chromedp.Click(`ol.cred-steps button[data-copy]`), browserCapture(&label, chromedp.Text(`ol.cred-steps button[data-copy]`)))
+	if e != nil || label == "Copy" {
+		t.Fatal(e, label)
+	}
+}
