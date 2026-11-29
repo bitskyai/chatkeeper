@@ -167,6 +167,20 @@ func TestBrowserHelpPopovers(t *testing.T) {
 	away()
 	want(0, false, "left popover")
 
+	// Hover-opened, then keyboard focus moves into the popover's link: it
+	// stays visible after the pointer leaves, and closes once focus leaves.
+	run(chromedp.MouseEvent(input.MouseMoved, x, y))
+	want(0, true, "hover before focusing inside")
+	var focusedInside bool
+	run(chromedp.Evaluate(`(() => { const a = document.querySelector('[data-help] .help-pop a, [data-help] .help-pop button'); if (a) a.focus(); return !!a && document.activeElement === a; })()`, &focusedInside))
+	if !focusedInside {
+		t.Fatal("expected a focusable control inside the first popover")
+	}
+	away()
+	want(0, true, "focus inside after pointer left")
+	run(chromedp.Evaluate(`(() => { document.activeElement.blur(); document.body.focus(); return true })()`, nil))
+	want(0, false, "focus left popover")
+
 	// Keyboard: Enter and Space on the focused "?" toggle the disclosure;
 	// aria-controls points at a region; Esc closes and keeps focus on the "?".
 	run(chromedp.Focus(`[data-help] .help-toggle`, chromedp.ByQuery))
