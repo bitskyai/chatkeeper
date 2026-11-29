@@ -35,7 +35,6 @@ func (v *memVault) Delete(name string) error {
 	delete(v.m, name)
 	return nil
 }
-func (v *memVault) len() int { v.mu.Lock(); defer v.mu.Unlock(); return len(v.m) }
 
 func exportStep(execution string) pluginapi.Message {
 	return pluginapi.Message{"type": "function_executed", "function": map[string]any{"callback_id": pluginapi.ActionExportThread}, "inputs": map[string]any{"message_link": "https://team.slack.com/archives/CFIXTURE/p1000000000000001?thread_ts=1000000000.000001", "user_id": "UOWNER", "format": "markdown"}, "function_execution_id": execution, "workflow_execution_id": "Wx" + execution, "bot_access_token": "xwfp-synthetic"}
