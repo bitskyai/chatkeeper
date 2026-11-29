@@ -214,6 +214,7 @@ func TestRawResponsesSurviveRefresh(t *testing.T) {
 // is not a change and does not add a raw file.
 func TestRepeatedRawResponseIsNoop(t *testing.T) {
 	v := fixture(t)
+	v.RawNormalization = pluginapi.RawNormalization{Ignore: []pluginapi.RawIgnorePath{{Path: []string{"response_metadata"}}, {Path: []string{"cache_ts"}}, {Path: []string{"messages", "*", "latest_reply"}}, {Path: []string{"messages", "*", "blocks", "*", "block_id"}, MatchKey: "type", MatchValue: "rich_text"}}, Unordered: [][]string{{"messages", "*", "reactions", "*", "users"}}}
 	v.Documents = nil
 	first := []byte(`{"ok":true,"messages":[{"ts":"100.000001","latest_reply":"100.000002","blocks":[{"type":"rich_text","block_id":"aaa"}],"reactions":[{"name":"white_check_mark","users":["UOWNER","UOTHER"]}]}],"response_metadata":{"next_cursor":""},"cache_ts":"1"}` + "\n")
 	again := []byte(`{"cache_ts":"2","ok":true,"messages":[{"ts":"100.000001","latest_reply":"100.000003","blocks":[{"type":"rich_text","block_id":"bbb"}],"reactions":[{"users":["UOTHER","UOWNER"],"name":"white_check_mark"}]}],"response_metadata":{"warnings":["x"]}}` + "\n")
@@ -269,5 +270,34 @@ func TestNewRawInformationKeptWhenNormalizedUnchanged(t *testing.T) {
 	v.RawDocuments = map[string][]byte{"raw/replies-richer2.json": richer}
 	if changed, e := st.Save(ctx, key, v); e != nil || changed {
 		t.Fatal("repeat of known raw information was written", changed, e)
+	}
+}
+
+func TestRawNestedFieldsAreKept(t *testing.T) {
+	cases := [][2]string{
+		{`{"messages":[{"attachments":[{"latest_reply":"a"}]}]}`, `{"messages":[{"attachments":[{"latest_reply":"b"}]}]}`},
+		{`{"messages":[{"files":[{"users":["a","b"]}]}]}`, `{"messages":[{"files":[{"users":["b","a"]}]}]}`},
+	}
+	for _, tc := range cases {
+		st, e := Open(t.TempDir())
+		if e != nil {
+			t.Fatal(e)
+		}
+		v := fixture(t)
+		v.Documents = nil
+		v.RawNormalization = pluginapi.RawNormalization{Ignore: []pluginapi.RawIgnorePath{{Path: []string{"messages", "*", "latest_reply"}}}, Unordered: [][]string{{"messages", "*", "reactions", "*", "users"}}}
+		v.RawDocuments = map[string][]byte{"raw/first.json": []byte(tc[0])}
+		if _, e = st.Save(ctx, key, v); e != nil {
+			t.Fatal(e)
+		}
+		v.RawDocuments = map[string][]byte{"raw/second.json": []byte(tc[1])}
+		if changed, e := st.Save(ctx, key, v); e != nil || !changed {
+			t.Fatalf("new source data dropped: %v %v", changed, e)
+		}
+		saved, e := st.Read(ctx, key)
+		if e != nil || !bytes.Equal(saved.Documents["raw/second.json"], []byte(tc[1])) {
+			t.Fatal("new raw response missing", e)
+		}
+		st.Close()
 	}
 }

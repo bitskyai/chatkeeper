@@ -4,61 +4,66 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"io"
 	"sort"
 	"strings"
 
 	"github.com/bitskyai/chatkeeper/pkg/pluginapi"
 )
 
-// volatileRawKeys are transport fields a source rewrites on every read of an
-// unchanged conversation (pagination/cache metadata, read markers). They carry
-// no archived information, so they are ignored when deciding whether a raw
-// response is new. The response itself is always stored verbatim.
-var volatileRawKeys = map[string]bool{
-	"response_metadata": true,
-	"cache_ts":          true,
-	"latest_reply":      true,
-}
-
-// rawInformation renders the information a verbatim transport response carries:
-// canonical JSON without volatile transport fields, without regenerated
-// rich-text block ids and with user-id sets sorted. A body that is not JSON is
-// compared byte for byte.
-func rawInformation(b []byte) string {
+// rawInformation canonicalizes JSON using only the source-provided rules.
+// Invalid JSON is compared byte for byte.
+func rawInformation(b []byte, rules pluginapi.RawNormalization) string {
 	d := json.NewDecoder(bytes.NewReader(b))
 	d.UseNumber()
 	var v any
-	if d.Decode(&v) != nil || d.More() {
+	if d.Decode(&v) != nil {
 		return "bytes:" + string(b)
 	}
-	c, e := Canonical(stripVolatile(v))
+	var extra any
+	if d.Decode(&extra) != io.EOF {
+		return "bytes:" + string(b)
+	}
+	for _, rule := range rules.Ignore {
+		applyPath(v, rule.Path, func(parent map[string]any, key string) {
+			if rule.MatchKey == "" || parent[rule.MatchKey] == rule.MatchValue {
+				delete(parent, key)
+			}
+		})
+	}
+	for _, path := range rules.Unordered {
+		applyPath(v, path, func(parent map[string]any, key string) {
+			if values, ok := parent[key].([]any); ok && scalars(values) {
+				sort.Slice(values, func(i, j int) bool { return fmt.Sprint(values[i]) < fmt.Sprint(values[j]) })
+			}
+		})
+	}
+	c, e := Canonical(v)
 	if e != nil {
 		return "bytes:" + string(b)
 	}
 	return "json:" + string(c)
 }
 
-func stripVolatile(v any) any {
-	switch t := v.(type) {
-	case map[string]any:
-		for k := range volatileRawKeys {
-			delete(t, k)
-		}
-		if t["type"] == "rich_text" {
-			delete(t, "block_id")
-		}
-		for k, c := range t {
-			t[k] = stripVolatile(c)
-			if us, ok := t[k].([]any); ok && k == "users" && scalars(us) {
-				sort.Slice(us, func(i, j int) bool { return fmt.Sprint(us[i]) < fmt.Sprint(us[j]) })
+func applyPath(v any, path []string, apply func(map[string]any, string)) {
+	if len(path) == 0 {
+		return
+	}
+	if path[0] == "*" {
+		if values, ok := v.([]any); ok {
+			for _, value := range values {
+				applyPath(value, path[1:], apply)
 			}
 		}
-	case []any:
-		for i, c := range t {
-			t[i] = stripVolatile(c)
+		return
+	}
+	if object, ok := v.(map[string]any); ok {
+		if len(path) == 1 {
+			apply(object, path[0])
+		} else {
+			applyPath(object[path[0]], path[1:], apply)
 		}
 	}
-	return v
 }
 
 func scalars(vs []any) bool {
@@ -80,7 +85,7 @@ func dropRepeatedRaw(old, v *pluginapi.Snapshot) int {
 	fresh := []string{}
 	for p, b := range v.RawDocuments {
 		if _, had := old.Documents[p]; had {
-			known[rawInformation(b)] = true
+			known[rawInformation(b, v.RawNormalization)] = true
 		} else {
 			fresh = append(fresh, p)
 		}
@@ -88,7 +93,7 @@ func dropRepeatedRaw(old, v *pluginapi.Snapshot) int {
 	sort.Strings(fresh)
 	added := 0
 	for _, p := range fresh {
-		info := rawInformation(v.RawDocuments[p])
+		info := rawInformation(v.RawDocuments[p], v.RawNormalization)
 		if known[info] {
 			delete(v.RawDocuments, p)
 			if strings.HasPrefix(p, "raw/") {

@@ -258,7 +258,22 @@ type Gap struct {
 	Message string `json:"message,omitempty"`
 	Reason  string `json:"reason"`
 }
+
+// RawNormalization describes JSON paths to ignore or treat as unordered during raw comparison.
+// The "*" path segment visits array elements. MatchKey and MatchValue optionally
+// restrict a removal to objects with the specified string field.
+type RawNormalization struct {
+	Ignore    []RawIgnorePath
+	Unordered [][]string
+}
+type RawIgnorePath struct {
+	Path                 []string
+	MatchKey, MatchValue string
+}
+
 type Snapshot struct {
+	// RawNormalization applies only to comparison; raw bytes remain unchanged.
+	RawNormalization RawNormalization `json:"-"`
 	// RawDocuments contains original transport response bytes; Prepare seals them into Documents.
 	RawDocuments map[string][]byte
 	// CleanupStatus summarizes the journal state for archive readers.

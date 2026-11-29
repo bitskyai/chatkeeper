@@ -29,6 +29,7 @@ func (s *churnSession) Snapshot(ctx context.Context, ch string, root pluginapi.R
 	}
 	s.reads++
 	v.Documents = nil
+	v.RawNormalization = pluginapi.RawNormalization{Ignore: []pluginapi.RawIgnorePath{{Path: []string{"response_metadata"}}, {Path: []string{"messages", "*", "blocks", "*", "block_id"}, MatchKey: "type", MatchValue: "rich_text"}}, Unordered: [][]string{{"messages", "*", "reactions", "*", "users"}}}
 	users := `"UOWNER","UOTHER"`
 	if s.reads%2 == 0 {
 		users = `"UOTHER","UOWNER"`
