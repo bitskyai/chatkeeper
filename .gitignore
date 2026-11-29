@@ -3,3 +3,6 @@
 .superpowers/
 .threadkeep.lock
 .chatkeeper.lock
+
+# usability harness output (default -out dir)
+/acceptance/
