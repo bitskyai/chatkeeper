@@ -148,18 +148,10 @@ func (a *App) forgetDirectory(id string) {
 	a.probeMu.Unlock()
 }
 
-// installerOf is the person whose token deletes: the first owner the
-// setup wrote, or the verified token owner.
-func installerOf(ws pluginapi.Workspace, access pluginapi.DeleteAccess) string {
-	if ws.Trigger.Who == "owner" && len(ws.Trigger.Owners) > 0 {
-		return ws.Trigger.Owners[0]
-	}
-	if ap := ws.CleanupApproval(); len(ap.Owners) > 0 {
-		return ap.Owners[0]
-	}
-	if len(ws.Trigger.Owners) > 0 {
-		return ws.Trigger.Owners[0]
-	}
+// installerOf is the person whose token deletes: the verified owner of the
+// saved user token, never inferred from the archive or delete owners. It is
+// empty while that identity is unknown.
+func installerOf(access pluginapi.DeleteAccess) string {
 	return access.Who.UserID
 }
 
@@ -191,7 +183,7 @@ func (a *App) sentence(running *app.Running, dir ruleDirectory, access pluginapi
 	for _, p := range dir.people {
 		names[p.ID] = personLabel(p.Label, p.ID)
 	}
-	installer := installerOf(ws, access)
+	installer := installerOf(access)
 	if n := personLabel(access.Name, installer); n != "a member" && access.Who.UserID == installer {
 		names[installer] = n
 	}
@@ -401,7 +393,7 @@ func (a *App) rulesView(ctx context.Context, running *app.Running, csrf string) 
 	p := a.probe(running)
 	v := &rulesView{Workspace: ws.ID, CSRF: csrf, Platform: manifest.Name, Managed: !config.Writable(a.opts.Config)}
 	v.Sentence = a.sentence(running, dir, p.access)
-	installer := installerOf(ws, p.access)
+	installer := installerOf(p.access)
 	v.Installer = "you"
 	deletes := deleters(ws)
 	for _, person := range dir.people {
@@ -571,7 +563,13 @@ func (a *App) applyRule(ctx context.Context, id string, f url.Values) (string, s
 	running := a.running(id)
 	var access pluginapi.DeleteAccess
 	if running != nil {
-		access = a.probe(running).access
+		// The token owner is what "You" means, so wait for the first probe.
+		p := a.probe(running)
+		for i := 0; !p.done && i < 250 && ctx.Err() == nil; i++ {
+			time.Sleep(20 * time.Millisecond)
+			p = a.probe(running)
+		}
+		access = p.access
 	}
 	raw := map[string]any{}
 	if json.Unmarshal(ws.Settings, &raw) != nil {
@@ -602,7 +600,7 @@ func (a *App) applyRule(ctx context.Context, id string, f url.Values) (string, s
 
 	// Who. Only the who control changes who may save, and with it who may
 	// delete; anyone it adds to the deleters needs the confirmation.
-	installer := installerOf(ws, access)
+	installer := installerOf(access)
 	owners := slices.Clone(ws.Trigger.Owners)
 	if f.Get("who_changed") == "1" {
 		known := map[string]bool{}
@@ -622,7 +620,7 @@ func (a *App) applyRule(ctx context.Context, id string, f url.Values) (string, s
 			}
 		}
 		who := f.Get("who")
-		if who == "people" && len(picked) == 0 {
+		if who == "people" && len(picked) == 0 && installer != "" {
 			who = "owner"
 		}
 		if who != "owner" && who != "people" && who != "any" {
@@ -635,13 +633,14 @@ func (a *App) applyRule(ctx context.Context, id string, f url.Values) (string, s
 		if who != "owner" {
 			owners = append(owners, picked...)
 		}
-		if who != "any" && installer == "" {
-			return "", "Paste your token first, so ChatKeeper knows who you are.", ""
+		if who != "any" && len(owners) == 0 {
+			return "", "ChatKeeper can't tell who you are yet. Choose the person under \"You and these people\", or paste your token first.", ""
 		}
+		// Everyone newly able to delete, "You" included, needs the confirmation.
 		current := ws.CleanupApproval().Owners
 		added := []string{}
 		for _, o := range owners {
-			if o != installer && !slices.Contains(current, o) {
+			if !slices.Contains(current, o) {
 				added = append(added, personName(dir.people, o))
 			}
 		}

@@ -167,3 +167,27 @@ func TestRulesSentenceFolderInWords(t *testing.T) {
 		}
 	}
 }
+
+// Round 2 P1: "You" is the person who pasted the token, never the first
+// archive owner. With archive owners [Ana] and delete owners [Ben], choosing
+// You must not hand Ana deletion, and the token owner is confirmed like
+// anyone else newly able to delete.
+func TestRulesYouIsTokenOwnerNotArchiveOwner(t *testing.T) {
+	f := newBuiltinFixtureWith(t, simpleWorkflow, func(f *builtinFixture) {
+		ownerToken(t, f)
+		f.trigger = "{reactions: [file_cabinet], match: any, who: owner, owners: [UANA]}"
+		f.cleanup = "{enabled: true, token_env: WORKFLOW_DELETE_TOKEN, scope: thread, min_age_hours: 0, allow_zero_age: true, approval: {who: owner, owners: [UBEN], reactions: [file_cabinet]}}"
+	})
+	f.a.probeMu.Lock()
+	f.a.dirs = map[string]*ruleDirectory{"fixture": {at: time.Now(), people: []pluginapi.Choice{{ID: "UOWNER", Label: "Owner"}, {ID: "UANA", Label: "Ana"}, {ID: "UBEN", Label: "Ben"}}}}
+	f.a.probeMu.Unlock()
+	deleters := func() string { return strings.Join(f.workspace().CleanupApproval().Owners, ",") }
+	page := rulesPost(t, f, url.Values{"delete": {"on"}, "who_changed": {"1"}, "who": {"owner"}})
+	if !strings.Contains(page, "Owner will be able to delete threads by reacting.") || deleters() != "UBEN" {
+		t.Fatal("You not confirmed or changed deleters early", deleters(), visible(page))
+	}
+	rulesPost(t, f, url.Values{"delete": {"on"}, "who_changed": {"1"}, "owners_consent": {"1"}, "who": {"owner"}})
+	if deleters() != "UOWNER" || strings.Contains(strings.Join(f.workspace().Trigger.Owners, ","), "UANA") {
+		t.Fatal("You resolved to someone other than the token owner", deleters(), f.workspace().Trigger.Owners)
+	}
+}
