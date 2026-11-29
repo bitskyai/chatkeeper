@@ -5,6 +5,7 @@ package main
 import (
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"strings"
 	"sync"
@@ -58,7 +59,8 @@ func (h *harness) configureFake() {
 		mu.Lock()
 		defer mu.Unlock()
 		var args map[string]string
-		_ = json.NewDecoder(r.Body).Decode(&args)
+		body, _ := io.ReadAll(io.LimitReader(r.Body, 1<<20))
+		args, _ = decodeArgs(body, r.Header.Get("Content-Type"))
 		members[args["channel"]] = true
 		reply(w, map[string]any{"ok": true, "channel": map[string]any{"id": args["channel"], "is_member": true}})
 	}
@@ -78,7 +80,8 @@ func (h *harness) configureFake() {
 			defer mu.Unlock()
 			args := map[string]string{}
 			if r.Method == "POST" {
-				_ = json.NewDecoder(r.Body).Decode(&args)
+				body, _ := io.ReadAll(io.LimitReader(r.Body, 1<<20))
+				args, _ = decodeArgs(body, r.Header.Get("Content-Type"))
 			} else {
 				for k, v := range r.URL.Query() {
 					args[k] = v[0]

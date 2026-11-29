@@ -164,8 +164,11 @@ func (h *harness) proxyHandler(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		r.Body = io.NopCloser(bytes.NewReader(body))
-		var args map[string]string
-		_ = json.Unmarshal(body, &args)
+		args, e := decodeArgs(body, r.Header.Get("Content-Type"))
+		if e != nil {
+			http.Error(w, "invalid delete request", http.StatusBadRequest)
+			return
+		}
 		timestamp = args["ts"]
 		h.traceMu.Lock()
 		if h.deleteCalls == nil {

@@ -140,3 +140,16 @@ func TestDeleteWindowEvidence(t *testing.T) {
 		t.Fatal(e)
 	}
 }
+
+func TestProxyRecordsFormDeletes(t *testing.T) {
+	h := &harness{client: &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		return &http.Response{StatusCode: 200, Header: http.Header{}, Body: io.NopCloser(strings.NewReader(`{"ok":true}`))}, nil
+	})}}
+	req := httptest.NewRequest("POST", "http://127.0.0.1:12345/api/chat.delete", strings.NewReader("channel=CFIXTURE&ts=100.000001"))
+	req.Header.Set("X-CK-Upstream-Host", "slack.com")
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	h.proxyHandler(httptest.NewRecorder(), req)
+	if h.deleteCalls["100.000001"] != 1 {
+		t.Fatal("form-encoded delete was not attributed to its timestamp")
+	}
+}
