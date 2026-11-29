@@ -8,7 +8,7 @@ import (
 	"strings"
 )
 
-var logsTemplate = template.Must(template.New("logs").Parse(`<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta http-equiv="refresh" content="5"><title>Logs · ChatKeeper</title><link rel="stylesheet" href="/static/app.css"></head><body><header><a href="/">ChatKeeper</a></header><main><h1>Logs</h1><p>Refreshes every five seconds. Shows the latest 200 matching lines.</p><form method="get"><label>Filter <input name="filter" value="{{.Filter}}" placeholder="error, archive, method…"></label><button>Filter</button></form><p><a href="?download=1&amp;filter={{.Filter}}">Download logs</a></p><pre>{{.Text}}</pre></main></body></html>`))
+var logsTemplate = template.Must(template.New("logs").Parse(`<!doctype html><html lang="en" data-flow="legacy"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta http-equiv="refresh" content="5"><title>Logs · ChatKeeper</title><link rel="stylesheet" href="/static/app.css"></head><body><header><a href="/">ChatKeeper</a></header><main><h1>Logs</h1><p>Refreshes every five seconds. Shows the latest 200 matching lines.</p><form method="get"><label>Filter <input name="filter" value="{{.Filter}}" placeholder="error, archive, method…"></label><button>Filter</button></form><p><a href="?download=1&amp;filter={{.Filter}}">Download logs</a></p><pre>{{.Text}}</pre></main></body></html>`))
 
 // logsPage is reachable only through the administrator session gate.
 func (a *App) logsPage(w http.ResponseWriter, r *http.Request, csrf string) {
