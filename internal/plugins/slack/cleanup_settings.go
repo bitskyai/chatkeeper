@@ -58,15 +58,7 @@ func (Plugin) CleanupSetup(ctx context.Context, w pluginapi.Workspace, env plugi
 			if !id(uid, "user") || u["deleted"] == true {
 				continue
 			}
-			profile, _ := u["profile"].(map[string]any)
-			name := str(profile["display_name"])
-			if name == "" {
-				name = str(u["real_name"])
-			}
-			if name == "" {
-				name = str(u["name"])
-			}
-			out.Members = append(out.Members, pluginapi.Choice{ID: uid, Label: name + " (@" + str(u["name"]) + ")"})
+			out.Members = append(out.Members, pluginapi.Choice{ID: uid, Label: memberLabel(u)})
 		}
 		meta, _ := doc["response_metadata"].(map[string]any)
 		cursor = str(meta["next_cursor"])
@@ -79,7 +71,86 @@ func (Plugin) CleanupSetup(ctx context.Context, w pluginapi.Workspace, env plugi
 		seen[cursor] = true
 	}
 	sort.Slice(out.Members, func(i, j int) bool { return out.Members[i].Label < out.Members[j].Label })
+	out.Channels = channelChoices(ctx, c, team)
 	return out, nil
+}
+
+// memberLabel is "Display name (@handle)"; the handle is left out when it is
+// empty or the same as the name, and the id is used when nothing else is set.
+func memberLabel(u map[string]any) string {
+	profile, _ := u["profile"].(map[string]any)
+	handle := str(u["name"])
+	name := str(profile["display_name"])
+	if name == "" {
+		name = str(u["real_name"])
+	}
+	if name == "" {
+		name = str(profile["real_name"])
+	}
+	switch {
+	case name != "" && handle != "" && handle != name:
+		return name + " (@" + handle + ")"
+	case name != "":
+		return name
+	case handle != "":
+		return "@" + handle
+	}
+	return str(u["id"])
+}
+
+// channelChoices lists the workspace's channels for the trigger picker,
+// channels the app is in first (users.conversations), then the others the
+// bot can see (conversations.list). Errors return what was read so far: the
+// page keeps the saved channels and offers "All channels the app is in".
+func channelChoices(ctx context.Context, c *Client, team string) []pluginapi.Choice {
+	all := map[string]pluginapi.Choice{}
+	for _, method := range []string{"users.conversations", "conversations.list"} {
+		cursor := ""
+		seen := map[string]bool{}
+		for page := 0; page < 50; page++ {
+			doc, e := c.Call(ctx, method, url.Values{"types": {"public_channel,private_channel"}, "exclude_archived": {"true"}, "limit": {"200"}, "cursor": {cursor}})
+			if e != nil {
+				break
+			}
+			list, _ := doc["channels"].([]any)
+			for _, v := range list {
+				ch, _ := v.(map[string]any)
+				cid := str(ch["id"])
+				if !id(cid, "channel") || ch["is_archived"] == true {
+					continue
+				}
+				if t, has := ch["context_team_id"]; has && team != "" && t != team {
+					continue
+				}
+				choice := all[cid]
+				choice.ID, choice.Keywords = cid, str(ch["name"])
+				choice.Label = "#" + str(ch["name"])
+				if str(ch["name"]) == "" {
+					choice.Label, choice.Title = "a channel", cid
+				}
+				if method == "users.conversations" || ch["is_member"] == true {
+					choice.Group = "member"
+				}
+				all[cid] = choice
+			}
+			cursor, e = nextCursor(doc)
+			if e != nil || cursor == "" || seen[cursor] {
+				break
+			}
+			seen[cursor] = true
+		}
+	}
+	out := make([]pluginapi.Choice, 0, len(all))
+	for _, ch := range all {
+		out = append(out, ch)
+	}
+	sort.Slice(out, func(i, j int) bool {
+		if (out[i].Group == "member") != (out[j].Group == "member") {
+			return out[i].Group == "member"
+		}
+		return out[i].Label < out[j].Label
+	})
+	return out
 }
 func tokenKind(token string) string {
 	switch {

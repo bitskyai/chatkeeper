@@ -1,3 +1,20 @@
+// Custom emoji images that fail to load (blocked, expired or missing) are
+// replaced by their :name: text so no broken image is shown.
+const emojiFallback = (img) => {
+  const text = document.createElement("span");
+  text.className = "emoji-text";
+  text.textContent = img.alt || "";
+  img.replaceWith(text);
+};
+document.addEventListener("error", (e) => {
+  if (e.target instanceof HTMLImageElement && e.target.matches("img[data-emoji]")) emojiFallback(e.target);
+}, true);
+document.addEventListener("DOMContentLoaded", () => {
+  for (const img of document.querySelectorAll("img[data-emoji]")) {
+    if (img.complete && img.naturalWidth === 0) emojiFallback(img);
+  }
+});
+
 // Progressive enhancement for the reaction picker: search, category tabs and a
 // live list of selected emoji. Without JavaScript the grid of checkboxes works.
 document.addEventListener("DOMContentLoaded", () => {

@@ -1112,7 +1112,7 @@ func (s *Session) Snapshot(ctx context.Context, channel string, root pluginapi.R
 	if len(gaps) == 0 {
 		gaps = nil
 	}
-	v := pluginapi.Snapshot{RawDocuments: documents, Manifest: pluginapi.ArchiveManifest{Schema: 1, TeamID: s.team, Channel: channel, RootTS: ts, Permalink: link, MessageCount: len(messages), Files: entries, Gaps: gaps}, Messages: messages, Users: users, Blobs: blobs}
+	v := pluginapi.Snapshot{RawNormalization: rawNormalization(), RawDocuments: documents, Manifest: pluginapi.ArchiveManifest{Schema: 1, TeamID: s.team, Channel: channel, RootTS: ts, Permalink: link, MessageCount: len(messages), Files: entries, Gaps: gaps}, Messages: messages, Users: users, Blobs: blobs}
 	if e = (Hooks{}).Validate(ctx, v); e != nil {
 		return empty, e
 	}

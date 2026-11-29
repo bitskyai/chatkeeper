@@ -405,7 +405,8 @@ func (a *App) builtinProcess(ctx context.Context, it builtinItem) {
 	}
 	now := a.builtin.now()
 	matched := rootMatches(entry, snap.Messages[0])
-	if run == nil {
+	created := run == nil
+	if created {
 		if !matched {
 			return
 		}
@@ -414,7 +415,13 @@ func (a *App) builtinProcess(ctx context.Context, it builtinItem) {
 	if d := run.Steps[stepDelete]; d != nil && d.Status == statusDone {
 		return
 	}
+	// Every poll refreshes archived threads and comes here; save (and move
+	// the run's "updated" time) only when a step actually changed.
+	before, _ := json.Marshal(run)
 	defer func() {
+		if after, _ := json.Marshal(run); !created && string(after) == string(before) {
+			return
+		}
 		if e := a.saveRun(ws.ID, k, run, now); e != nil {
 			slog.Warn("built-in workflow state not saved", "workspace", ws.ID, "error", errText(e))
 		}
@@ -650,35 +657,4 @@ func expandFolder(tmpl, workspace string, t export.Thread) string {
 		parts = append(parts, seg)
 	}
 	return filepath.Join(parts...)
-}
-
-// builtinRun is one row of the recent-runs table.
-type builtinRun struct {
-	Channel, Root, Updated string
-	Steps                  map[string]*stepState
-}
-
-func (a *App) recentBuiltinRuns(ws string) []builtinRun {
-	rows, e := a.db.Query("SELECT channel,root,state,updated FROM builtin_workflow_runs WHERE workspace=? ORDER BY updated DESC LIMIT 20", ws)
-	if e != nil {
-		return nil
-	}
-	defer rows.Close()
-	out := []builtinRun{}
-	for rows.Next() {
-		var r builtinRun
-		var raw string
-		var at int64
-		if rows.Scan(&r.Channel, &r.Root, &raw, &at) != nil {
-			continue
-		}
-		var st runState
-		if json.Unmarshal([]byte(raw), &st) != nil {
-			continue
-		}
-		r.Steps = st.Steps
-		r.Updated = time.Unix(at, 0).UTC().Format("2006-01-02 15:04 UTC")
-		out = append(out, r)
-	}
-	return out
 }

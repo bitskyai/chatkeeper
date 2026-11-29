@@ -3,6 +3,7 @@ package web
 import (
 	"context"
 	"encoding/json"
+	"github.com/bitskyai/chatkeeper/internal/app"
 	"github.com/bitskyai/chatkeeper/internal/config"
 	"github.com/bitskyai/chatkeeper/internal/core"
 	"github.com/bitskyai/chatkeeper/pkg/pluginapi"
@@ -45,10 +46,63 @@ type workflowSettingsPage struct {
 	NotifyReaction, Undo       string
 	DeleteEnabled              bool
 	Gates                      []gate
-	Runs                       []builtinRun
+	Runs                       []runRow
+	AutoChannels               bool
+	ChannelChoices             []channelChoice
 	ImageOrigins               string
 	Formats                    []string
 	Steps                      []string
+}
+
+// channelChoice is one channel in the trigger's channel picker.
+type channelChoice struct {
+	ID, Label, Title string
+	Member, Selected bool
+}
+
+// channelPicker lists the plugin's channels, then any configured channel the
+// plugin did not return, labelled from the capture's name cache.
+func channelPicker(options []pluginapi.Choice, selected []string, running *app.Running) []channelChoice {
+	chosen := map[string]bool{}
+	for _, id := range selected {
+		chosen[id] = true
+	}
+	out := []channelChoice{}
+	seen := map[string]bool{}
+	for _, o := range options {
+		if o.ID == "" || seen[o.ID] {
+			continue
+		}
+		seen[o.ID] = true
+		label := o.Label
+		if label == "" || label == o.ID {
+			label = channelLabel(running, o.ID)
+		}
+		out = append(out, channelChoice{ID: o.ID, Label: label, Title: channelTitle(o.ID), Member: o.Group == "member", Selected: chosen[o.ID]})
+	}
+	for _, id := range selected {
+		if !seen[id] {
+			seen[id] = true
+			// Not listed by the platform: a private channel the app cannot
+			// see (or one since removed), unless the runtime knows its name.
+			label := channelLabel(running, id)
+			if label == "a channel" {
+				label = "private channel"
+			}
+			out = append(out, channelChoice{ID: id, Label: label, Title: channelTitle(id), Member: true, Selected: true})
+		}
+	}
+	return out
+}
+
+// personLabel never shows an empty handle such as "Name (@)" nor a raw id:
+// an unnamed member is "a member" (the id is the choice's tooltip).
+func personLabel(label, id string) string {
+	label = strings.TrimSpace(strings.ReplaceAll(label, "(@)", ""))
+	if label == "" || label == "@" || label == id {
+		return "a member"
+	}
+	return label
 }
 
 // workflowProblems lists configuration that keeps steps from working.
@@ -83,7 +137,12 @@ func (a *App) fillBuiltin(pg *workflowSettingsPage, entry config.Entry, setup pl
 	wf := ws.Workflow
 	pg.Storage = ws.Storage
 	pg.Reactions = field{Name: "trigger_reactions", Title: "Trigger reactions", Widget: "reaction-picker", Value: strings.Join(ws.Trigger.Reactions, ","), Options: setup.Reactions}
-	pg.Owners = field{Name: "trigger_owners", Title: "Owners (when only owners may trigger)", Multiple: true, Options: setup.Members, Selected: map[string]bool{}}
+	members := make([]pluginapi.Choice, 0, len(setup.Members))
+	for _, m := range setup.Members {
+		m.Label, m.Title = personLabel(m.Label, m.ID), "Member id "+m.ID
+		members = append(members, m)
+	}
+	pg.Owners = field{Name: "trigger_owners", Title: "Owners (when only owners may trigger)", Multiple: true, Options: members, Selected: map[string]bool{}}
 	if len(setup.Members) == 0 {
 		pg.Owners = field{Name: "trigger_owners", Title: "Owner ids (comma separated; when only owners may trigger)", Type: "text", Value: strings.Join(ws.Trigger.Owners, ","), Selected: map[string]bool{}}
 	}
@@ -96,6 +155,12 @@ func (a *App) fillBuiltin(pg *workflowSettingsPage, entry config.Entry, setup pl
 	if !ws.AutoChannels {
 		pg.Channels = strings.Join(ws.Channels, ", ")
 	}
+	running := a.running(ws.ID)
+	if running == nil {
+		running = &app.Running{Entry: entry}
+	}
+	pg.AutoChannels = ws.AutoChannels
+	pg.ChannelChoices = channelPicker(setup.Channels, ws.Channels, running)
 	pg.SaveEnabled, pg.SaveFormat, pg.SaveFolder = wf.SaveFile.Enabled, wf.SaveFile.Format, wf.SaveFile.Folder
 	pg.NotifyEnabled, pg.NotifyReaction, pg.NotifyReply = wf.Notify.Enabled, wf.Notify.Reaction, wf.Notify.Reply
 	pg.DeleteEnabled, pg.Undo = wf.Delete.Enabled, strconv.FormatFloat(wf.Delete.Undo.Minutes(), 'f', -1, 64)
@@ -107,7 +172,7 @@ func (a *App) fillBuiltin(pg *workflowSettingsPage, entry config.Entry, setup pl
 		{"Delete-approval reaction set" + reactionList(approval.Reactions), len(approval.Reactions) > 0},
 		{"Deletion credential saved", token != ""},
 	}
-	pg.Runs = a.recentBuiltinRuns(ws.ID)
+	pg.Runs = a.recentRuns(a.ctx, running, 20)
 }
 
 func reactionList(names []string) string {
@@ -303,10 +368,21 @@ func (a *App) workflowForm(r *http.Request, entry config.Entry, pg *workflowSett
 		trigger["owners"] = owners
 	}
 	raw["trigger"] = trigger
-	if pg.Channels == "" || pg.Channels == "auto" {
+	// The channel picker posts channel_mode and checked channels; a posted
+	// text list (the earlier form, scripts) is still accepted.
+	channels := splitList(strings.Join(r.Form["channels"], ","))
+	switch mode := r.FormValue("channel_mode"); {
+	case mode == "auto" || mode == "" && (len(channels) == 0 || pg.Channels == "auto"):
 		raw["channels"] = "auto"
-	} else {
-		raw["channels"] = splitList(pg.Channels)
+		pg.AutoChannels = true
+	case len(channels) == 0:
+		return nil, "Choose at least one channel, or All channels the app is in."
+	default:
+		raw["channels"] = channels
+		pg.AutoChannels = false
+	}
+	for i := range pg.ChannelChoices {
+		pg.ChannelChoices[i].Selected = slices.Contains(channels, pg.ChannelChoices[i].ID)
 	}
 	// Steps.
 	pg.SaveEnabled, pg.SaveFormat, pg.SaveFolder = r.FormValue("save_enabled") == "true", r.FormValue("save_format"), strings.TrimSpace(r.FormValue("save_folder"))

@@ -74,6 +74,9 @@ type CleanupSetup struct {
 	Steps              []CleanupStep
 	OwnNote            string
 	Members, Reactions []Choice
+	// Channels lists channels for the trigger's channel picker; Label is the
+	// display name and Group is "member" when the app is already in it.
+	Channels []Choice
 	// Help lists HelpTopic keys (see SetupGuide); OAuthHelp is the key shown
 	// next to the OAuthURL link.
 	Help      []string
@@ -193,7 +196,13 @@ type Root struct {
 // Event is a capture hint. ItemTS, when set and different from RootTS, names the
 // message inside the thread that a reaction event was about (a reply); the
 // runtime re-reads it through ItemReader before it may authorize an archive.
+//
+// An event of Kind EventChannel says a channel's metadata (its name) changed;
+// only Channel is set and the runtime refreshes its cached name.
 type Event struct{ Channel, RootTS, Kind, ItemTS string }
+
+// EventChannel is the Event kind for a renamed (or otherwise changed) channel.
+const EventChannel = "channel"
 
 // ItemReader is an optional Session extension for realtime reply reactions: it
 // re-reads the reactions on one message of a thread and must verify that the
@@ -249,7 +258,22 @@ type Gap struct {
 	Message string `json:"message,omitempty"`
 	Reason  string `json:"reason"`
 }
+
+// RawNormalization describes JSON paths to ignore or treat as unordered during raw comparison.
+// The "*" path segment visits array elements. MatchKey and MatchValue optionally
+// restrict a removal to objects with the specified string field.
+type RawNormalization struct {
+	Ignore    []RawIgnorePath
+	Unordered [][]string
+}
+type RawIgnorePath struct {
+	Path                 []string
+	MatchKey, MatchValue string
+}
+
 type Snapshot struct {
+	// RawNormalization applies only to comparison; raw bytes remain unchanged.
+	RawNormalization RawNormalization `json:"-"`
 	// RawDocuments contains original transport response bytes; Prepare seals them into Documents.
 	RawDocuments map[string][]byte
 	// CleanupStatus summarizes the journal state for archive readers.
@@ -311,7 +335,9 @@ type CopyText struct{ Label, Value string }
 // Choice is a selectable option. Glyph, Image and Group are optional display hints
 // (for example an emoji character, a custom image URL and a picker category).
 type Choice struct {
-	ID, Label           string
+	ID, Label string
+	// Title is an optional tooltip (for example the id behind a fallback label).
+	Title               string
 	Glyph, Image, Group string
 	Keywords            string
 }

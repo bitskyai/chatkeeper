@@ -80,9 +80,7 @@ func TestSettingsDuringSuspensionPreserveUserChoiceAfterRestart(t *testing.T) {
 			if r.Paused != paused || !r.Suspended {
 				t.Fatal("settings changed user choice or resumed capture", r.Paused, r.Suspended)
 			}
-			a.reportMu.Lock()
-			report := a.reports["fixture"]
-			a.reportMu.Unlock()
+			report := waitCheck(t, a, "fixture")
 			if report == nil || !strings.Contains(report.Error, "paused while cleanup runs") {
 				t.Fatal("check did not explain cleanup suspension", report)
 			}
