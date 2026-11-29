@@ -90,7 +90,7 @@ func runWeb(home, path, mode, bind, hosts string, noBrowser, dev bool, out io.Wr
 			allowed = append(allowed, strings.TrimSpace(v))
 		}
 	}
-	app, e := web.NewApp(web.Options{Home: home, Config: path, Mode: mode, Host: host, AllowedHosts: allowed, SetupCode: code, LaunchToken: token, AdminPassword: os.Getenv("CHATKEEPER_ADMIN_PASSWORD"), Dev: dev, SecureCookies: os.Getenv("CHATKEEPER_SECURE_COOKIES") == "1"})
+	app, e := web.NewApp(web.Options{Home: home, Config: path, Mode: mode, Host: host, Address: listener.Addr().String(), AllowedHosts: allowed, SetupCode: code, LaunchToken: token, AdminPassword: os.Getenv("CHATKEEPER_ADMIN_PASSWORD"), Dev: dev, SecureCookies: os.Getenv("CHATKEEPER_SECURE_COOKIES") == "1"})
 	if e != nil {
 		return e
 	}

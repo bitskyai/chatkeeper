@@ -129,6 +129,17 @@ func TestBrowserRulesAndDashboard(t *testing.T) {
 			run(chromedp.Click(chromedp.CSS(`details[data-pop=who] > summary`)), chromedp.Click(chromedp.CSS(`details[data-pop=channels] > summary`)), has("All channels ChatKeeper is in"), has("#fixture-other"), has("ChatKeeper joins it"))
 			capture("rules-channels")
 			run(chromedp.Click(chromedp.CSS(`details[data-pop=channels] > summary`)))
+			// The emoji popover hugs its emoji and stays on screen.
+			run(chromedp.Click(chromedp.CSS(`details[data-pop=emoji] > summary`)), chromedp.Poll[chromedp.Void](`document.querySelector('details[data-pop=emoji] .emoji-choice') !== null`))
+			var box struct{ Width, Right, Slack float64 }
+			run(browserEvaluate(`(() => { const b = document.querySelector('details[data-pop=emoji] .pop-body'), r = b.getBoundingClientRect(), c = [...b.querySelectorAll('.emoji-choice')].map(e => e.getBoundingClientRect()); return {width: r.width, right: r.right - innerWidth, slack: r.right - Math.max(...c.map(e => e.right))} })()`, &box))
+			if box.Width > 400 || box.Slack > 44+20 || box.Right > 0 {
+				t.Errorf("emoji popover: %+v", box)
+			}
+			noOverflow("rules-emoji")
+			capture("rules-emoji")
+			var closed bool
+			run(browserEvaluate(`document.querySelector("details[data-pop=emoji]").open = false`, &closed))
 			// Delete off at once; on only after the consent.
 			run(chromedp.Click(chromedp.CSS(`[data-delete-switch]`)), has("and leaves it in Slack."), has("Saved."))
 			if ws := f.workspace(); ws.Workflow.Delete.Enabled {

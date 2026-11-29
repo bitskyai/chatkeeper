@@ -742,6 +742,16 @@ func (a *App) archiveURL(id string, k pluginapi.Key) string {
 	if cfg, e := config.Load(a.opts.Config, false); e == nil {
 		host = cfg.Address()
 	}
+	// The listener's own address wins: --bind may differ from the config.
+	if h, port, e := net.SplitHostPort(a.opts.Address); e == nil {
+		if ip := net.ParseIP(h); h == "" || ip != nil && ip.IsUnspecified() {
+			h = a.opts.Host
+			if ip := net.ParseIP(h); h == "" || ip != nil && ip.IsUnspecified() {
+				h = "127.0.0.1"
+			}
+		}
+		host = net.JoinHostPort(h, port)
+	}
 	if a.opts.Mode == "server" {
 		for _, h := range a.opts.AllowedHosts {
 			if h != "" && h != "localhost" && !config.Loopback(h) {

@@ -183,8 +183,19 @@ func TestBrowserWizard(t *testing.T) {
 			run(title("Your rule"))
 			clean()
 			shot("2-rule")
+			// The emoji picker is as wide as the emoji it shows.
+			pickerFits := func(where string) {
+				t.Helper()
+				var wide float64
+				run(browserEvaluate(`document.querySelector('.rule-sentence select[name=reactions]').getBoundingClientRect().width`, &wide))
+				if wide < 30 || wide > 110 {
+					t.Errorf("%s: emoji picker is %.0fpx wide", where, wide)
+				}
+			}
+			pickerFits("desktop")
 			if mode == "desktop" {
 				run(chromedp.EmulateViewport(390, 844))
+				pickerFits("narrow")
 				var overflow bool
 				run(browserEvaluate(`document.documentElement.scrollWidth > innerWidth + 1`, &overflow))
 				if overflow {

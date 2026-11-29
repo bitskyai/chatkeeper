@@ -39,6 +39,9 @@ type Options struct {
 	HTTP                                                            *http.Client
 	SecureCookies                                                   bool
 	Dev                                                             bool
+	// Address is the host:port the listener is bound to, when it is known;
+	// links back to this ChatKeeper use it instead of the configured one.
+	Address string
 }
 type App struct {
 	viewerCache      map[string]*Viewer
