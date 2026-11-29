@@ -40,7 +40,7 @@ func TestBrowserLogs(t *testing.T) {
 	defer cancel()
 	var text string
 	var injected bool
-	if e = chromedp.Run(ctx, chromedp.Navigate(server.URL+"/login?token=synthetic-launch"), chromedp.Navigate(server.URL+"/logs/?filter=archive"), chromedp.WaitVisible("pre"), chromedp.Text("pre", &text), chromedp.Evaluate("window.logXSS === true", &injected)); e != nil {
+	if e = chromedp.Do(ctx, chromedp.Navigate(server.URL+"/login?token=synthetic-launch"), chromedp.Navigate(server.URL+"/logs/?filter=archive"), chromedp.WaitVisible("pre"), browserCapture(&text, chromedp.Text("pre")), browserEvaluate("window.logXSS === true", &injected)); e != nil {
 		t.Fatal(e)
 	}
 	if injected || !strings.Contains(text, "<script>") {
@@ -50,7 +50,7 @@ func TestBrowserLogs(t *testing.T) {
 	deadline := time.Now().Add(10 * time.Second)
 	for time.Now().Before(deadline) {
 		var refreshed bool
-		e = chromedp.Run(ctx, chromedp.Evaluate("document.querySelector('pre')?.textContent.includes('auto-refresh-visible') === true", &refreshed))
+		e = chromedp.Do(ctx, browserEvaluate("document.querySelector('pre')?.textContent.includes('auto-refresh-visible') === true", &refreshed))
 		if e == nil && refreshed {
 			return
 		}

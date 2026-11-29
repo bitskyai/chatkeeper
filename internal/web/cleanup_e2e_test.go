@@ -84,15 +84,15 @@ func TestBrowserCleanupPreviewApply(t *testing.T) {
 	defer cancel()
 	ctx, cancel = context.WithTimeout(ctx, 90*time.Second)
 	defer cancel()
-	run := func(actions ...chromedp.Action) {
+	run := func(actions ...chromedp.Action[chromedp.Void]) {
 		t.Helper()
-		if e := chromedp.Run(ctx, actions...); e != nil {
+		if e := chromedp.Do(ctx, actions...); e != nil {
 			t.Fatal(e)
 		}
 	}
 	click := func(selector string) {
 		t.Helper()
-		if _, e := chromedp.RunResponse(ctx, chromedp.Click(selector, chromedp.ByQuery)); e != nil {
+		if _, e := chromedp.RunResponse(ctx, chromedp.Click(chromedp.CSS(selector))); e != nil {
 			t.Fatal(e)
 		}
 	}
@@ -100,7 +100,7 @@ func TestBrowserCleanupPreviewApply(t *testing.T) {
 	click("form[action='/cleanup/preview'] button")
 	run(chromedp.WaitVisible("table"), chromedp.WaitVisible("input[name=confirm]"))
 	var body string
-	run(chromedp.Text("main", &body))
+	run(browserCapture(&body, chromedp.Text("main")))
 	if strings.Count(body, "dry-run") < 3 {
 		t.Fatal("preview missing targets", body)
 	}
@@ -115,7 +115,7 @@ func TestBrowserCleanupPreviewApply(t *testing.T) {
 	// The progress page navigates every two seconds. A JS promise-based poll
 	// is cancelled by navigation, so query each current document independently.
 	for deadline := time.Now().Add(30 * time.Second); time.Now().Before(deadline); time.Sleep(100 * time.Millisecond) {
-		e := chromedp.Run(ctx, chromedp.Evaluate(`document.querySelector("main")?.innerText || ""`, &body))
+		e := chromedp.Do(ctx, browserEvaluate(`document.querySelector("main")?.innerText || ""`, &body))
 		if e == nil && strings.Contains(body, "deleted") && !strings.Contains(body, "Cleanup running") {
 			break
 		}

@@ -141,19 +141,28 @@ func TestRealCleanupSettingsUI(t *testing.T) {
 	defer stop()
 	browser, stop := chromedp.NewContext(alloc)
 	defer stop()
-	run := func(actions ...chromedp.Action) {
+	capture := func(dst *string, action chromedp.Action[string]) chromedp.Action[chromedp.Void] {
+		return chromedp.Func(func(ctx context.Context, target *chromedp.Target) error {
+			value, err := action(ctx, target)
+			if err == nil {
+				*dst = value
+			}
+			return err
+		})
+	}
+	run := func(actions ...chromedp.Action[chromedp.Void]) {
 		t.Helper()
-		if err := chromedp.Run(browser, actions...); err != nil {
+		if err := chromedp.Do(browser, actions...); err != nil {
 			t.Fatal("browser action failed", err)
 		}
 	}
 	run(chromedp.Navigate(srv.URL+"/login?token=synthetic-live-launch"), chromedp.Navigate(srv.URL+"/settings/cleanup?workspace=live-cleanup"), chromedp.WaitVisible(`input[name="enabled"]`), chromedp.Click(`input[name="enabled"]`), chromedp.Click(`input[name="owners"][value="`+user+`"]`), chromedp.SetValue(`input[name="min_age_hours"]`, "0"), chromedp.Click(`input[name="allow_zero_age"]`), chromedp.SetValue(`input[name="cleanup_token"]`, token), chromedp.Click(`button[value="test"]`), chromedp.WaitVisible(`[role="status"]`))
 	var notice string
-	run(chromedp.Text(`[role="status"]`, &notice))
+	run(capture(&notice, chromedp.Text(`[role="status"]`)))
 	if !strings.Contains(notice, "Credential verified") {
 		t.Fatal("credential test failed")
 	}
-	run(chromedp.Click(`button[value="save"]`), chromedp.WaitVisible(`//p[@role="status" and contains(., "Cleanup settings saved")]`, chromedp.BySearch))
+	run(chromedp.Click(`button[value="save"]`), chromedp.WaitVisible(chromedp.Search(`//p[@role="status" and contains(., "Cleanup settings saved")]`)))
 	// Old manual runs must not make a newly authorized schedule due immediately.
 	_, e = a.db.Exec("INSERT INTO cleanup_runs(workspace,at,report,status) VALUES('live-cleanup',?,'{}','complete')", time.Now().Add(-48*time.Hour).Unix())
 	if e != nil {
@@ -161,11 +170,11 @@ func TestRealCleanupSettingsUI(t *testing.T) {
 	}
 	run(chromedp.Click(`input[name="automatic"]`), chromedp.SetValue(`input[name="every_hours"]`, "1"), chromedp.Click(`button[value="save"]`), chromedp.WaitVisible(`[role="alert"]`))
 	var confirmation string
-	run(chromedp.Text(`[role="alert"]`, &confirmation))
+	run(capture(&confirmation, chromedp.Text(`[role="alert"]`)))
 	if !strings.Contains(confirmation, "Type the workspace id") {
 		t.Fatal("missing schedule confirmation gate")
 	}
-	run(chromedp.SetValue(`input[name="confirm"]`, "live-cleanup"), chromedp.Click(`button[value="save"]`), chromedp.WaitVisible(`//p[@role="status" and contains(., "Cleanup settings saved")]`, chromedp.BySearch))
+	run(chromedp.SetValue(`input[name="confirm"]`, "live-cleanup"), chromedp.Click(`button[value="save"]`), chromedp.WaitVisible(chromedp.Search(`//p[@role="status" and contains(., "Cleanup settings saved")]`)))
 	// Keep capture runtime paused; enable only the synchronous scheduler probe.
 	a.Manager.SetPaused("live-cleanup", false)
 	a.runScheduledCleanup(ctx, time.Now().Add(59*time.Minute))
@@ -178,10 +187,10 @@ func TestRealCleanupSettingsUI(t *testing.T) {
 	if err != nil || len(unchanged.SourceDeletedAt) != 0 {
 		t.Fatal("early deletion")
 	}
-	run(chromedp.Click(`button[value="stop_schedule"]`), chromedp.WaitVisible(`//p[@role="status" and contains(., "Cleanup settings saved")]`, chromedp.BySearch))
+	run(chromedp.Click(`button[value="stop_schedule"]`), chromedp.WaitVisible(chromedp.Search(`//p[@role="status" and contains(., "Cleanup settings saved")]`)))
 	run(chromedp.Navigate(srv.URL+"/cleanup/?workspace=live-cleanup"), chromedp.Click(`form[action="/cleanup/preview"] button`), chromedp.WaitVisible(`form[action="/cleanup/apply"]`))
 	var text string
-	run(chromedp.Text("main", &text))
+	run(capture(&text, chromedp.Text("main")))
 	if !strings.Contains(text, "dry-run") {
 		t.Fatal("preview did not authorize tagged posts")
 	}
