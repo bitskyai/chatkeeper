@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 
@@ -131,6 +132,65 @@ func TestFormatCorpus(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+// Every corpus message is rendered once: all that its blocks and attachments
+// say is there, in order, and beyond that only the message text when no block
+// renders. A message with rendering blocks never also shows its text.
+func TestCorpusRendersEachMessageOnce(t *testing.T) {
+	paths, err := filepath.Glob("../../../testdata/slack/corpus/*.json")
+	if err != nil || len(paths) < 100 {
+		t.Fatalf("missing corpus: %d %v", len(paths), err)
+	}
+	mention := regexp.MustCompile(`<@([UW][A-Z0-9]+)(?:\|[^<>]*)?>`)
+	fromBlocks, fromText := 0, 0
+	for _, path := range paths {
+		raw, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var response struct {
+			Messages []pluginapi.Message `json:"messages"`
+		}
+		if json.Unmarshal(raw, &response) != nil {
+			continue
+		}
+		for i, m := range response.Messages {
+			_, pieces, e := slack.Content(m)
+			if e != nil {
+				continue
+			}
+			_, own, _ := slack.Content(pluginapi.Message{"blocks": m["blocks"]})
+			text, _ := m["text"].(string)
+			got, err := (slack.Hooks{}).Text(context.Background(), m, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			rest := got
+			for _, piece := range pieces {
+				piece = mention.ReplaceAllString(piece, "@$1")
+				at := strings.Index(rest, piece)
+				if at < 0 {
+					t.Fatalf("%s message %d: %q lost from %q", filepath.Base(path), i, piece, got)
+				}
+				rest = rest[:at] + rest[at+len(piece):]
+			}
+			rest = strings.ReplaceAll(rest, "\n", "")
+			want := ""
+			if len(own) == 0 {
+				want = strings.ReplaceAll(mention.ReplaceAllString(text, "@$1"), "\n", "")
+				fromText++
+			} else if text != "" {
+				fromBlocks++
+			}
+			if rest != want {
+				t.Fatalf("%s message %d: rendered %q beyond its content, want %q, in %q", filepath.Base(path), i, rest, want, got)
+			}
+		}
+	}
+	if fromBlocks < 20 || fromText < 20 {
+		t.Fatalf("corpus exercised %d messages with blocks and text, %d without rendering blocks", fromBlocks, fromText)
 	}
 }
 

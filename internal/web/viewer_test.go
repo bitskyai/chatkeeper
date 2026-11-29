@@ -30,6 +30,8 @@ func TestViewerSecurity(t *testing.T) {
 	}
 	defer store.Close()
 	v.Documents = nil
+	// The fixture's blocks say something else; a message renders from its blocks.
+	delete(v.Messages[0], "blocks")
 	v.Messages[0]["text"] = "<script>alert(1)</script> <@UMENTION>"
 	if _, e = store.Save(context.Background(), pluginapi.Key{Channel: "CFIXTURE", RootTS: "100.000001"}, *v); e != nil {
 		t.Fatal(e)
@@ -92,6 +94,8 @@ func TestGlobalMentionPrecedence(t *testing.T) {
 				t.Fatal(e)
 			}
 			v.Documents = nil
+			// The fixture's blocks say something else; a message renders from its blocks.
+			delete(v.Messages[0], "blocks")
 			v.Messages[0]["text"] = "ask <@UX|stale> <@UBAD> <@UPROF> <@UNUM>"
 			v.RawUsers["UBAD"] = "not a mapping"
 			v.Users["UPROF"] = pluginapi.Message{"id": "UPROF", "profile": "bad", "name": "fixture-handle"}

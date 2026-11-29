@@ -29,7 +29,7 @@ func TestContent(t *testing.T) {
 		{"future", `{"blocks":[{"type":"future_widget","text":"<script>widget</script>","metadata":{"label":"A label"}}]}`, []string{"&lt;script&gt;widget&lt;/script&gt;", "A label"}, false},
 		{"style", `{"blocks":[{"type":"text","text":"Keep","style":{"image_url":"https://example.invalid","label":"ignored","nested":{"flag":true}}}]}`, []string{"Keep"}, false},
 		{"odd style", `{"blocks":[{"type":"text","text":"x","style":[]}]}`, []string{"x"}, false},
-		{"list style string", `{"blocks":[{"type":"rich_text","elements":[{"type":"rich_text_list","style":"bullet","indent":0,"border":0,"elements":[{"type":"rich_text_section","elements":[{"type":"text","text":"first"}]},{"type":"rich_text_section","elements":[{"type":"text","text":"second","style":{"bold":true}}]}]}]}]}`, []string{"first", "second"}, false},
+		{"list style string", `{"blocks":[{"type":"rich_text","elements":[{"type":"rich_text_list","style":"bullet","indent":0,"border":0,"elements":[{"type":"rich_text_section","elements":[{"type":"text","text":"first"}]},{"type":"rich_text_section","elements":[{"type":"text","text":"second","style":{"bold":true}}]}]}]}]}`, []string{"• first", "• second"}, false},
 		{"button style string", `{"blocks":[{"type":"actions","elements":[{"type":"button","style":"primary","text":{"type":"plain_text","text":"Review"},"url":"https://example.invalid/pr/1"}]}]}`, []string{"Review", "https://example.invalid/pr/1"}, false},
 		{"bad type", `{"blocks":[{"type":[]}]}`, nil, false},
 		{"bad text", `{"blocks":[{"type":"text","text":[]}]}`, nil, false},
@@ -97,7 +97,7 @@ func TestNamesAndMentions(t *testing.T) {
 			t.Fatal(id, Name(users[id]))
 		}
 	}
-	s, e := (Hooks{}).Text(context.Background(), msg(`{"text":"ask <@U1|stale> <@UNKNOWN>","blocks":[{"type":"user","user_id":"U2"}]}`), users)
+	s, e := (Hooks{}).Text(context.Background(), msg(`{"text":"ask <@U1|stale> <@UNKNOWN>","attachments":[{"text":"<@U2>"}]}`), users)
 	if e != nil || !strings.Contains(s, "@Display") || strings.Contains(s, "stale") || !strings.Contains(s, "@Profile") {
 		t.Fatal(s, e)
 	}
@@ -121,27 +121,47 @@ func TestRenderingNotesIncludeUnknownAndTruncatedContent(t *testing.T) {
 	}
 }
 
-// Live acceptance: a message's rich text block repeats its text, and the
-// saved thread file showed every line twice. Text keeps what blocks and
-// attachments add and nothing the text already says.
-func TestTextDoesNotRepeatBlocks(t *testing.T) {
+// Live acceptance: a typed message carries its words twice, as rich text
+// blocks and as a plain text copy of them, and the saved thread file showed
+// every line twice. A message is rendered from its blocks, and from its text
+// only when no block renders; nothing is ever dropped for looking repeated.
+func TestTextRendersAMessageOnce(t *testing.T) {
 	users := map[string]pluginapi.Message{"UFIXTURE": msg(`{"id":"UFIXTURE","name":"fixture"}`)}
-	for name, tc := range map[string]struct{ raw, want string }{
-		"plain reply":       {`{"blocks":[{"block_id":"K/O","elements":[{"elements":[{"text":"[ck-live8] Neo reply","type":"text"}],"type":"rich_text_section"}],"type":"rich_text"}],"text":"[ck-live8] Neo reply"}`, "[ck-live8] Neo reply"},
-		"runs and mention":  {`{"text":"hello <@UFIXTURE> world","blocks":[{"type":"rich_text","elements":[{"type":"rich_text_section","elements":[{"type":"text","text":"hello "},{"type":"user","user_id":"UFIXTURE"},{"type":"text","text":" world"}]}]}]}`, "hello @fixture world"},
-		"labelled mention":  {`{"text":"ask <@UFIXTURE|stale>","blocks":[{"type":"rich_text","elements":[{"type":"rich_text_section","elements":[{"type":"text","text":"ask "},{"type":"user","user_id":"UFIXTURE"}]}]}]}`, "ask @fixture"},
-		"link and emoji":    {`{"text":"see <https://example.invalid/a?b=1&amp;c=2|the doc> :tada:","blocks":[{"type":"rich_text","elements":[{"type":"rich_text_section","elements":[{"type":"text","text":"see "},{"type":"link","url":"https://example.invalid/a?b=1&c=2","text":"the doc"},{"type":"text","text":" "},{"type":"emoji","name":"tada"}]}]}]}`, "see <https://example.invalid/a?b=1&amp;c=2|the doc> :tada:"},
-		"escaped text":      {`{"text":"a &lt; b &amp; c","blocks":[{"type":"rich_text","elements":[{"type":"rich_text_section","elements":[{"type":"text","text":"a < b & c"}]}]}]}`, "a &lt; b &amp; c"},
-		"list":              {`{"text":"• first\n• second","blocks":[{"type":"rich_text","elements":[{"type":"rich_text_list","style":"bullet","elements":[{"type":"rich_text_section","elements":[{"type":"text","text":"first"}]},{"type":"rich_text_section","elements":[{"type":"text","text":"second"}]}]}]}]}`, "• first\n• second"},
-		"blocks only":       {`{"text":"","blocks":[{"type":"section","text":{"type":"mrkdwn","text":"only here"}}]}`, "only here"},
-		"blocks add":        {`{"text":"summary","blocks":[{"type":"section","text":{"type":"mrkdwn","text":"summary"}},{"type":"section","text":{"type":"mrkdwn","text":"details"}}]}`, "summary\ndetails"},
-		"attachment adds":   {`{"text":"deploy done","attachments":[{"title":"Build 7","text":"deploy done","fallback":"Build 7"}]}`, "deploy done\nBuild 7"},
-		"inside a word":     {`{"text":"restart the cart","attachments":[{"title":"art"}]}`, "restart the cart\nart"},
-		"repeated in block": {`{"text":"","attachments":[{"title":"same","fallback":"same","text":"other"}]}`, "same\nother"},
+	rich := func(runs string) string {
+		return `"blocks":[{"type":"rich_text","elements":[{"type":"rich_text_section","elements":[` + runs + `]}]}]`
+	}
+	for _, tc := range []struct{ name, raw, want string }{
+		{"text only", `{"text":"very very good"}`, "very very good"},
+		{"text only, escaped", `{"text":"a &lt; b &amp; c <https://example.invalid|doc>"}`, "a &lt; b &amp; c <https://example.invalid|doc>"},
+		{"block only", `{` + rich(`{"type":"text","text":"only here"}`) + `}`, "only here"},
+		{"block only, repeated words", `{"text":"",` + rich(`{"type":"text","text":"very "},{"type":"text","text":"very ","style":{"bold":true}},{"type":"text","text":"good"}`) + `}`, "very very good"},
+		{"block only, repeated runs", `{` + rich(`{"type":"text","text":"no"},{"type":"text","text":"no"},{"type":"text","text":"no"}`) + `}`, "nonono"},
+		{"repeated lines", `{"text":"ok\nok","blocks":[{"type":"rich_text","elements":[{"type":"rich_text_section","elements":[{"type":"text","text":"ok"}]},{"type":"rich_text_section","elements":[{"type":"text","text":"ok"}]}]}]}`, "ok\nok"},
+		{"exact fallback", `{"text":"[ck-live8] Neo reply","blocks":[{"block_id":"K/O","elements":[{"elements":[{"text":"[ck-live8] Neo reply","type":"text"}],"type":"rich_text_section"}],"type":"rich_text"}]}`, "[ck-live8] Neo reply"},
+		{"exact fallback, repeated words", `{"text":"very very good",` + rich(`{"type":"text","text":"very very good"}`) + `}`, "very very good"},
+		{"fallback joins runs", `{"text":"foobar",` + rich(`{"type":"text","text":"foo"},{"type":"text","text":"bar","style":{"bold":true}}`) + `}`, "foobar"},
+		{"fallback formats styles", `{"text":"*very* _very_ good",` + rich(`{"type":"text","text":"very","style":{"bold":true}},{"type":"text","text":" "},{"type":"text","text":"very","style":{"italic":true}},{"type":"text","text":" good"}`) + `}`, "very very good"},
+		{"fallback labels a mention", `{"text":"ask <@UFIXTURE|stale> now",` + rich(`{"type":"text","text":"ask "},{"type":"user","user_id":"UFIXTURE"},{"type":"text","text":" now"}`) + `}`, "ask @fixture now"},
+		{"fallback differs", `{"text":"New build",` + rich(`{"type":"text","text":"Build 7 passed"}`) + `}`, "Build 7 passed"},
+		{"link, emoji, channel, broadcast", `{"text":"see <https://example.invalid/a?b=1&amp;c=2|the doc> :tada: <#CFIXTURE> <!here>",` + rich(`{"type":"text","text":"see "},{"type":"link","url":"https://example.invalid/a?b=1&c=2","text":"the doc"},{"type":"text","text":" "},{"type":"emoji","name":"tada"},{"type":"text","text":" "},{"type":"channel","channel_id":"CFIXTURE"},{"type":"text","text":" "},{"type":"broadcast","range":"here"}`) + `}`, "see <https://example.invalid/a?b=1&amp;c=2|the doc> :tada: <#CFIXTURE> <!here>"},
+		{"bare link", `{` + rich(`{"type":"link","url":"https://example.invalid/x"}`) + `}`, "<https://example.invalid/x>"},
+		{"escaped text", `{"text":"a &lt; b &amp; c",` + rich(`{"type":"text","text":"a < b & c"}`) + `}`, "a &lt; b &amp; c"},
+		{"lists", `{"text":"• first\n• first\n1. one","blocks":[{"type":"rich_text","elements":[{"type":"rich_text_list","style":"bullet","elements":[{"type":"rich_text_section","elements":[{"type":"text","text":"first"}]},{"type":"rich_text_section","elements":[{"type":"text","text":"first"}]}]},{"type":"rich_text_list","style":"ordered","indent":1,"elements":[{"type":"rich_text_section","elements":[{"type":"text","text":"one"}]}]}]}]}`, "• first\n• first\n    1. one"},
+		{"quote and code", `{"text":"&gt; said\n\u0060\u0060\u0060x := 1\u0060\u0060\u0060","blocks":[{"type":"rich_text","elements":[{"type":"rich_text_quote","elements":[{"type":"text","text":"said"}]},{"type":"rich_text_preformatted","elements":[{"type":"text","text":"x := 1"}]}]}]}`, "&gt; said\n" + "```x := 1```"},
+		{"section blocks", `{"text":"summary","blocks":[{"type":"section","text":{"type":"mrkdwn","text":"summary"}},{"type":"section","text":{"type":"mrkdwn","text":"summary"}},{"type":"section","text":{"type":"mrkdwn","text":"details"}}]}`, "summary\nsummary\ndetails"},
+		{"blocks that render nothing", `{"text":"kept","blocks":[{"type":"divider"},{"type":"rich_text","elements":[]}]}`, "kept"},
+		{"files", `{"text":"the report","files":[{"id":"FFIXTURE","name":"report.pdf","title":"the report"}]}`, "the report"},
+		{"files and blocks", `{"text":"the report","files":[{"id":"FFIXTURE","name":"report.pdf"}],` + rich(`{"type":"text","text":"the report"}`) + `}`, "the report"},
+		{"attachment", `{"text":"deploy done","attachments":[{"title":"Build 7","text":"deploy done","fallback":"Build 7: deploy done","footer":"ci"}]}`, "deploy done\nBuild 7\ndeploy done\nci"},
+		{"attachment fallback only", `{"text":"","attachments":[{"fallback":"same"},{"fallback":"same"}]}`, "same\nsame"},
+		{"attachment with blocks", `{"text":"look",` + rich(`{"type":"text","text":"look"}`) + `,"attachments":[{"fallback":"[no preview available]","blocks":[{"type":"section","text":{"type":"mrkdwn","text":"look"}}]}]}`, "look\nlook"},
+		{"inside a word", `{"text":"restart the cart","attachments":[{"title":"art"}]}`, "restart the cart\nart"},
+		{"edited", `{"text":"very very good (fixed)","edited":{"user":"UFIXTURE","ts":"100.000002"},` + rich(`{"type":"text","text":"very very good (fixed)"}`) + `}`, "very very good (fixed)"},
+		{"unreadable blocks", `{"text":"whole text","blocks":[{"type":"section","text":{"type":"mrkdwn","text":"part"}},{"type":"x","a":` + strings.Repeat(`{"a":`, 40) + `{}` + strings.Repeat(`}`, 40) + `}]}`, "whole text\n[unrendered: invalid content: message content is nested deeper than 32 levels]"},
 	} {
 		got, e := (Hooks{}).Text(context.Background(), msg(tc.raw), users)
 		if e != nil || got != tc.want {
-			t.Errorf("%s: got %q want %q (%v)", name, got, tc.want, e)
+			t.Errorf("%s: got %q want %q (%v)", tc.name, got, tc.want, e)
 		}
 	}
 }
