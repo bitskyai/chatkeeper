@@ -98,6 +98,16 @@ func (a *App) readAPILocked(w http.ResponseWriter, r *http.Request) {
 		jsonReply(w, 200, openAPI())
 		return
 	}
+	if r.URL.Path == "/search" && r.URL.RawQuery == "" {
+		// The nav's Search opens an empty search page.
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		_ = searchPage.Execute(w, struct {
+			Q    string
+			Page search.Page
+			Next string
+		}{})
+		return
+	}
 	if r.URL.Path == "/api/search" || r.URL.Path == "/search" {
 		q, e := parseQuery(r)
 		if e != nil {
@@ -147,4 +157,4 @@ func nextSearch(r *http.Request, p search.Page) string {
 	return "/search?" + q.Encode()
 }
 
-var searchPage = template.Must(template.New("search").Parse(`<!doctype html><html lang="en" data-flow="legacy"><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>Search · ChatKeeper</title><body><nav><a href="/">Dashboard</a> <a href="/view/">Archives</a></nav><h1>Search archives</h1><form action="/search" method="get"><label>Search <input name="q" value="{{.Q}}" required maxlength="4096"></label><button>Search</button></form>{{range .Page.Results}}<article><h2><a href="{{.Permalink}}">{{.Workspace}} / {{.Channel}} / {{.RootTS}}</a></h2>{{if .SourceDeleted}}<p>Deleted at source · archived content retained</p>{{end}}{{if .PriorVersions}}<p>Includes prior edit versions</p>{{end}}<pre>{{.Snippet}}</pre></article>{{else}}<p>No matching threads.</p>{{end}}{{if .Next}}<a href="{{.Next}}">Next page</a>{{end}}</body></html>`))
+var searchPage = template.Must(template.New("search").Parse(`<!doctype html><html lang="en" data-flow="legacy"><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>Search · ChatKeeper</title><link rel="stylesheet" href="/static/app.css"><body><header><a class="brand" href="/">◈ ChatKeeper</a><nav aria-label="Main"><a href="/">Home</a><a href="/search">Search</a><a href="/logs/">Logs</a><a href="/settings/">Settings</a></nav></header><main><h1>Search saved threads</h1><p><a href="/view/">All saved threads</a></p><form action="/search" method="get"><label>Search <input name="q" value="{{.Q}}" required maxlength="4096"></label><button>Search</button></form>{{if .Q}}{{range .Page.Results}}<article><h2><a href="{{.Permalink}}">{{.Workspace}} / {{.Channel}} / {{.RootTS}}</a></h2>{{if .SourceDeleted}}<p>Deleted at source · archived content retained</p>{{end}}{{if .PriorVersions}}<p>Includes prior edit versions</p>{{end}}<pre>{{.Snippet}}</pre></article>{{else}}<p>No matching threads.</p>{{end}}{{if .Next}}<a href="{{.Next}}">Next page</a>{{end}}{{end}}</main></body></html>`))

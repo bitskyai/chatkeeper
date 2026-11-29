@@ -96,7 +96,7 @@ func TestBrowserCleanupPreviewApply(t *testing.T) {
 			t.Fatal(e)
 		}
 	}
-	run(chromedp.Navigate(server.URL+"/login?token=synthetic-launch"), chromedp.Navigate(server.URL+"/cleanup/?workspace=fixture"), chromedp.WaitVisible("form[action='/cleanup/preview'] button"))
+	run(chromedp.Navigate(server.URL+"/login?token=synthetic-launch"), chromedp.Navigate(server.URL+"/legacy/cleanup/?workspace=fixture"), chromedp.WaitVisible("form[action='/cleanup/preview'] button"))
 	click("form[action='/cleanup/preview'] button")
 	run(chromedp.WaitVisible("table"), chromedp.WaitVisible("input[name=confirm]"))
 	var body string

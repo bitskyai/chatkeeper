@@ -420,7 +420,7 @@ func TestBuiltinEnableDeleteSkipsExisting(t *testing.T) {
 	f.react("wastebasket", "UOWNER", true)
 	f.waitArchived()
 	send := f.session()
-	page := send("GET", "/settings/workflow?workspace=fixture", nil)
+	page := send("GET", "/settings/integrations?workspace=fixture", nil)
 	body := page.Body.String()
 	for _, want := range []string{"Built-in workflow", "any Slack plan, including Free", "1 · Trigger", "2 · Archive", "3 · Save thread file", "4 · Notify", "5 · Delete from Slack", `id="help-builtin-trigger-`, `id="help-builtin-delete-`, `id="help-builtin-mode-`, "Move archive", "✓ Cleanup turned on", `name="delete_enabled" value="true" >`} {
 		if !strings.Contains(body, want) {
@@ -434,7 +434,7 @@ func TestBuiltinEnableDeleteSkipsExisting(t *testing.T) {
 		bad[k] = v
 	}
 	bad["notify_enabled"], bad["notify_reply"] = []string{"true"}, []string{"true"}
-	if w := send("POST", "/settings/workflow", bad); w.Code != http.StatusBadRequest || !strings.Contains(w.Body.String(), "cannot be combined with Delete") {
+	if w := send("POST", "/settings/integrations", bad); w.Code != http.StatusBadRequest || !strings.Contains(w.Body.String(), "cannot be combined with Delete") {
 		t.Fatal("reply with delete accepted", w.Code)
 	}
 	bad = url.Values{}
@@ -442,10 +442,10 @@ func TestBuiltinEnableDeleteSkipsExisting(t *testing.T) {
 		bad[k] = v
 	}
 	bad["save_folder"] = []string{"../outside"}
-	if w := send("POST", "/settings/workflow", bad); w.Code != http.StatusBadRequest || !strings.Contains(w.Body.String(), "relative path") {
+	if w := send("POST", "/settings/integrations", bad); w.Code != http.StatusBadRequest || !strings.Contains(w.Body.String(), "relative path") {
 		t.Fatal("escaping subfolder accepted", w.Code)
 	}
-	if w := send("POST", "/settings/workflow", form); w.Code != http.StatusSeeOther {
+	if w := send("POST", "/settings/integrations", form); w.Code != http.StatusSeeOther {
 		t.Fatal("save", w.Code, w.Body.String())
 	}
 	b, _ := os.ReadFile(filepath.Join(f.home, "config.yaml"))
@@ -474,9 +474,9 @@ func TestBuiltinArchiveMove(t *testing.T) {
 	f.waitArchived()
 	old := f.workspace().Storage
 	send := f.session()
-	csrf := csrfOf(t, send("GET", "/settings/workflow?workspace=fixture", nil).Body.String())
+	csrf := csrfOf(t, send("GET", "/settings/integrations?workspace=fixture", nil).Body.String())
 	move := func(dest string) *httptest.ResponseRecorder {
-		return send("POST", "/settings/workflow", url.Values{"csrf": {csrf}, "workspace": {"fixture"}, "action": {"move_archive"}, "archive_path": {dest}})
+		return send("POST", "/settings/integrations", url.Values{"csrf": {csrf}, "workspace": {"fixture"}, "action": {"move_archive"}, "archive_path": {dest}})
 	}
 	busy := filepath.Join(f.home, "busy")
 	_ = os.MkdirAll(busy, 0700)

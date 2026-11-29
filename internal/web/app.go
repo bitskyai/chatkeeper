@@ -30,7 +30,7 @@ import (
 
 //go:embed static/*
 var assets embed.FS
-var adminPages = template.Must(template.New("admin.html").Funcs(simpleTemplateFuncs()).ParseFS(templates, "templates/admin.html"))
+var adminPages = template.Must(template.New("admin.html").Funcs(simpleTemplateFuncs()).ParseFS(templates, "templates/admin.html", "templates/rules.html"))
 var workspacePattern = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]{0,63}$`)
 
 type Options struct {
@@ -71,6 +71,12 @@ type App struct {
 	reportMu          sync.Mutex
 	checks            map[string]*checkState
 	labels            labelCache
+	// probeMu guards the dashboard probes and the Rules choices.
+	probeMu sync.Mutex
+	probes  map[string]*probeState
+	dirs    map[string]*ruleDirectory
+	// rulesMu serialises Rules changes (read, change, validate, write).
+	rulesMu sync.Mutex
 }
 type wizard struct {
 	Simple            bool
@@ -108,6 +114,11 @@ type card struct {
 	Ready    bool
 }
 type workspaceRow struct {
+	Platform, Storage, RulesURL                              string
+	Status                                                   status
+	Sentence                                                 sentenceView
+	Problems                                                 []problemCard
+	Recent                                                   []recentRow
 	ID, State, Error, Transport, CleanupTitle, WorkflowSteps string
 	LastCapture                                              when
 	Paused                                                   bool
@@ -115,13 +126,14 @@ type workspaceRow struct {
 	Activity                                                 []activityRow
 	Check                                                    *checkView
 	Upgrades                                                 []pluginapi.Link
-	Pipeline                                                 []pipelineStep
 	Runs                                                     []runRow
 	CSRF                                                     string
 }
 type page struct {
 	Simple                                                       bool
 	Rule                                                         *simpleRuleView
+	Rules                                                        *rulesView
+	Connect                                                      *connectView
 	Try                                                          *simpleTryView
 	Title, Kind, Body, CSRF, Error, Storage, Workspace, Reaction string
 	AfterArchive, Platform, DeleteNote                           string
@@ -150,6 +162,10 @@ type page struct {
 	LinkHelp                                                     map[string]*helpView
 	Perms                                                        *permCard
 	PermCards                                                    []*permCard
+	Filter, Text                                                 string
+	// CardBody shows the instructions inside the permission card: they
+	// name the permission to grant (upgrade pages).
+	CardBody bool
 }
 
 func NewApp(o Options) (*App, error) {
@@ -385,6 +401,21 @@ func (a *App) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		a.serveViewer(w, r, "")
 		return
 	}
+	// The pages Rules replaced stay reachable under /legacy until the old UI
+	// is removed (simple setup PR 6); their old URLs redirect to Rules.
+	if rest, ok := strings.CutPrefix(r.URL.Path, "/legacy/"); ok && (r.Method == "GET" || r.Method == "HEAD") {
+		switch {
+		case rest == "settings/cleanup":
+			a.cleanupSettings(w, r, csrf, false)
+		case rest == "settings/workflow":
+			a.workflowSettings(w, r, csrf)
+		case strings.HasPrefix(rest, "cleanup/"):
+			a.cleanupPage(w, r, id, csrf)
+		default:
+			http.NotFound(w, r)
+		}
+		return
+	}
 	switch {
 	case r.URL.Path == "/logs/":
 		a.logsPage(w, r, csrf)
@@ -394,7 +425,15 @@ func (a *App) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		} else {
 			a.dashboard(w, r, csrf, false)
 		}
+	case r.URL.Path == "/rules" || strings.HasPrefix(r.URL.Path, "/rules/"):
+		a.rules(w, r, csrf)
 	case strings.HasPrefix(r.URL.Path, "/cleanup/"):
+		// The Cleanup page is replaced by Rules; its actions stay callable
+		// until the old UI is removed.
+		if r.Method == "GET" || r.Method == "HEAD" {
+			redirectToRules(w, r)
+			return
+		}
 		a.cleanupPage(w, r, id, csrf)
 	case strings.HasPrefix(r.URL.Path, "/setup/"):
 		a.setup(w, r, id, csrf)
@@ -418,7 +457,7 @@ func (a *App) viewer(token string) *Viewer {
 	a.viewerMu.Unlock()
 	sources := map[string]Source{}
 	for _, r := range a.Manager.List() {
-		sources[r.Entry.Workspace.ID] = Source{Store: r.Store, Content: r.Entry.Plugin.Content(), Triggers: r.Entry.Workspace.Trigger.Reactions, path: r.Entry.Workspace.Storage}
+		sources[r.Entry.Workspace.ID] = Source{Store: r.Store, Content: r.Entry.Plugin.Content(), Triggers: r.Entry.Workspace.Trigger.Reactions, Platform: r.Entry.Plugin.Manifest().Name, path: r.Entry.Workspace.Storage}
 	}
 	v := New(sources, token)
 	a.viewerMu.Lock()
@@ -462,7 +501,7 @@ func (a *App) render(w http.ResponseWriter, p page) {
 		w.Header().Set("Content-Security-Policy", "default-src 'self'; img-src 'self' "+p.ImageOrigins+"; script-src 'self'; style-src 'self'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'")
 	}
 	if a.opts.Dev {
-		t, e := template.New("admin.html").Funcs(simpleTemplateFuncs()).ParseFiles("internal/web/templates/admin.html")
+		t, e := template.New("admin.html").Funcs(simpleTemplateFuncs()).ParseFiles("internal/web/templates/admin.html", "internal/web/templates/rules.html")
 		if e == nil {
 			_ = t.ExecuteTemplate(w, "admin", p)
 			return
@@ -1178,7 +1217,11 @@ func (a *App) archiveRows(workspace string) []row {
 			if err != nil {
 				continue
 			}
-			rows = append(rows, row{URL: viewURL(wid, k), Label: a.threadLabel(a.ctx, r, k) + cleanupLabel(snap)})
+			label := a.threadLabel(a.ctx, r, k)
+			if snap != nil && snap.CleanupStatus != "" {
+				label += " · deleted from " + r.Entry.Plugin.Manifest().Name
+			}
+			rows = append(rows, row{URL: viewURL(wid, k), Label: label})
 		}
 		_ = store.Close()
 	}

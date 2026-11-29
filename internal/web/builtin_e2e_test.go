@@ -64,7 +64,7 @@ func TestBrowserBuiltinWorkflow(t *testing.T) {
 				}
 			}
 			run(chromedp.Navigate(f.a.LaunchURL(server.URL)), chromedp.Poll[chromedp.Void](`document.querySelector('h1') !== null`))
-			run(chromedp.Navigate(server.URL+"/settings/workflow?workspace=fixture"), has("Built-in workflow"), has("5 · Delete from Slack"), has("Recent runs"))
+			run(chromedp.Navigate(server.URL+"/settings/integrations?workspace=fixture"), has("Built-in workflow"), has("5 · Delete from Slack"), has("Recent runs"))
 			// No horizontal scrolling at any width.
 			var overflow bool
 			run(browserEvaluate(`document.documentElement.scrollWidth > window.innerWidth + 1`, &overflow))

@@ -1,6 +1,7 @@
 package web
 
 import (
+	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
@@ -21,6 +22,13 @@ func TestCleanupAdminAndCSRF(t *testing.T) {
 	a.ServeHTTP(login, httptest.NewRequest("GET", "http://127.0.0.1/login?token=synthetic-launch", nil))
 	cookie := login.Result().Cookies()[0]
 	r := httptest.NewRequest("GET", "http://127.0.0.1/cleanup/", nil)
+	r.AddCookie(cookie)
+	w = httptest.NewRecorder()
+	a.ServeHTTP(w, r)
+	if w.Code != http.StatusSeeOther || w.Header().Get("Location") != "/rules" {
+		t.Fatal("old Cleanup page does not redirect to Rules", w.Code, w.Header())
+	}
+	r = httptest.NewRequest("GET", "http://127.0.0.1/legacy/cleanup/", nil)
 	r.AddCookie(cookie)
 	w = httptest.NewRecorder()
 	a.ServeHTTP(w, r)

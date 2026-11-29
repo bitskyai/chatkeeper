@@ -15,8 +15,11 @@ func (h *harness) repairScenarios() {
 		id      string
 		mode    int32
 		problem string
+		// fixes are the one-button fixes design §5 names for the problem;
+		// "Fix" is accepted for all of them.
+		fixes []string
 	}{
-		{"T7-bot", 1, "token"}, {"T7-user", 2, "token"}, {"T7-channel", 3, "channel"},
+		{"T7-bot", 1, "token", []string{"Paste a new token"}}, {"T7-user", 2, "token", []string{"Paste your token"}}, {"T7-channel", 3, "channel", []string{"Pick channels"}},
 	} {
 		_ = h.homePage()
 		h.task(f.id, func() (string, error) {
@@ -25,19 +28,30 @@ func (h *harness) repairScenarios() {
 			}
 			h.fault.Store(f.mode)
 			defer h.fault.Store(0)
-			if e := h.waitText(f.problem, 55*time.Second); e != nil {
-				return "", e
+			// The page must update by itself: wait for the problem to be
+			// named together with exactly one of its fix actions.
+			role, label := "", ""
+			deadline := time.Now().Add(55 * time.Second)
+			for label == "" && time.Now().Before(deadline) {
+				if strings.Contains(strings.ToLower(h.text()), f.problem) {
+					for _, l := range append([]string{"Fix"}, f.fixes...) {
+						for _, r := range []string{"button", "link"} {
+							if label == "" && h.has(r, l) {
+								role, label = r, l
+							}
+						}
+					}
+				}
+				if label == "" {
+					if e := h.pause(250 * time.Millisecond); e != nil {
+						return "", e
+					}
+				}
 			}
-			// Error details must be visible, not a raw API code or just a red icon.
 			if !strings.Contains(strings.ToLower(h.text()), f.problem) {
 				return "", errors.New("dashboard did not name the problem")
 			}
-			role := "button"
-			label := "Fix"
-			if !h.has(role, label) {
-				role = "link"
-			}
-			if !h.has(role, label) {
+			if label == "" {
 				return h.unavailable("dashboard problem card with one fix action")
 			}
 			if e := h.click(role, label); e != nil {

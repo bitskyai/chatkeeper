@@ -140,7 +140,14 @@ func TestWizardBackTestSkipPickerAndCheckNow(t *testing.T) {
 	// polling-only workspace, rejects another app's token and saves a good one.
 	upgrade := "/settings/upgrade?step=app_token&workspace=fixture"
 	c.do("GET", "/", nil)
-	c.expect("Your threads, kept safe", "Make it instant", upgrade)
+	// The dashboard's Make it instant opens the same paste box as setup,
+	// with the step's instructions; the upgrade page stays available.
+	c.expect("Your threads, kept safe", "Make it instant")
+	if !regexp.MustCompile(`href="/settings/connect\?step=app_token(&amp;|&)workspace=fixture"`).MatchString(c.body) {
+		t.Fatal(regexp.MustCompile(`href="[^"]*connect[^"]*"`).FindAllString(c.body, -1))
+	}
+	c.do("GET", "/settings/connect?step=app_token&workspace=fixture", nil)
+	c.expect("Make it instant", "Paste the tokens", ">connections:write</code>", `class="perms" open`)
 	// Only steps that declare an Upgrade can be reopened.
 	for _, bad := range []string{"/settings/upgrade?step=bot_token&workspace=fixture", "/settings/upgrade?step=app_token&workspace=missing"} {
 		if res, e := c.http.Get(c.base + bad); e != nil || res.StatusCode != http.StatusNotFound {
@@ -159,7 +166,7 @@ func TestWizardBackTestSkipPickerAndCheckNow(t *testing.T) {
 	c.do("POST", "/settings/upgrade", url.Values{"workspace": {"fixture"}, "step": {"app_token"}, "app_token": {"xapp-other-app"}, "action": {"save"}})
 	c.expect("Add the app-level token", "different Slack app")
 	c.do("POST", "/settings/upgrade", url.Values{"workspace": {"fixture"}, "step": {"app_token"}, "app_token": {"xapp-synthetic"}, "action": {"save"}})
-	c.expect("Your threads, kept safe", "Live events")
+	c.expect("Your threads, kept safe")
 	if strings.Contains(c.body, "Make it instant") {
 		t.Fatal("upgrade still offered after saving the token")
 	}

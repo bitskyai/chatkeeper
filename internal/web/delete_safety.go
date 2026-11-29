@@ -503,6 +503,8 @@ func (a *App) decideBrake(ctx context.Context, wid, decision string) (int, error
 const (
 	runKeep      = "keep"
 	runDeleteNow = "delete_now"
+	// runRetry tries a delete that failed for good once more.
+	runRetry = "retry"
 )
 
 // pendingDeleteAction keeps one thread in the source, or deletes it now instead of
@@ -526,6 +528,8 @@ func (a *App) pendingDeleteAction(ctx context.Context, wid string, k pluginapi.K
 		*s = stepState{Status: statusSkipped, Error: keptOne, At: now.Unix()}
 	case action == runDeleteNow && (s.Status == statusScheduled || s.Status == statusHeld):
 		s.Status, s.Due, s.Error, s.Released = statusScheduled, now.Unix(), "", true
+	case action == runRetry && s.Status == statusFailed && s.Final:
+		s.Status, s.Due, s.Error, s.Final, s.Attempts = statusScheduled, now.Unix(), "", false, 0
 	default:
 		a.builtin.mu.Unlock()
 		return errors.New("this thread's delete can no longer be changed")
@@ -533,7 +537,7 @@ func (a *App) pendingDeleteAction(ctx context.Context, wid string, k pluginapi.K
 	e = a.saveRun(wid, k, run, now)
 	logStep(wid, k, stepDelete, s)
 	a.builtin.mu.Unlock()
-	if e == nil && action == runDeleteNow {
+	if e == nil && (action == runDeleteNow || action == runRetry) {
 		a.builtin.enqueue(builtinItem{ws: wid, k: k})
 	}
 	return e

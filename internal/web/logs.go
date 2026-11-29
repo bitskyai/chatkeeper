@@ -2,13 +2,13 @@ package web
 
 import (
 	"fmt"
+	"github.com/bitskyai/chatkeeper/internal/app"
 	"github.com/bitskyai/chatkeeper/internal/logging"
-	"html/template"
 	"net/http"
+	"sort"
 	"strings"
+	"time"
 )
-
-var logsTemplate = template.Must(template.New("logs").Parse(`<!doctype html><html lang="en" data-flow="legacy"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta http-equiv="refresh" content="5"><title>Logs · ChatKeeper</title><link rel="stylesheet" href="/static/app.css"></head><body><header><a href="/">ChatKeeper</a></header><main><h1>Logs</h1><p>Refreshes every five seconds. Shows the latest 200 matching lines.</p><form method="get"><label>Filter <input name="filter" value="{{.Filter}}" placeholder="error, archive, method…"></label><button>Filter</button></form><p><a href="?download=1&amp;filter={{.Filter}}">Download logs</a></p><pre>{{.Text}}</pre></main></body></html>`))
 
 // logsPage is reachable only through the administrator session gate.
 func (a *App) logsPage(w http.ResponseWriter, r *http.Request, csrf string) {
@@ -38,6 +38,32 @@ func (a *App) logsPage(w http.ResponseWriter, r *http.Request, csrf string) {
 		fmt.Fprintln(w, strings.Join(lines, "\n"))
 		return
 	}
-	w.Header().Set("Content-Type", "text/html; charset=utf-8")
-	_ = logsTemplate.Execute(w, struct{ Filter, Text string }{filter, strings.Join(lines, "\n")})
+	// Logs is the technical view: Check now, the scan report, recent runs
+	// with their step states and every capture event, per workspace.
+	pg := page{Title: "Logs", Kind: "logs", CSRF: csrf, Filter: filter, Text: strings.Join(lines, "\n")}
+	now := time.Now()
+	var list []*app.Running
+	if a.Manager != nil {
+		pg.Error, list = a.Manager.Failure(), a.Manager.List()
+	}
+	for _, running := range list {
+		health := running.Runtime.Health()
+		wr := workspaceRow{ID: running.Entry.Workspace.ID, Transport: transportLabel(running), CSRF: csrf}
+		if health.ErrorClass != "" {
+			wr.Error = health.ErrorClass
+			if health.LastError != "" {
+				wr.Error += ": " + health.LastError
+			}
+		}
+		events := running.Runtime.Activity()
+		if len(events) > 50 {
+			events = events[:50]
+		}
+		wr.Activity = activityRows(events, now)
+		wr.Runs = a.recentRuns(r.Context(), running, 20)
+		wr.Check = a.checkPanel(r.Context(), running)
+		pg.Workspaces = append(pg.Workspaces, wr)
+	}
+	sort.Slice(pg.Workspaces, func(i, j int) bool { return pg.Workspaces[i].ID < pg.Workspaces[j].ID })
+	a.render(w, pg)
 }

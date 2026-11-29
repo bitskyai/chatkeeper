@@ -294,7 +294,7 @@ func (a *App) workflowSettings(w http.ResponseWriter, r *http.Request, csrf stri
 				render(http.StatusBadRequest)
 				return
 			}
-			http.Redirect(w, r, "/settings/workflow?"+url.Values{"workspace": {ws.ID}, "decided": {decision}, "n": {strconv.Itoa(n)}}.Encode(), http.StatusSeeOther)
+			http.Redirect(w, r, r.URL.Path+"?"+url.Values{"workspace": {ws.ID}, "decided": {decision}, "n": {strconv.Itoa(n)}}.Encode(), http.StatusSeeOther)
 			return
 		case "run_keep", "run_delete_now":
 			k := pluginapi.Key{Channel: r.FormValue("channel"), RootTS: r.FormValue("root")}
@@ -303,7 +303,7 @@ func (a *App) workflowSettings(w http.ResponseWriter, r *http.Request, csrf stri
 				render(http.StatusBadRequest)
 				return
 			}
-			http.Redirect(w, r, "/settings/workflow?"+url.Values{"workspace": {ws.ID}, "run": {strings.TrimPrefix(action, "run_")}}.Encode(), http.StatusSeeOther)
+			http.Redirect(w, r, r.URL.Path+"?"+url.Values{"workspace": {ws.ID}, "run": {strings.TrimPrefix(action, "run_")}}.Encode(), http.StatusSeeOther)
 			return
 		}
 		if pg.Managed {
@@ -320,7 +320,7 @@ func (a *App) workflowSettings(w http.ResponseWriter, r *http.Request, csrf stri
 				return
 			}
 			q := url.Values{"workspace": {ws.ID}, "moved": {strconv.Itoa(n)}, "old": {ws.Storage}}
-			http.Redirect(w, r, "/settings/workflow?"+q.Encode(), http.StatusSeeOther)
+			http.Redirect(w, r, r.URL.Path+"?"+q.Encode(), http.StatusSeeOther)
 			return
 		}
 		raw, msg := a.workflowForm(r, *entry, &pg)
@@ -336,7 +336,7 @@ func (a *App) workflowSettings(w http.ResponseWriter, r *http.Request, csrf stri
 		}
 		_ = a.Manager.Reload()
 		a.reconcileBuiltin()
-		http.Redirect(w, r, "/settings/workflow?workspace="+url.QueryEscape(ws.ID)+"&saved=1", http.StatusSeeOther)
+		http.Redirect(w, r, r.URL.Path+"?workspace="+url.QueryEscape(ws.ID)+"&saved=1", http.StatusSeeOther)
 		return
 	}
 	if r.FormValue("saved") == "1" {

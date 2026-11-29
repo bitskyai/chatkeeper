@@ -1,0 +1,251 @@
+package web
+
+import (
+	"context"
+	"encoding/json"
+	"net/url"
+	"os"
+	"strings"
+	"time"
+
+	"github.com/bitskyai/chatkeeper/internal/app"
+	"github.com/bitskyai/chatkeeper/internal/config"
+	"github.com/bitskyai/chatkeeper/internal/core"
+	"github.com/bitskyai/chatkeeper/pkg/pluginapi"
+)
+
+// The dashboard names what is wrong in plain words, at most two problems,
+// worst first, each with one way to fix it (docs/design/simple-setup.md §5).
+// A background probe asks the plugin whether the platform still accepts the
+// saved credentials and whether the app can still read the chosen channels;
+// it runs only while someone is looking at the dashboard.
+
+// probeEvery is how old a probe may be before the dashboard starts another.
+var probeEvery = 10 * time.Second
+
+// probeTimeout bounds one probe.
+const probeTimeout = 10 * time.Second
+
+type probeState struct {
+	at      time.Time
+	running bool
+	done    bool
+	health  pluginapi.Health
+	// access is what the saved user token can delete; checked only when
+	// the plugin can tell.
+	access    pluginapi.DeleteAccess
+	hasAccess bool
+	hasToken  bool
+	// folder is false when the archive folder cannot be written.
+	folder bool
+}
+
+// problemCard is one dashboard problem with its fix.
+type problemCard struct {
+	Text string
+	Fix  []fixAction
+}
+
+// fixAction is a link, a form post, or text to copy.
+type fixAction struct {
+	Label, URL      string
+	Post, Action    string
+	Channel, Root   string
+	Copy, CopyID    string
+	Secondary       bool
+	Workspace, CSRF string
+}
+
+// savedCredentials resolves the workspace's saved credentials, including the
+// user token, without ever showing them.
+func (a *App) savedCredentials(entry config.Entry) pluginapi.Credentials {
+	out := pluginapi.Credentials{}
+	var raw map[string]any
+	_ = json.Unmarshal(entry.Workspace.Settings, &raw)
+	for _, f := range schemaFields(entry.Plugin.CredentialSchema()) {
+		if v := entry.Credentials[f.Name]; v != "" {
+			out[f.Name] = v
+			continue
+		}
+		if name := credentialReference(entry.Plugin, raw, f.Name); name != "" {
+			if v, _, _ := a.Secrets.Get(name); v != "" {
+				out[f.Name] = v
+			}
+		}
+	}
+	if out["cleanup_token"] == "" && entry.Workspace.Cleanup.TokenEnv != "" {
+		if v, _, _ := a.Secrets.Get(entry.Workspace.Cleanup.TokenEnv); v != "" {
+			out["cleanup_token"] = v
+		}
+	}
+	return out
+}
+
+// probe returns the last probe of the workspace and starts a new one in the
+// background when it is older than probeEvery.
+func (a *App) probe(running *app.Running) probeState {
+	id := running.Entry.Workspace.ID
+	a.probeMu.Lock()
+	defer a.probeMu.Unlock()
+	if a.probes == nil {
+		a.probes = map[string]*probeState{}
+	}
+	p := a.probes[id]
+	if p == nil {
+		p = &probeState{folder: true}
+		a.probes[id] = p
+	}
+	if !p.running && time.Since(p.at) >= probeEvery {
+		p.running = true
+		entry := running.Entry
+		go a.runProbe(id, entry)
+	}
+	return *p
+}
+
+func (a *App) runProbe(id string, entry config.Entry) {
+	ctx, cancel := context.WithTimeout(a.ctx, probeTimeout)
+	defer cancel()
+	creds := a.savedCredentials(entry)
+	env := pluginapi.Env{Credentials: creds, HTTP: a.opts.HTTP}
+	next := probeState{folder: true}
+	if hp, ok := entry.Plugin.(pluginapi.HealthProber); ok {
+		next.health, _ = core.Call(ctx, probeTimeout, func(c context.Context) (pluginapi.Health, error) {
+			return hp.ProbeHealth(c, entry.Workspace, env), nil
+		})
+	}
+	next.hasToken = creds["cleanup_token"] != ""
+	if da, ok := entry.Plugin.(pluginapi.DeleteAccessor); ok && !next.health.Rejected {
+		next.access, _ = core.Call(ctx, probeTimeout, func(c context.Context) (pluginapi.DeleteAccess, error) {
+			return da.DeleteAccess(c, entry.Workspace, env, creds["cleanup_token"]), nil
+		})
+		next.hasAccess = ctx.Err() == nil
+	}
+	if s, e := os.Stat(entry.Workspace.Storage); e != nil || !s.IsDir() || s.Mode().Perm()&0200 == 0 {
+		next.folder = false
+	}
+	next.at, next.done = time.Now(), true
+	a.probeMu.Lock()
+	defer a.probeMu.Unlock()
+	if a.probes == nil {
+		a.probes = map[string]*probeState{}
+	}
+	// A forgotten probe (settings changed meanwhile) is not reinstated.
+	if cur := a.probes[id]; cur != nil && cur.running {
+		a.probes[id] = &next
+	}
+}
+
+// forgetProbe drops a workspace's probe after its credentials or channels
+// changed, so the dashboard never shows a problem that was just fixed.
+func (a *App) forgetProbe(id string) {
+	a.probeMu.Lock()
+	defer a.probeMu.Unlock()
+	delete(a.probes, id)
+}
+
+// deleteOn reports whether the workspace deletes marked threads.
+func deleteOn(ws pluginapi.Workspace) bool {
+	return ws.Builtin() && ws.Workflow.Delete.Enabled && ws.Cleanup.Enabled
+}
+
+// problems lists what keeps the workspace from doing what its rule says,
+// worst first, at most two.
+func (a *App) problems(running *app.Running, p probeState, csrf string) []problemCard {
+	ws := running.Entry.Workspace
+	platform := running.Entry.Plugin.Manifest().Name
+	cards := []problemCard{}
+	add := func(text string, fix ...fixAction) {
+		for i := range fix {
+			fix[i].Workspace, fix[i].CSRF = ws.ID, csrf
+		}
+		cards = append(cards, problemCard{Text: text, Fix: fix})
+	}
+	if p.done && p.health.Rejected {
+		add(platform+" no longer accepts ChatKeeper's token.", fixAction{Label: "Paste a new token", URL: connectURL(ws.ID)})
+	}
+	if p.done && p.hasAccess && deleteOn(ws) && p.access.Level == "none" {
+		add("ChatKeeper can save threads but can't delete them.", fixAction{Label: "Paste your token", URL: connectURL(ws.ID)})
+	}
+	if p.done && p.hasAccess && deleteOn(ws) && p.access.Level == "own" && ws.Cleanup.AllowOthers {
+		add("You're no longer a "+platform+" admin, so only your own messages can be deleted.", fixAction{Label: "Ask an admin", Copy: "Please make me a " + platform + " admin again, or run ChatKeeper setup as an admin, so ChatKeeper can delete whole threads that I mark.", CopyID: "ask-admin-" + ws.ID})
+	}
+	if p.done {
+		if len(p.health.Missing) > 0 {
+			// One card for the first channel; joining fixes the rest the same way.
+			ch := p.health.Missing[0]
+			label := channelLabel(running, ch.ID)
+			if ch.Name != "" {
+				label = "#" + ch.Name
+			}
+			text := "ChatKeeper isn't in the channel " + label + " any more."
+			if label == "a channel" {
+				text = "ChatKeeper isn't in one of its channels any more."
+			}
+			add(text, fixAction{Label: "Fix", URL: "/rules?" + url.Values{"workspace": {ws.ID}, "join": {ch.ID}}.Encode()})
+		}
+		if p.health.NoChannels {
+			add("ChatKeeper isn't in any channel yet.", fixAction{Label: "Pick channels", URL: "/rules?" + url.Values{"workspace": {ws.ID}, "open": {"channels"}}.Encode()})
+		}
+	}
+	if tripped, n := a.brake(ws.ID); tripped {
+		add(core.Plural(max(n, 1), "thread is", "threads are")+" queued for deletion.",
+			fixAction{Label: "Delete them", Post: "/rules/brake", Action: brakeDelete},
+			fixAction{Label: "Keep them all", Post: "/rules/brake", Action: brakeKeep, Secondary: true})
+	}
+	if k, ok := a.failingDelete(ws.ID); ok {
+		title := a.rootTitle(a.ctx, running, k)
+		if title == "" {
+			title = "a thread"
+		} else {
+			title = "“" + title + "”"
+		}
+		add(platform+" refused to delete "+title+".", fixAction{Label: "Try again", Post: "/rules/run", Action: runRetry, Channel: k.Channel, Root: k.RootTS})
+	}
+	if p.done && !p.folder {
+		add("ChatKeeper can't write to the archive folder.", fixAction{Label: "Open Settings", URL: "/settings/#workspace-" + ws.ID})
+	}
+	if legacy := legacySettings(ws); len(legacy) > 0 && ws.Cleanup.Enabled {
+		add("This workspace uses older delete settings ("+legacySummary(ws)+").", fixAction{Label: "Use recommended settings", URL: "/rules?" + url.Values{"workspace": {ws.ID}, "open": {"more"}}.Encode()})
+	}
+	if len(cards) > 2 {
+		cards = cards[:2]
+	}
+	return cards
+}
+
+// failingDelete finds a thread whose delete failed for good.
+func (a *App) failingDelete(ws string) (pluginapi.Key, bool) {
+	var k pluginapi.Key
+	e := a.db.QueryRow(`SELECT channel,root FROM builtin_workflow_runs WHERE workspace=? AND json_extract(state,'$.steps.delete.status')='failed' AND coalesce(json_extract(state,'$.steps.delete.final'),0)=1 ORDER BY updated DESC LIMIT 1`, ws).Scan(&k.Channel, &k.RootTS)
+	return k, e == nil
+}
+
+// status is the workspace's one-word state: Working · instant, Working ·
+// checks every N, Paused, Needs attention or Not connected.
+type status struct {
+	Word, Kind string
+	// Instant is the plugin's "Make it instant" link while polling.
+	Instant, InstantLabel string
+}
+
+func (a *App) status(running *app.Running, p probeState, cards []problemCard) status {
+	health := running.Runtime.Health()
+	switch {
+	case running.Paused || running.Suspended:
+		return status{Word: "Paused", Kind: "paused"}
+	case p.done && p.health.Rejected || health.State == "failed" || health.State == "quarantined" || health.State == "stopped":
+		return status{Word: "Not connected", Kind: "off"}
+	case len(cards) > 0:
+		return status{Word: "Needs attention", Kind: "attention"}
+	case health.Realtime:
+		return status{Word: "Working · instant", Kind: "ok"}
+	}
+	s := status{Word: "Working · checks every " + core.Every(running.Entry.Workspace.PollInterval), Kind: "ok"}
+	for _, l := range a.upgradeLinks(running) {
+		// The token goes into the same paste box as setup.
+		s.Instant, s.InstantLabel = strings.Replace(l.URL, "/settings/upgrade?", "/settings/connect?", 1), l.Label
+		break
+	}
+	return s
+}

@@ -170,7 +170,28 @@ type Channel struct{ ID, Name string }
 type ChannelStatus struct {
 	ID, Name string
 	Member   bool
-	Problem  string
+	// Private: the app cannot join the channel by itself; it must be invited.
+	Private bool
+	Problem string
+}
+
+// HealthProber is an optional Plugin extension used by the dashboard: a quick
+// check that the platform still accepts the saved connection credential and
+// that the app can still read the workspace's channels. It must be cheap
+// (a few calls) and never change anything.
+type HealthProber interface {
+	ProbeHealth(context.Context, Workspace, Env) Health
+}
+
+// Health is a dashboard probe result. Parts that could not be checked stay
+// zero: a probe that cannot reach the platform reports nothing wrong.
+type Health struct {
+	// Rejected: the platform refused the saved connection credential.
+	Rejected bool
+	// Missing lists chosen channels the app is no longer in.
+	Missing []ChannelStatus
+	// NoChannels: with automatic channels, the app is in no channel at all.
+	NoChannels bool
 }
 
 // ChannelInspector is an optional Session extension used by diagnostics.

@@ -41,7 +41,7 @@ func TestCleanupConfirmationPasswordAndDigest(t *testing.T) {
 		a.ServeHTTP(w, r)
 		return w
 	}
-	page := send("GET", "/cleanup/?workspace=fixture", nil)
+	page := send("GET", "/legacy/cleanup/?workspace=fixture", nil)
 	csrfRE := regexp.MustCompile(`name="csrf" value="([^"]+)"`)
 	match := csrfRE.FindStringSubmatch(page.Body.String())
 	if len(match) != 2 {

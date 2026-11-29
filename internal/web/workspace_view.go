@@ -2,8 +2,6 @@ package web
 
 import (
 	"context"
-	"encoding/json"
-	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -15,17 +13,9 @@ import (
 	"github.com/bitskyai/chatkeeper/pkg/pluginapi"
 )
 
-// The workspace card follows the workflow pipeline (Trigger → Archive → Save
-// thread file → Notify → Delete) and lists recent runs, one row per triggered
-// thread. The raw event stream is kept under a collapsed technical log.
-
-// pipelineStep is one step of the workflow summary.
-type pipelineStep struct {
-	Name, Summary string
-	// Title is a tooltip with technical detail (channel ids).
-	Title string
-	On    bool
-}
+// Logs lists recent runs with each step's technical state, one row per
+// triggered thread, and the raw event stream under a collapsed technical
+// log. The dashboard's sentence rows are in recent.go.
 
 // runChip is one step's status in a recent run: done, waiting, skipped or
 // failed, with the reason shown as a tooltip.
@@ -134,86 +124,6 @@ func channelTitle(id string) string {
 // threadTitle is the tooltip for a thread label: channel and thread ids.
 func threadTitle(k pluginapi.Key) string {
 	return "Channel id " + k.Channel + " · thread " + k.RootTS
-}
-
-// channelsSummary describes the trigger's channels by name.
-func channelsSummary(running *app.Running) string {
-	ws := running.Entry.Workspace
-	if ws.AutoChannels {
-		return "all channels the app is in"
-	}
-	names := []string{}
-	for _, id := range ws.Channels {
-		names = append(names, channelLabel(running, id))
-	}
-	if len(names) == 0 {
-		return "no channels"
-	}
-	return strings.Join(names, ", ")
-}
-
-// channelIDs is the tooltip listing the trigger's channel ids.
-func channelIDs(running *app.Running) string {
-	ws := running.Entry.Workspace
-	if ws.AutoChannels || len(ws.Channels) == 0 {
-		return ""
-	}
-	return "Channel ids " + strings.Join(ws.Channels, ", ")
-}
-
-// pipeline summarizes the workspace's workflow steps.
-func (a *App) pipeline(running *app.Running) []pipelineStep {
-	ws := running.Entry.Workspace
-	platform := running.Entry.Plugin.Manifest().Name
-	who := "anyone"
-	if ws.Trigger.Who == "owner" {
-		who = "owners only"
-	}
-	match := ""
-	if len(ws.Trigger.Reactions) > 1 {
-		match = " (" + matchMode(ws.Trigger) + " of these)"
-	}
-	steps := []pipelineStep{
-		{Name: "Trigger", On: true, Summary: colonList(ws.Trigger.Reactions) + match + " · " + who + " · " + channelsSummary(running), Title: channelIDs(running)},
-		{Name: "Archive", On: true, Summary: "Always on · " + ws.Storage},
-	}
-	if !ws.Builtin() {
-		return append(steps, pipelineStep{Name: "Workflow Builder steps", On: ws.WorkflowSteps, Summary: "Save, notify and delete run as steps in " + platform + " workflows"})
-	}
-	wf := ws.Workflow
-	save := pipelineStep{Name: "Save thread file", On: wf.SaveFile.Enabled, Summary: "Off"}
-	if wf.SaveFile.Enabled {
-		save.Summary = "On · " + wf.SaveFile.Format + " → " + a.exportDir(ws)
-		if wf.SaveFile.Folder != "" {
-			save.Summary += "/" + wf.SaveFile.Folder
-		}
-	}
-	notify := pipelineStep{Name: "Notify", On: wf.Notify.Enabled, Summary: "Off"}
-	if wf.Notify.Enabled {
-		parts := []string{}
-		if wf.Notify.Reaction != "" {
-			parts = append(parts, "react :"+wf.Notify.Reaction+":")
-		}
-		if wf.Notify.Reply {
-			parts = append(parts, "reply in thread")
-		}
-		notify.Summary = "On · " + strings.Join(parts, " and ")
-	}
-	del := pipelineStep{Name: "Delete from " + platform, On: wf.Delete.Enabled, Summary: "Off"}
-	if wf.Delete.Enabled {
-		del.Summary = "On · undo window " + undoText(wf.Delete.Undo)
-	}
-	return append(steps, save, notify, del)
-}
-
-func undoText(d time.Duration) string {
-	if d <= 0 {
-		return "none (deletes right after approval)"
-	}
-	if d%time.Minute == 0 {
-		return core.Plural(int(d/time.Minute), "minute", "minutes")
-	}
-	return core.Plural(int(d.Round(time.Second)/time.Second), "second", "seconds")
 }
 
 // labelCache keeps readable thread labels; reading a snapshot verifies every
@@ -340,61 +250,7 @@ func chip(step string, enabled bool, s *stepState, now time.Time) runChip {
 func (a *App) recentRuns(ctx context.Context, running *app.Running, limit int) []runRow {
 	ws := running.Entry.Workspace
 	now := time.Now()
-	type item struct {
-		k     pluginapi.Key
-		at    time.Time
-		steps map[string]*stepState
-	}
-	items := map[pluginapi.Key]*item{}
-	if ws.Builtin() {
-		rows, e := a.db.Query("SELECT channel,root,state,updated FROM builtin_workflow_runs WHERE workspace=? ORDER BY updated DESC LIMIT ?", ws.ID, limit)
-		if e == nil {
-			for rows.Next() {
-				var k pluginapi.Key
-				var raw string
-				var updated int64
-				if rows.Scan(&k.Channel, &k.RootTS, &raw, &updated) != nil {
-					continue
-				}
-				var st runState
-				if json.Unmarshal([]byte(raw), &st) != nil {
-					continue
-				}
-				items[k] = &item{k: k, at: time.Unix(updated, 0), steps: st.Steps}
-			}
-			_ = rows.Close()
-		}
-	}
-	if running.Store != nil {
-		if keys, e := running.Store.Keys(ctx); e == nil {
-			for _, k := range keys {
-				modified, _ := running.Store.Modified(k)
-				if it := items[k]; it != nil {
-					if modified.After(it.at) {
-						it.at = modified
-					}
-					continue
-				}
-				if modified.IsZero() {
-					modified = postedAt(k.RootTS)
-				}
-				items[k] = &item{k: k, at: modified}
-			}
-		}
-	}
-	list := make([]*item, 0, len(items))
-	for _, it := range items {
-		list = append(list, it)
-	}
-	sort.Slice(list, func(i, j int) bool {
-		if !list[i].at.Equal(list[j].at) {
-			return list[i].at.After(list[j].at)
-		}
-		return list[i].k.RootTS > list[j].k.RootTS
-	})
-	if len(list) > limit {
-		list = list[:limit]
-	}
+	list := a.recentItems(ctx, running, limit)
 	platform := running.Entry.Plugin.Manifest().Name
 	out := []runRow{}
 	for _, it := range list {

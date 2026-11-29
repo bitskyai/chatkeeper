@@ -120,7 +120,7 @@ func cleanupRuntime(t *testing.T, partial bool) {
 	viewer := web.New(map[string]web.Source{"fixture": {Store: s, Content: p.Content()}}, "")
 	page := httptest.NewRecorder()
 	viewer.ServeHTTP(page, httptest.NewRequest("GET", "/view/fixture/CFIXTURE/100.000001", nil))
-	if page.Code != 200 || strings.Count(page.Body.String(), "Deleted at source:") != want {
+	if page.Code != 200 || strings.Count(page.Body.String(), " · Deleted from the chat <time") != want {
 		t.Fatalf("viewer missing markers: %d %s", page.Code, page.Body.String())
 	}
 	for _, op := range []string{"search", "sync", "rebuild", "fallback"} {

@@ -91,7 +91,7 @@ func TestCleanupApplySurvivesRequestCancellation(t *testing.T) {
 		return w
 	}
 	ctx := context.Background()
-	page := send(ctx, "GET", "/cleanup/?workspace=fixture", nil)
+	page := send(ctx, "GET", "/legacy/cleanup/?workspace=fixture", nil)
 	match := regexp.MustCompile(`name="csrf" value="([^"]+)"`).FindStringSubmatch(page.Body.String())
 	if len(match) != 2 {
 		t.Fatal(page.Body.String())
@@ -113,13 +113,13 @@ func TestCleanupApplySurvivesRequestCancellation(t *testing.T) {
 	case <-time.After(5 * time.Second):
 		t.Fatal("background driver did not start")
 	}
-	page = send(ctx, "GET", "/cleanup/?workspace=fixture", nil)
+	page = send(ctx, "GET", "/legacy/cleanup/?workspace=fixture", nil)
 	if !strings.Contains(page.Body.String(), "Cleanup running") {
 		t.Fatal(page.Body.String())
 	}
 	close(release)
 	for deadline := time.Now().Add(5 * time.Second); time.Now().Before(deadline); time.Sleep(20 * time.Millisecond) {
-		page = send(ctx, "GET", "/cleanup/?workspace=fixture", nil)
+		page = send(ctx, "GET", "/legacy/cleanup/?workspace=fixture", nil)
 		if !strings.Contains(page.Body.String(), "Cleanup running") && strings.Contains(page.Body.String(), ">deleted<") {
 			return
 		}
