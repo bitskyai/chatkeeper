@@ -63,7 +63,8 @@ type App struct {
 	protocol          http.Handler
 	wizards           map[string]*wizard
 	reportMu          sync.Mutex
-	reports           map[string]*core.CheckReport
+	checks            map[string]*checkState
+	labels            labelCache
 }
 type wizard struct {
 	mu          sync.Mutex
@@ -97,12 +98,16 @@ type card struct {
 	Ready    bool
 }
 type workspaceRow struct {
-	ID, State, Error, Transport, LastCapture, CleanupTitle, WorkflowSteps string
-	Paused                                                                bool
-	Fields                                                                []field
-	Activity                                                              []core.Activity
-	Report                                                                *core.CheckReport
-	Upgrades                                                              []pluginapi.Link
+	ID, State, Error, Transport, CleanupTitle, WorkflowSteps string
+	LastCapture                                              when
+	Paused                                                   bool
+	Fields                                                   []field
+	Activity                                                 []activityRow
+	Check                                                    *checkView
+	Upgrades                                                 []pluginapi.Link
+	Pipeline                                                 []pipelineStep
+	Runs                                                     []runRow
+	CSRF                                                     string
 }
 type page struct {
 	Title, Kind, Body, CSRF, Error, Storage, Workspace, Reaction string
@@ -110,8 +115,8 @@ type page struct {
 	CanBack, CanTest, Tested, Locked, Live                       bool
 	Skip, ImageOrigins, Transport                                string
 	Checks                                                       []pluginapi.Check
-	Report                                                       *core.CheckReport
-	Activity                                                     []core.Activity
+	Report                                                       *checkView
+	Activity                                                     []activityRow
 	Messages                                                     []string
 	Links                                                        []pluginapi.Link
 	Copy                                                         []copyItem
@@ -165,7 +170,7 @@ func NewApp(o Options) (*App, error) {
 		return nil, e
 	}
 	ctx, cancel := context.WithCancel(context.Background())
-	a := &App{opts: o, db: db, ctx: ctx, cancel: cancel, launchToken: o.LaunchToken, attempts: map[string]attempts{}, wizards: map[string]*wizard{}, reports: map[string]*core.CheckReport{}, actionSlots: make(chan struct{}, maxActionJobs), builtin: newBuiltinRunner()}
+	a := &App{opts: o, db: db, ctx: ctx, cancel: cancel, launchToken: o.LaunchToken, attempts: map[string]attempts{}, wizards: map[string]*wizard{}, checks: map[string]*checkState{}, actionSlots: make(chan struct{}, maxActionJobs), builtin: newBuiltinRunner()}
 	if o.Mode == "desktop" {
 		_, _ = db.Exec("DELETE FROM sessions; DELETE FROM setup_sessions")
 	}
@@ -1077,7 +1082,7 @@ func (a *App) archiveRows(workspace string) []row {
 			if err != nil {
 				continue
 			}
-			rows = append(rows, row{URL: "/view/" + wid + "/" + k.Channel + "/" + k.RootTS, Label: wid + " · " + k.Channel + " / " + k.RootTS + cleanupLabel(snap)})
+			rows = append(rows, row{URL: viewURL(wid, k), Label: a.threadLabel(a.ctx, r, k) + cleanupLabel(snap)})
 		}
 		_ = store.Close()
 	}
@@ -1095,7 +1100,10 @@ func (a *App) live(w http.ResponseWriter, r *http.Request, csrf string, z *wizar
 	}
 	var eventCount int
 	_ = a.db.QueryRow("SELECT count(*) FROM events WHERE workspace=? AND at>=?", z.Workspace, z.Started.Unix()).Scan(&eventCount)
-	pg := page{Title: "Try your first archive", Kind: "live", CSRF: csrf, Workspace: z.Workspace, Reaction: reaction, Rows: a.archiveRows(z.Workspace), CanBack: true, Report: z.Report}
+	pg := page{Title: "Try your first archive", Kind: "live", CSRF: csrf, Workspace: z.Workspace, Reaction: reaction, Rows: a.archiveRows(z.Workspace), CanBack: true}
+	if z.Report != nil {
+		pg.Report = a.newCheckView(r.Context(), nil, z.Report, false, time.Time{})
+	}
 	if eventCount == 0 {
 		pg.Rows = nil
 	}
@@ -1108,9 +1116,13 @@ func (a *App) live(w http.ResponseWriter, r *http.Request, csrf string, z *wizar
 		}
 		pg.Transport = transportLabel(running)
 		pg.Live = running.Runtime.Health().Realtime
-		pg.Activity = running.Runtime.Activity()
-		if len(pg.Activity) > 8 {
-			pg.Activity = pg.Activity[:8]
+		list := running.Runtime.Activity()
+		if len(list) > 8 {
+			list = list[:8]
+		}
+		pg.Activity = activityRows(list, time.Now())
+		if pg.Report != nil {
+			pg.Report = a.newCheckView(r.Context(), running, z.Report, false, time.Time{})
 		}
 	}
 	if time.Since(z.Started) > 2*time.Minute && len(pg.Rows) == 0 && z.Report == nil {
@@ -1143,9 +1155,9 @@ func transportLabel(running *app.Running) string {
 	case health.State == "starting" || health.State == "":
 		return "Starting…"
 	case health.Realtime && health.RealtimeConnected:
-		return "Live events connected · polling every " + pollInterval(running)
+		return "Live events connected · backup check every " + pollInterval(running)
 	case health.Realtime:
-		return "Live events connecting · polling every " + pollInterval(running)
+		return "Live events connecting · backup check every " + pollInterval(running)
 	default:
 		return "Polling only · checks every " + pollInterval(running)
 	}
@@ -1155,7 +1167,7 @@ func pollInterval(running *app.Running) string {
 	if d <= 0 {
 		d = 120 * time.Second
 	}
-	return d.String()
+	return core.Every(d)
 }
 
 func (a *App) maintain() {

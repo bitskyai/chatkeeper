@@ -301,8 +301,10 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request) {
 		doc["channel"] = map[string]any{"id": r.URL.Query().Get("channel"), "name": "fixture", "is_member": r.URL.Query().Get("channel") == "CFIXTURE"}
 	case "emoji.list":
 		doc["emoji"] = map[string]any{"fixture_parrot": "https://emoji.slack-edge.com/TFIXTURE/fixture_parrot/0.png", "fixture_ok": "alias:white_check_mark"}
-	case "users.conversations", "conversations.list":
+	case "users.conversations":
 		doc["channels"] = []any{map[string]any{"id": "CFIXTURE", "name": "fixture", "context_team_id": "TFIXTURE"}}
+	case "conversations.list":
+		doc["channels"] = []any{map[string]any{"id": "CFIXTURE", "name": "fixture", "context_team_id": "TFIXTURE", "is_member": true}, map[string]any{"id": "COTHER", "name": "fixture-other", "context_team_id": "TFIXTURE"}}
 	case "conversations.history":
 		doc["messages"] = []any{root}
 	case "conversations.replies":

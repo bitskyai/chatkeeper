@@ -250,7 +250,7 @@ func TestBrowserWizard(t *testing.T) {
 			capture("search")
 			click("article h2 a")
 			run(has("Synthetic reply"))
-			run(chromedp.Navigate(server.URL+"/"), title("Your threads, kept safe"), has("Recent capture events"), has("Archived thread CFIXTURE / 100.000001"))
+			run(chromedp.Navigate(server.URL+"/"), title("Your threads, kept safe"), has("Recent runs"), has("Archive · done"))
 			capture("dashboard")
 			if mode == "desktop" {
 				// Polling-only workspaces offer Enable instant capture, which

@@ -74,6 +74,9 @@ type CleanupSetup struct {
 	Steps              []CleanupStep
 	OwnNote            string
 	Members, Reactions []Choice
+	// Channels lists channels for the trigger's channel picker; Label is the
+	// display name and Group is "member" when the app is already in it.
+	Channels []Choice
 	// Help lists HelpTopic keys (see SetupGuide); OAuthHelp is the key shown
 	// next to the OAuthURL link.
 	Help      []string

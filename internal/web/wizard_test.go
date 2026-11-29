@@ -180,11 +180,11 @@ func TestWizardBackTestSkipPickerAndCheckNow(t *testing.T) {
 	fake.MarkReply(true)
 	waitRunning(t, a)
 	c.do("POST", "/setup/check", nil)
-	c.expect("Try your first archive", "#fixture", "CFIXTURE", "bot is a member", "thread roots scanned", "on a reply (101.000001)", "Polling only reads reactions on the first message of a thread", "Live events are off (polling only)", "first message of each thread only")
+	c.expect("Try your first archive", "#fixture", "app is a member", "thread scanned", "on a reply (101.000001)", "Polling only reads reactions on the first message of a thread", "Live events are off (polling only)", "first message of each thread only")
 	fake.MarkReply(false)
 	fake.Mark(true)
 	c.do("POST", "/setup/check", nil)
-	c.expect("Your first thread is saved!", ":fixture_parrot: ×1", "archived", "Recent capture events")
+	c.expect("Your first thread is saved!", ":fixture_parrot: ×1", "archived", "Technical log")
 	// Back from the live page returns to storage with the saved values.
 	c.do("POST", "/setup/back", nil)
 	c.expect("Where should we save your threads?", `value="fixture"`, "readonly", "cannot change after saving")
@@ -204,9 +204,25 @@ func TestWizardBackTestSkipPickerAndCheckNow(t *testing.T) {
 	c.do("POST", "/setup/finish", nil)
 	c.expect("Clean up Slack (optional)", "Skip / Finish setup")
 	c.do("POST", "/setup/finish", url.Values{"cleanup_done": {"true"}})
-	c.expect("Your threads, kept safe", "Recent capture events", "Archived thread CFIXTURE / 100.000001", "Polling only")
+	c.expect("Your threads, kept safe", "Technical log", "Archived a thread in #fixture", "Polling only", "Recent runs", "Archive · done")
+	if strings.Contains(c.body, "CFIXTURE / 100.000001") {
+		t.Fatal("dashboard shows raw thread ids")
+	}
 	c.do("POST", "/settings/check", url.Values{"workspace": {"fixture"}})
-	c.expect("Your threads, kept safe", "Check now · fixture", "already archived (unchanged)")
+	c.expect("Your threads, kept safe", "Recent runs")
+	for deadline := time.Now().Add(20 * time.Second); time.Now().Before(deadline); time.Sleep(50 * time.Millisecond) {
+		if c.do("GET", "/settings/check?workspace=fixture", nil); strings.Contains(c.body, "Check now results") {
+			break
+		}
+	}
+	for _, want := range []string{"Check now results", "already archived (unchanged)", "How capture works now"} {
+		if !strings.Contains(c.body, want) {
+			t.Fatalf("check panel lacks %q: %s", want, c.body)
+		}
+	}
+	if strings.Contains(c.body, "hx-trigger") {
+		t.Fatal("finished check panel keeps polling")
+	}
 	// Enable instant capture reopens the app-level token step for the
 	// polling-only workspace, rejects another app's token and saves a good one.
 	upgrade := "/settings/upgrade?step=app_token&workspace=fixture"

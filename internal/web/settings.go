@@ -3,6 +3,7 @@ package web
 import (
 	"context"
 	"encoding/json"
+	"github.com/bitskyai/chatkeeper/internal/app"
 	"github.com/bitskyai/chatkeeper/internal/config"
 	"github.com/bitskyai/chatkeeper/pkg/pluginapi"
 	"net/http"
@@ -30,15 +31,17 @@ func (a *App) dashboard(w http.ResponseWriter, r *http.Request, csrf string, set
 		} else if running.Suspended {
 			state = "Paused for cleanup"
 		}
-		last := "Waiting for first archive"
-		if !health.LastCapture.IsZero() {
-			last = health.LastCapture.UTC().Format(time.RFC3339)
-		}
 		errText := health.ErrorClass
 		if health.ErrorClass != "" && health.LastError != "" {
 			errText += ": " + health.LastError
 		}
-		wr := workspaceRow{ID: running.Entry.Workspace.ID, State: state, Error: errText, Transport: transport, LastCapture: last, Paused: running.Paused, Activity: running.Runtime.Activity()}
+		now := time.Now()
+		wr := workspaceRow{ID: running.Entry.Workspace.ID, State: state, Error: errText, Transport: transport, LastCapture: at(health.LastCapture, now), Paused: running.Paused, CSRF: csrf}
+		list := running.Runtime.Activity()
+		if len(list) > 20 {
+			list = list[:20]
+		}
+		wr.Activity = activityRows(list, now)
 		if _, ok := running.Entry.Plugin.(pluginapi.CleanupConfigurator); ok {
 			wr.CleanupTitle = "Delete from " + running.Entry.Plugin.Manifest().Name + " after archiving"
 		}
@@ -48,12 +51,9 @@ func (a *App) dashboard(w http.ResponseWriter, r *http.Request, csrf string, set
 				wr.WorkflowSteps = "Workflow Builder steps"
 			}
 		}
-		if len(wr.Activity) > 10 {
-			wr.Activity = wr.Activity[:10]
-		}
-		a.reportMu.Lock()
-		wr.Report = a.reports[wr.ID]
-		a.reportMu.Unlock()
+		wr.Pipeline = a.pipeline(running)
+		wr.Runs = a.recentRuns(r.Context(), running, 10)
+		wr.Check = a.checkPanel(r.Context(), running)
 		wr.Upgrades = a.upgradeLinks(running)
 		wr.Fields = schemaFields(running.Entry.Plugin.CredentialSchema())
 		var raw map[string]any
@@ -94,6 +94,15 @@ func (a *App) settings(w http.ResponseWriter, r *http.Request, csrf string) {
 		a.workflowSettings(w, r, csrf)
 		return
 	}
+	if r.URL.Path == "/settings/check" && r.Method == "GET" {
+		running := a.running(r.FormValue("workspace"))
+		if running == nil {
+			http.NotFound(w, r)
+			return
+		}
+		a.renderCheckPanel(w, r, running)
+		return
+	}
 	if r.URL.Path == "/settings/upgrade" {
 		a.upgrade(w, r, csrf)
 		return
@@ -122,19 +131,21 @@ func (a *App) settings(w http.ResponseWriter, r *http.Request, csrf string) {
 		return
 	case "/settings/check":
 		id := r.FormValue("workspace")
-		for _, running := range a.Manager.List() {
-			if running.Entry.Workspace.ID == id {
-				ctx, cancel := context.WithTimeout(r.Context(), 90*time.Second)
-				report := a.Manager.CheckNow(ctx, id)
-				cancel()
-				a.reportMu.Lock()
-				a.reports[id] = &report
-				a.reportMu.Unlock()
-				http.Redirect(w, r, "/#workspace-"+id, http.StatusSeeOther)
-				return
-			}
+		running := a.running(id)
+		if running == nil {
+			http.NotFound(w, r)
+			return
 		}
-		http.NotFound(w, r)
+		a.startCheck(id)
+		if r.Header.Get("HX-Request") == "true" {
+			a.renderCheckPanel(w, r, running)
+			return
+		}
+		back := "/"
+		if strings.HasPrefix(r.Referer(), "http") && strings.Contains(r.Referer(), "/settings/") {
+			back = "/settings/"
+		}
+		http.Redirect(w, r, back+"#workspace-"+id, http.StatusSeeOther)
 		return
 	case "/settings/remove", "/settings/pause", "/settings/credentials":
 		id := r.FormValue("workspace")
@@ -228,4 +239,70 @@ func credentialReference(p pluginapi.Plugin, raw map[string]any, key string) str
 	}
 	_ = json.Unmarshal(p.CredentialSchema(), &cs)
 	return cs.Properties[key].Env
+}
+
+func (a *App) running(id string) *app.Running {
+	for _, running := range a.Manager.List() {
+		if running.Entry.Workspace.ID == id {
+			return running
+		}
+	}
+	return nil
+}
+
+// checkTimeout bounds one Check now; it runs in the background, so leaving
+// the page does not cancel it.
+var checkTimeout = 10 * time.Minute
+
+// startCheck runs Check now in the background unless one is running.
+func (a *App) startCheck(id string) {
+	a.reportMu.Lock()
+	if c := a.checks[id]; c != nil && c.running {
+		a.reportMu.Unlock()
+		return
+	}
+	state := &checkState{running: true, started: time.Now()}
+	if old := a.checks[id]; old != nil {
+		state.report = old.report
+	}
+	a.checks[id] = state
+	a.reportMu.Unlock()
+	go func() {
+		ctx, cancel := context.WithTimeout(a.ctx, checkTimeout)
+		report := a.Manager.CheckNow(ctx, id)
+		cancel()
+		a.reportMu.Lock()
+		state.running, state.report = false, &report
+		a.reportMu.Unlock()
+	}()
+}
+
+// checkPanel is the workspace's Check now state, or nil before the first.
+func (a *App) checkPanel(ctx context.Context, running *app.Running) *checkView {
+	a.reportMu.Lock()
+	c := a.checks[running.Entry.Workspace.ID]
+	var state checkState
+	if c != nil {
+		state = *c
+	}
+	a.reportMu.Unlock()
+	if c == nil {
+		return nil
+	}
+	report := state.report
+	if state.running {
+		report = nil
+	}
+	v := a.newCheckView(ctx, running, report, state.running, state.started)
+	v.Workspace = running.Entry.Workspace.ID
+	return v
+}
+
+func (a *App) renderCheckPanel(w http.ResponseWriter, r *http.Request, running *app.Running) {
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	v := a.checkPanel(r.Context(), running)
+	if v == nil {
+		v = &checkView{Workspace: running.Entry.Workspace.ID}
+	}
+	_ = adminPages.ExecuteTemplate(w, "checkpanel", v)
 }

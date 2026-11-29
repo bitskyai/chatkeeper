@@ -49,6 +49,9 @@ type Runtime struct {
 	// gaps holds items the last capture of a thread could not store.
 	gaps        map[pluginapi.Key][]pluginapi.Gap
 	lastPollErr string
+	// names caches channel display names reported by the plugin.
+	names     map[string]string
+	lastNames time.Time
 }
 
 func New(ws pluginapi.Workspace, p pluginapi.Plugin, env pluginapi.Env, store storage.Store) *Runtime {
@@ -58,9 +61,69 @@ func New(ws pluginapi.Workspace, p pluginapi.Plugin, env pluginapi.Env, store st
 	}
 	env.Credentials = scoped
 	env.Log = pluginapi.RedactingLogger(env.Log, scoped)
-	return &Runtime{Workspace: ws, Plugin: p, Env: env, Store: store, Queue: NewQueue(1024), HookTimeout: 30 * time.Second, StopTimeout: 10 * time.Second, Backoff: 5 * time.Second, marked: map[pluginapi.Key]bool{}, failures: map[pluginapi.Key]string{}, gaps: map[pluginapi.Key][]pluginapi.Gap{}, active: map[string]bool{}, watermarks: map[string]time.Time{}, checks: make(chan checkRequest), archives: make(chan archiveRequest)}
+	return &Runtime{Workspace: ws, Plugin: p, Env: env, Store: store, Queue: NewQueue(1024), HookTimeout: 30 * time.Second, StopTimeout: 10 * time.Second, Backoff: 5 * time.Second, marked: map[pluginapi.Key]bool{}, failures: map[pluginapi.Key]string{}, gaps: map[pluginapi.Key][]pluginapi.Gap{}, active: map[string]bool{}, names: map[string]string{}, watermarks: map[string]time.Time{}, checks: make(chan checkRequest), archives: make(chan archiveRequest)}
 }
 func (r *Runtime) Health() Health { r.mu.RLock(); defer r.mu.RUnlock(); return r.health }
+
+// ChannelName is the cached display name of a channel ("" when unknown).
+func (r *Runtime) ChannelName(id string) string {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	return r.names[id]
+}
+
+func (r *Runtime) setNames(channels []pluginapi.Channel) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.names == nil {
+		r.names = map[string]string{}
+	}
+	for _, ch := range channels {
+		if ch.Name != "" {
+			r.names[ch.ID] = ch.Name
+		}
+	}
+	r.lastNames = r.now()
+}
+
+// label renders a channel for activity text: "#name", or the id when unknown.
+func (r *Runtime) label(id string) string {
+	if n := r.ChannelName(id); n != "" {
+		return "#" + n
+	}
+	return id
+}
+
+// refreshNames asks the plugin for missing channel names at most hourly.
+func (r *Runtime) refreshNames(ctx context.Context, s pluginapi.Session, channels []string) {
+	inspector, ok := s.(pluginapi.ChannelInspector)
+	if !ok || len(channels) == 0 {
+		return
+	}
+	r.mu.RLock()
+	missing := false
+	for _, id := range channels {
+		if r.names[id] == "" {
+			missing = true
+		}
+	}
+	recent := !r.lastNames.IsZero() && r.now().Sub(r.lastNames) < time.Hour
+	r.mu.RUnlock()
+	if !missing || recent {
+		return
+	}
+	statuses, e := Call(ctx, r.HookTimeout, func(c context.Context) ([]pluginapi.ChannelStatus, error) {
+		return inspector.InspectChannels(c, channels)
+	})
+	if e != nil {
+		return
+	}
+	found := []pluginapi.Channel{}
+	for _, st := range statuses {
+		found = append(found, pluginapi.Channel{ID: st.ID, Name: st.Name})
+	}
+	r.setNames(found)
+}
 
 // Cause renders an error for users and logs: credential values of this
 // workspace and credential-shaped text are removed and the length is bounded.
@@ -117,7 +180,7 @@ func (r *Runtime) noteResult(ctx context.Context, k pluginapi.Key, changed bool,
 		}
 		r.failures[k] = cause
 		r.logger().Warn("thread archive failed", "workspace", r.Workspace.ID, "channel", k.Channel, "root", k.RootTS, "error", cause)
-		r.record("error", "Archive failed for "+k.Channel+" / "+k.RootTS+": "+cause)
+		r.record("error", "Archive failed for a thread in "+r.label(k.Channel)+" ("+k.RootTS+"): "+cause)
 		return
 	}
 	if _, failed := r.failures[k]; failed {
@@ -127,7 +190,7 @@ func (r *Runtime) noteResult(ctx context.Context, k pluginapi.Key, changed bool,
 	if gaps := r.gaps[k]; changed && len(gaps) > 0 {
 		summary := GapSummary(gaps)
 		r.logger().Warn("thread archived with missing items", "workspace", r.Workspace.ID, "channel", k.Channel, "root", k.RootTS, "missing", len(gaps), "detail", summary)
-		r.record("archive", "Archived thread "+k.Channel+" / "+k.RootTS+"; "+summary)
+		r.record("archive", "Archived a thread in "+r.label(k.Channel)+" ("+k.RootTS+"); "+summary)
 	}
 }
 
@@ -275,7 +338,7 @@ func (r *Runtime) captureWith(ctx context.Context, s pluginapi.Session, k plugin
 		r.health.LastCapture = r.now()
 		r.mu.Unlock()
 		r.logger().Info("thread archived", "workspace", r.Workspace.ID, "channel", k.Channel, "root", k.RootTS, "missing_items", len(snapshot.Manifest.Gaps))
-		r.record("archive", "Archived thread "+k.Channel+" / "+k.RootTS)
+		r.record("archive", "Archived a thread in "+r.label(k.Channel)+" ("+k.RootTS+")")
 	}
 	return changed, nil
 }
@@ -306,6 +369,7 @@ func (r *Runtime) backfill(ctx context.Context, s pluginapi.Session, trace *Chec
 		for _, ch := range channels {
 			r.active[ch.ID] = true
 		}
+		r.setNames(channels)
 	} else {
 		for _, ch := range r.Workspace.Channels {
 			r.active[ch] = true
@@ -328,8 +392,14 @@ func (r *Runtime) backfill(ctx context.Context, s pluginapi.Session, trace *Chec
 	if trace != nil {
 		trace.Full = full
 		r.inspectChannels(ctx, s, channels, trace)
+	} else if full {
+		r.refreshNames(ctx, s, channels)
 	}
-	scanned, candidates := 0, 0
+	scanned, fresh, unchanged := 0, 0, 0
+	archived := map[pluginapi.Key]bool{}
+	for _, k := range keys {
+		archived[k] = true
+	}
 	for _, channel := range channels {
 		if err := ctx.Err(); err != nil {
 			return changed, err
@@ -425,7 +495,11 @@ func (r *Runtime) backfill(ctx context.Context, s pluginapi.Session, trace *Chec
 		if trace != nil {
 			r.inspectReplies(ctx, s, roots, trace)
 		}
-		candidates += len(set)
+		for k := range set {
+			if !archived[k] {
+				fresh++
+			}
+		}
 		for _, k := range keys {
 			if err := ctx.Err(); err != nil {
 				return changed, err
@@ -472,6 +546,8 @@ func (r *Runtime) backfill(ctx context.Context, s pluginapi.Session, trace *Chec
 			}
 			if ok {
 				changed++
+			} else if r.marked[k] {
+				unchanged++
 			}
 		}
 	}
@@ -481,7 +557,7 @@ func (r *Runtime) backfill(ctx context.Context, s pluginapi.Session, trace *Chec
 	r.mu.Lock()
 	r.lastPoll = now
 	r.mu.Unlock()
-	summary := fmt.Sprintf("Checked %d channels, %d thread roots, %d matched, %d archived or updated", len(channels), scanned, candidates, changed)
+	summary := PollSummary(len(channels), scanned, fresh, changed, unchanged)
 	if lastErr != nil {
 		cause := r.Cause(lastErr)
 		summary += "; some reads failed: " + cause
@@ -503,6 +579,27 @@ func (r *Runtime) backfill(ctx context.Context, s pluginapi.Session, trace *Chec
 	}
 	return changed, lastErr
 }
+
+// PollSummary is the technical-log line for one poll, e.g. "Checked 1 channel ·
+// 3 threads scanned · 0 new reactions · 0 archived · 3 unchanged". Unchanged
+// threads were re-read and left as they were: nothing was written.
+func PollSummary(channels, scanned, fresh, archived, unchanged int) string {
+	s := Plural(channels, "channel", "channels") + " · " + Plural(scanned, "thread", "threads") + " scanned · " +
+		Plural(fresh, "new reaction", "new reactions") + " · " + fmt.Sprintf("%d archived", archived)
+	if unchanged > 0 {
+		s += fmt.Sprintf(" · %d unchanged", unchanged)
+	}
+	return "Checked " + s
+}
+
+// Plural renders n with the singular or plural noun.
+func Plural(n int, one, many string) string {
+	if n == 1 {
+		return "1 " + one
+	}
+	return fmt.Sprintf("%d %s", n, many)
+}
+
 func (r *Runtime) Run(ctx context.Context) {
 	delay := r.Backoff
 	for ctx.Err() == nil {
