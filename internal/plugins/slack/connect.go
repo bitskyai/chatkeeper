@@ -42,6 +42,9 @@ func validateConnect(ctx context.Context, st pluginapi.SetupState, input json.Ra
 			settings, _ = json.Marshal(map[string]any{"team_id": doc["team_id"]})
 		}
 	}
+	if in.Key == "cleanup_token" && env.Credentials["cleanup_token"] != "" && env.Credentials["bot_token"] == "" {
+		return pluginapi.StepResult{Messages: []string{"Your token pending: will be checked against ChatKeeper's token"}}, nil
+	}
 	if in.Key == "cleanup_token" && env.Credentials["cleanup_token"] == "" {
 		return pluginapi.StepResult{Messages: []string{"Without your token ChatKeeper saves threads but can't delete them. Paste your User OAuth Token from OAuth & Permissions."}}, nil
 	}

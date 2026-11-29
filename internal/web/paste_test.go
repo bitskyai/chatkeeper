@@ -16,10 +16,27 @@ func TestSortPastedCredentials(t *testing.T) {
 	if err != nil || got["reader"] != "read-synthetic" || got["writer"] != "write-synthetic" {
 		t.Fatal("tokens not sorted")
 	}
-	for _, in := range []string{"unknown-synthetic", "read-a read-b", "read-"} {
+	for _, in := range []string{"", "unknown-synthetic", "read-a read-b", "read-"} {
 		if _, err := sortPastedCredentials(in, slots); err == nil {
 			t.Errorf("accepted invalid/ambiguous input")
 		}
+	}
+}
+
+func TestSortPastedCredentialsFromPageText(t *testing.T) {
+	slots := []pluginapi.CredentialSlot{{Key: "bot", Prefix: "xoxb-"}, {Key: "user", Prefix: "xoxp-"}, {Key: "app", Prefix: "xapp-"}}
+	for _, input := range []string{
+		"User OAuth Token: (xoxp-synthetic)",
+		"OAuth & Permissions\nUser OAuth Token\nxoxp-synthetic\nBot User OAuth Token\nxoxb-synthetic\nApp Token: xapp-synthetic.",
+		"xapp-synthetic, xoxb-synthetic; xoxp-synthetic xoxp-synthetic",
+	} {
+		got, err := sortPastedCredentials(input, slots)
+		if err != nil || got["user"] != "xoxp-synthetic" || (strings.Contains(input, "xoxb-synthetic") && got["bot"] != "xoxb-synthetic") || (strings.Contains(input, "xapp-synthetic") && got["app"] != "xapp-synthetic") {
+			t.Fatalf("page paste: %v %v", got, err)
+		}
+	}
+	if _, err := sortPastedCredentials("User xoxp-one and xoxp-two", slots); err == nil {
+		t.Fatal("conflicting tokens accepted")
 	}
 }
 

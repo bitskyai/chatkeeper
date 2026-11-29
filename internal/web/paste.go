@@ -7,7 +7,7 @@ import (
 	"github.com/bitskyai/chatkeeper/internal/core"
 	"maps"
 	"net/http"
-	"strings"
+	"regexp"
 	"time"
 
 	"github.com/bitskyai/chatkeeper/pkg/pluginapi"
@@ -15,19 +15,19 @@ import (
 
 func sortPastedCredentials(input string, slots []pluginapi.CredentialSlot) (pluginapi.Credentials, error) {
 	out := pluginapi.Credentials{}
-	for _, token := range strings.Fields(input) {
-		key := ""
-		for _, slot := range slots {
-			if strings.HasPrefix(token, slot.Prefix) && len(token) > len(slot.Prefix) {
-				key = slot.Key
-				break
+	for _, slot := range slots {
+		pattern := regexp.MustCompile(regexp.QuoteMeta(slot.Prefix) + `[A-Za-z0-9_-]+`)
+		for _, token := range pattern.FindAllString(input, -1) {
+			if out[slot.Key] != "" && out[slot.Key] != token {
+				return nil, errors.New("conflicting tokens of the same kind")
 			}
+			out[slot.Key] = token
 		}
-		if key == "" || out[key] != "" {
-			return nil, errors.New("paste one token of each kind, separated by spaces or new lines")
-		}
-		out[key] = token
 	}
+	if len(out) == 0 {
+		return nil, errors.New("no tokens found")
+	}
+
 	return out, nil
 }
 
@@ -63,7 +63,11 @@ func pasteResult(result pluginapi.StepResult, err error, creds pluginapi.Credent
 // checkPastedCredentials is called with the wizard locked and returns with it
 // locked. Hooks receive snapshots and run concurrently under a shared deadline.
 func (a *App) checkPastedCredentials(w http.ResponseWriter, r *http.Request, z *wizard, step pluginapi.SetupStep) {
-	pasted, err := sortPastedCredentials(r.FormValue("paste"), step.CredentialSlots)
+	pasted := pluginapi.Credentials{}
+	var err error
+	if r.FormValue("paste") != "" || r.FormValue("saved") != "true" {
+		pasted, err = sortPastedCredentials(r.FormValue("paste"), step.CredentialSlots)
+	}
 	if err != nil {
 		http.Error(w, "Paste one token of each kind.", http.StatusBadRequest)
 		return

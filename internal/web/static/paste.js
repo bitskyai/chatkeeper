@@ -55,11 +55,16 @@
     }
   };
   box.addEventListener('input', () => {
-    const tokens = box.value.trim().split(/\s+/).filter(Boolean);
-    if (!tokens.length) return;
-    const matches = tokens.map(token => ({token, slot: slots.find(s => token.startsWith(s.dataset.prefix) && token.length > s.dataset.prefix.length)}));
-    if (matches.some(m => !m.slot) || new Set(matches.map(m => m.slot)).size !== matches.length) {
-      error.textContent = 'Paste one token of each kind, separated by spaces or new lines.';
+    if (!box.value.trim()) return;
+    const matches = [];
+    for (const slot of slots) {
+      const prefix = slot.dataset.prefix.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+      for (const token of box.value.match(new RegExp(prefix + '[A-Za-z0-9_-]+', 'g')) || []) {
+        if (!matches.some(m => m.slot === slot && m.token === token)) matches.push({token, slot});
+      }
+    }
+    if (!matches.length || new Set(matches.map(m => m.slot)).size !== matches.length) {
+      error.textContent = 'Paste a token, with no conflicting tokens of the same kind.';
       return;
     }
     error.textContent = '';

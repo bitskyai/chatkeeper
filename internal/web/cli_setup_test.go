@@ -1,10 +1,12 @@
 package web
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
 	"github.com/bitskyai/chatkeeper/internal/config"
+	"log/slog"
 	"net/http"
 	"path/filepath"
 	"strings"
@@ -95,6 +97,11 @@ func TestValidateAfterBotTokenRotation(t *testing.T) {
 }
 
 func TestSetupStoresUserTokenAsCleanupCredential(t *testing.T) {
+	var logs bytes.Buffer
+	previous := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&logs, nil)))
+	t.Cleanup(func() { slog.SetDefault(previous) })
+	const userToken = "xoxp-synthetic-private-user"
 	fake := slacktest.New(t)
 	fake.Overrides["auth.test"] = func(w http.ResponseWriter, r *http.Request) {
 		scopes := "channels:history,channels:read,groups:history,groups:read,reactions:read,files:read,users:read"
@@ -113,8 +120,12 @@ func TestSetupStoresUserTokenAsCleanupCredential(t *testing.T) {
 	store := &secrets.Store{Home: home}
 	cfg := filepath.Join(home, "config.yaml")
 	res := RunSetup(context.Background(), SetupOptions{Platform: "slack", Workspace: "user", Config: cfg, Home: home, Mode: "server", Values: map[string]string{"channels": "auto"}, Getenv: func(k string) string {
-		return map[string]string{"SLACK_BOT_TOKEN": "xoxb-synthetic", "SLACK_USER_TOKEN": "xoxp-synthetic"}[k]
+		return map[string]string{"SLACK_BOT_TOKEN": "xoxb-synthetic", "SLACK_USER_TOKEN": userToken}[k]
 	}, Secrets: store, HTTP: fake.Client()})
+	resultJSON, err := json.Marshal(res)
+	if err != nil || strings.Contains(string(resultJSON), userToken) || strings.Contains(logs.String(), userToken) {
+		t.Fatal("user token leaked in setup result or logs", err)
+	}
 	if !res.OK {
 		t.Fatal(res)
 	}
@@ -124,7 +135,7 @@ func TestSetupStoresUserTokenAsCleanupCredential(t *testing.T) {
 	}
 	w := c.Workspaces[0].Workspace
 	token, _, err := store.Get(w.Cleanup.TokenEnv)
-	if err != nil || token != "xoxp-synthetic" || w.Cleanup.Enabled {
+	if err != nil || token != userToken || w.Cleanup.Enabled {
 		t.Fatal("cleanup credential or opt-in changed", err)
 	}
 }

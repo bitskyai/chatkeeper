@@ -93,8 +93,21 @@ func TestUserTokenCanBePastedBeforeBot(t *testing.T) {
 		fmt.Fprint(w, `{"ok":true,"user":{"id":"UOWNER","name":"fixture","is_admin":true}}`)
 	}
 	res, err := step(t, "connect").Test(context.Background(), nil, json.RawMessage(`{"credential_key":"cleanup_token"}`), pluginapi.Env{Credentials: pluginapi.Credentials{"cleanup_token": "xoxp-synthetic"}, HTTP: f.Client()})
-	if err != nil || !res.OK {
+	if err != nil || res.OK || !strings.Contains(strings.Join(res.Messages, " "), "pending: will be checked against ChatKeeper's token") {
 		t.Fatal(res, err)
+	}
+	f.Overrides["auth.test"] = func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("X-OAuth-Scopes", "channels:history,channels:read,groups:history,groups:read,reactions:read,files:read,users:read,chat:write")
+		team := "TFIXTURE"
+		if strings.HasPrefix(r.Header.Get("Authorization"), "Bearer xoxp-") {
+			team = "TOTHER"
+		}
+		fmt.Fprintf(w, `{"ok":true,"team":"Fixture","team_id":%q,"user_id":"UOWNER"}`, team)
+	}
+	env := pluginapi.Env{Credentials: pluginapi.Credentials{"bot_token": "xoxb-synthetic", "cleanup_token": "xoxp-synthetic"}, HTTP: f.Client()}
+	res, err = step(t, "connect").Run(context.Background(), nil, nil, env)
+	if err != nil || res.OK {
+		t.Fatal("cross-workspace user token accepted on Continue", res, err)
 	}
 }
 

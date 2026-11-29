@@ -147,7 +147,7 @@ func TestBrowserWizard(t *testing.T) {
 			run(pasteTokens("xoxb-synthetic"), has("Missing scopes"))
 			authMode.Store(0)
 			if mode == "desktop" {
-				run(pasteTokens("xoxp-synthetic"), has("✓ Your token · @fixture · admin — can delete everyone's messages"))
+				run(pasteTokens("User OAuth Token: xoxp-synthetic"), has("pending: will be checked against ChatKeeper's token"))
 			}
 			paste := "xoxb-synthetic"
 			if mode == "server" {
@@ -156,7 +156,7 @@ func TestBrowserWizard(t *testing.T) {
 			if mode == "server" {
 				paste += "\nxapp-synthetic"
 			}
-			run(pasteTokens(paste), has("✓ ChatKeeper's token · Fixture"))
+			run(pasteTokens(paste), has("✓ ChatKeeper's token · Fixture"), has("✓ Your token · @fixture · admin — can delete everyone's messages"))
 			if mode == "server" {
 				run(has("✓ Instant mode · connected"))
 			}
