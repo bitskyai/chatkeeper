@@ -52,13 +52,15 @@ var requiredScopes = []string{"channels:history", "channels:read", "groups:histo
 // optionalScopes unlock extras; setup continues without them.
 var optionalScopes = map[string]string{"emoji:read": "custom workspace emoji in the reaction picker", "chat:write": "optional cleanup of the bot’s own posts"}
 
-const createBody = `1. Click Create Slack app. Slack opens "Create an app" with ChatKeeper's manifest already filled in: choose your workspace, click Next, review, then Create. Every permission ChatKeeper needs, the reaction and message events, and Socket Mode are included.
-2. In the left menu open Install App, click Install to Workspace, then Allow.
+const createBody = `1. Click Create Slack app. Slack opens "Create from a manifest" with ChatKeeper's manifest already filled in: choose your workspace, click Next, review, then Create. Every permission ChatKeeper needs, the reaction and message events, and Socket Mode are included.
+2. In the left menu open Install App, click Install to <your workspace>, then Allow.
 3. Copy the Bot User OAuth Token (starts with xoxb-).
 
 Slack's Install App page only shows the bot token. The optional app-level token (xapp-) for instant archiving comes in a later step; this wizard links you straight to the right page.
 
-If Slack shows an empty form instead, open Create a new app, choose From a manifest, pick your workspace, switch to YAML and paste the manifest below.`
+If Slack shows "Create new app" instead, choose Paste a manifest, click Continue, switch the editor to YAML, replace its contents with the manifest below and pick your workspace.
+
+Not sure what to click? Each ? opens step-by-step instructions with a screenshot.`
 
 // Slack has no API that creates app-level tokens (apps.manifest.create returns
 // only the app id and OAuth credentials), so this step guides the user through
@@ -78,10 +80,10 @@ const appTokenUpgrade = "Enable instant capture"
 
 func (Plugin) SetupFlow() []pluginapi.SetupStep {
 	return []pluginapi.SetupStep{
-		{ID: "create_app", Title: "Create your Slack app", Kind: "instructions", Body: createBody, Links: []pluginapi.Link{{Label: "Create Slack app", URL: CreateAppURL()}, {Label: "Create a new app (empty form)", URL: "https://api.slack.com/apps?new_app=1"}}, Copy: []pluginapi.CopyText{{Label: "App manifest (YAML)", Value: AppManifest}}},
-		{ID: "bot_token", Title: "Paste your bot token", Kind: "form", Body: "Paste the Bot User OAuth Token (xoxb-) from Install App or OAuth & Permissions, then click Test connection. Tokens stay on this device or server and are never shown back.", Schema: json.RawMessage(`{"type":"object","properties":{"bot_token":{"type":"string","title":"Bot User OAuth Token (xoxb-)","x-secret":true}},"required":["bot_token"]}`), Run: validateBot, Test: validateBot},
-		{ID: "app_token", Title: "Add the app-level token", Kind: "form", Body: appTokenBody, Copy: []pluginapi.CopyText{{Label: "Token Name", Value: AppTokenName}, {Label: "Scope", Value: AppTokenScope}}, Schema: json.RawMessage(`{"type":"object","properties":{"app_token":{"type":"string","title":"App-Level Token (xapp-)","x-secret":true}}}`), Prepare: appTokenLinks, Run: validateApp, Test: validateApp, Skip: "Continue with polling only", SkipNote: "Polling only: ChatKeeper checks for reactions on the first message of each thread every two minutes; reactions on replies need live events. Use Enable instant capture on the dashboard to add an app-level token later.", Upgrade: appTokenUpgrade},
-		{ID: "channels", Title: "Choose channels", Kind: "choose", Body: "Choose All invited channels, or a channel below. Private channels appear after inviting the bot. If a channel says invite the bot, open that channel and type /invite @ChatKeeper, then refresh this page.", Schema: json.RawMessage(`{"type":"object","properties":{"channels":{"type":"array","title":"Channels","items":{"type":"string"},"x-widget":"channel-picker"}}}`), Run: setupChannels, Prepare: func(ctx context.Context, st pluginapi.SetupState, env pluginapi.Env) (pluginapi.StepResult, error) {
+		{ID: "create_app", Title: "Create your Slack app", Kind: "instructions", Body: createBody, Links: []pluginapi.Link{{Label: "Create Slack app", URL: CreateAppURL(), Help: HelpCreateApp}, {Label: "Create a new app (empty form)", URL: "https://api.slack.com/apps?new_app=1", Help: HelpCreateApp}}, Help: []string{HelpInstallApp, HelpCopyBotToken}, Copy: []pluginapi.CopyText{{Label: "App manifest (YAML)", Value: AppManifest}}},
+		{ID: "bot_token", Title: "Paste your bot token", Kind: "form", Body: "Paste the Bot User OAuth Token (xoxb-) from Install App or OAuth & Permissions, then click Test connection. Tokens stay on this device or server and are never shown back.", Schema: json.RawMessage(`{"type":"object","properties":{"bot_token":{"type":"string","title":"Bot User OAuth Token (xoxb-)","x-secret":true,"x-help":"copy_bot_token"}},"required":["bot_token"]}`), Help: []string{HelpInstallApp, HelpCopyBotToken, HelpBotScopes}, Run: validateBot, Test: validateBot},
+		{ID: "app_token", Title: "Add the app-level token", Kind: "form", Body: appTokenBody, Copy: []pluginapi.CopyText{{Label: "Token Name", Value: AppTokenName}, {Label: "Scope", Value: AppTokenScope}}, Schema: json.RawMessage(`{"type":"object","properties":{"app_token":{"type":"string","title":"App-Level Token (xapp-)","x-secret":true,"x-help":"app_token"}}}`), Help: []string{HelpAppToken, HelpSocketMode}, Prepare: appTokenLinks, Run: validateApp, Test: validateApp, Skip: "Continue with polling only", SkipNote: "Polling only: ChatKeeper checks for reactions on the first message of each thread every two minutes; reactions on replies need live events. Use Enable instant capture on the dashboard to add an app-level token later.", Upgrade: appTokenUpgrade},
+		{ID: "channels", Title: "Choose channels", Kind: "choose", Body: "Choose All invited channels, or a channel below. Private channels appear after inviting the bot. If a channel says invite the bot, open that channel and type /invite @ChatKeeper, then refresh this page.", Schema: json.RawMessage(`{"type":"object","properties":{"channels":{"type":"array","title":"Channels","items":{"type":"string"},"x-widget":"channel-picker","x-help":"invite_bot"}}}`), Help: []string{HelpInviteBot}, Run: setupChannels, Prepare: func(ctx context.Context, st pluginapi.SetupState, env pluginapi.Env) (pluginapi.StepResult, error) {
 			return setupChannels(ctx, st, nil, env)
 		}},
 		{ID: "trigger", Title: "Choose reactions", Kind: "form", Body: "Pick one or more reactions. With live events (Socket Mode), adding one to any message in a thread, the first message or a reply, archives the whole thread instantly. Polling only reads reactions on the first message of each thread, so without an app-level token react on the first message. Skin tones count: :+1: matches every tone; type a toned name such as +1::skin-tone-3 to require that tone.", Schema: json.RawMessage(`{"type":"object","properties":{"reactions":{"type":"array","title":"Trigger reactions","items":{"type":"string"},"default":["white_check_mark"],"x-widget":"reaction-picker"},"match":{"type":"string","title":"Archive when","enum":["any","all"],"default":"any"}},"required":["reactions"]}`), Prepare: reactionChoices, Run: setupTrigger},
@@ -209,9 +211,9 @@ func AppSettingsURL(teamID, appID, page string) string {
 // AppLinks deep-links the app's own settings pages once its ids are known.
 func AppLinks(teamID, appID string) []pluginapi.Link {
 	if AppSettingsURL(teamID, appID, "general") == AppsURL {
-		return []pluginapi.Link{{Label: "Open your Slack apps", URL: AppsURL}}
+		return []pluginapi.Link{{Label: "Open your Slack apps", URL: AppsURL, Help: HelpAppToken}}
 	}
-	return []pluginapi.Link{{Label: "Open Basic Information (App-Level Tokens)", URL: AppSettingsURL(teamID, appID, "general")}, {Label: "Open Socket Mode", URL: AppSettingsURL(teamID, appID, "socket-mode")}}
+	return []pluginapi.Link{{Label: "Open Basic Information (App-Level Tokens)", URL: AppSettingsURL(teamID, appID, "general"), Help: HelpAppToken}, {Label: "Open Socket Mode", URL: AppSettingsURL(teamID, appID, "socket-mode"), Help: HelpSocketMode}}
 }
 
 // botApp resolves the workspace and the app that own the bot token: auth.test

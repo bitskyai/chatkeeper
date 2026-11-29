@@ -24,8 +24,8 @@ plugin): bot scopes, the reaction and message events, and
 `socket_mode_enabled: true`.
 
 - **By hand (one click):** open <https://api.slack.com/apps?new_app=1>, choose
-  **From a manifest**, pick the workspace, switch to YAML, paste the file, then
-  **Next** and **Create**.
+  **Paste a manifest** > **Continue**, switch the editor to YAML, paste the
+  file, pick the workspace, then **Next** and **Create**.
 - **By API (optional):** with a Slack app configuration token in
   `SLACK_CONFIG_TOKEN`, call
   [`apps.manifest.create`](https://docs.slack.dev/reference/methods/apps.manifest.create)
@@ -34,10 +34,12 @@ plugin): bot scopes, the reaction and message events, and
 
 ## 2. Human: install the app and hand over the bot token
 
-Ask the user to open the new app, click **Install App > Install to Workspace >
+Ask the user to open the new app, click **Install App > Install to <workspace> >
 Allow**, and copy the **Bot User OAuth Token** (`xoxb-`) into an environment
 variable the agent can read, for example `export SLACK_BOT_TOKEN=...` in the
 agent's shell. Installing requires a person to approve the OAuth screen.
+Step-by-step instructions with screenshots for every Slack-side click are in
+[slack-setup-help.md](slack-setup-help.md).
 
 ## 3. Human, optional: create the app-level token
 

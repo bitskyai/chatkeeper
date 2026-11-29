@@ -86,6 +86,8 @@ type field struct {
 	Selected                                      map[string]bool
 	Groups                                        []optionGroup
 	Other                                         string
+	HelpKey                                       string
+	Help                                          *helpView
 }
 type card struct {
 	ID, Name string
@@ -120,6 +122,10 @@ type page struct {
 	Managed                                                      bool
 	YAML                                                         string
 	ConfigPath                                                   string
+	Help                                                         []*helpView
+	LinkHelp                                                     map[string]*helpView
+	Perms                                                        *permCard
+	PermCards                                                    []*permCard
 }
 
 func NewApp(o Options) (*App, error) {
@@ -240,6 +246,10 @@ func (a *App) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	if !a.allowedHost(r) {
 		http.Error(w, "Host not allowed", http.StatusForbidden)
+		return
+	}
+	if strings.HasPrefix(r.URL.Path, "/help/") {
+		serveHelpAsset(w, r)
 		return
 	}
 	if strings.HasPrefix(r.URL.Path, "/static/") {
@@ -443,6 +453,7 @@ func schemaFields(raw json.RawMessage) []field {
 			Examples                          []string
 			Secret                            bool   `json:"x-secret"`
 			Widget                            string `json:"x-widget"`
+			Help                              string `json:"x-help"`
 		}
 		Required []string
 	}
@@ -466,7 +477,7 @@ func schemaFields(raw json.RawMessage) []field {
 	out := []field{}
 	for _, k := range keys {
 		v := s.Properties[k]
-		f := field{Name: k, Title: v.Title, Type: "text", Description: v.Description, Widget: v.Widget, Examples: v.Examples, Pattern: v.Pattern, Step: "any"}
+		f := field{Name: k, Title: v.Title, Type: "text", Description: v.Description, Widget: v.Widget, Examples: v.Examples, Pattern: v.Pattern, Step: "any", HelpKey: v.Help}
 		if v.Minimum != nil {
 			f.Minimum = strconv.FormatFloat(*v.Minimum, 'f', -1, 64)
 		}
@@ -754,6 +765,13 @@ func (a *App) setup(w http.ResponseWriter, r *http.Request, id, csrf string) {
 		}
 		if agent, ok := p.(pluginapi.AgentSetup); ok && z.Step == 0 {
 			pg.Agent = agent.AgentPrompt()
+		}
+		help := newHelper(p)
+		help.decorate(&pg, step.Help)
+		if z.Step == 0 {
+			if pg.Perms = help.permissions(p); pg.Perms != nil {
+				pg.Perms.Open = true
+			}
 		}
 		pg.Messages = append(pg.Messages, prepared.Messages...)
 		pg.Messages = append(pg.Messages, result.Messages...)

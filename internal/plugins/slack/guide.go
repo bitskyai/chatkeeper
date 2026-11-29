@@ -1,0 +1,231 @@
+package slack
+
+import (
+	"embed"
+	"io/fs"
+
+	"github.com/bitskyai/chatkeeper/pkg/pluginapi"
+)
+
+// Help images live next to this file (help/*.png) and are embedded, so the
+// popovers never load anything from the network. help/README.md explains how
+// to add a topic.
+//
+//go:embed help/*.png
+var helpFS embed.FS
+
+// Help topic keys. Steps reference them through SetupStep.Help, Link.Help,
+// schema "x-help" and CleanupSetup.Help; TestGuide fails on unknown keys.
+const (
+	HelpCreateApp     = "create_app"
+	HelpInstallApp    = "install_app"
+	HelpCopyBotToken  = "copy_bot_token"
+	HelpBotScopes     = "bot_scopes"
+	HelpUserScopes    = "user_scopes"
+	HelpCopyUserToken = "copy_user_token"
+	HelpAppToken      = "app_token"
+	HelpSocketMode    = "socket_mode"
+	HelpInviteBot     = "invite_bot"
+	HelpFindAdmin     = "find_admin"
+)
+
+// scopeWhy explains every scope ChatKeeper asks for in one plain sentence.
+// TestPermissionsCoverManifest fails when a manifest or required scope has no
+// entry here, so the summary cannot drift from AppManifest.
+var scopeWhy = map[string]string{
+	"channels:history": "Read the messages of a thread you mark in a public channel, so it can be saved.",
+	"channels:read":    "List public channels so you can choose which ones to watch.",
+	"groups:history":   "Read the messages of a thread you mark in a private channel the bot was invited to.",
+	"groups:read":      "List private channels the bot was invited to.",
+	"reactions:read":   "See the reaction (for example ✅) that tells ChatKeeper to save a thread.",
+	"files:read":       "Download files and images posted in a saved thread into your archive.",
+	"users:read":       "Show people's names instead of ids, and find which Slack app the token belongs to.",
+	"emoji:read":       "Show your workspace's custom emoji in the reaction picker.",
+	"chat:write":       "Delete ChatKeeper's own messages after archiving, if you turn on cleanup.",
+}
+
+// cleanupUserScopes are the User Token Scopes the deletion credential needs;
+// CleanupSetup's test checks the same list.
+// cleanupHelp is the help shown with the deletion credential.
+var cleanupHelp = []string{HelpFindAdmin, HelpBotScopes, HelpUserScopes, HelpInstallApp, HelpCopyUserToken, HelpCopyBotToken}
+
+var cleanupUserScopes = []string{"chat:write", "users:read", "channels:history", "groups:history"}
+
+var cleanupUserWhy = map[string]string{
+	"chat:write":       "Delete messages as you (an admin or owner), including other people's posts.",
+	"users:read":       "Confirm whose token this is before anything is deleted.",
+	"channels:history": "Re-read the live thread in public channels to check it matches the archive.",
+	"groups:history":   "Re-read the live thread in private channels to check it matches the archive.",
+}
+
+const (
+	whereBot  = "Bot Token Scopes"
+	whereUser = "User Token Scopes"
+)
+
+func botPerms(scopes ...string) []pluginapi.Permission {
+	out := []pluginapi.Permission{}
+	for _, s := range scopes {
+		out = append(out, pluginapi.Permission{Name: s, Where: whereBot, Why: scopeWhy[s]})
+	}
+	return out
+}
+
+// Permissions groups every grant by the feature that needs it.
+func (Plugin) Permissions() []pluginapi.PermissionGroup {
+	user := []pluginapi.Permission{}
+	for _, s := range cleanupUserScopes {
+		user = append(user, pluginapi.Permission{Name: s, Where: whereUser, Why: cleanupUserWhy[s]})
+	}
+	user = append(user, pluginapi.Permission{Name: "Workspace Admin or Owner", Where: "Your Slack account", Why: "Slack only lets admins and owners delete other people's messages."})
+	return []pluginapi.PermissionGroup{
+		{Feature: "Archive threads", Required: true, Summary: "Read-only access to the channels you choose. Included in the app manifest; nothing to add by hand.", Permissions: botPerms(requiredScopes...), Help: []string{HelpCreateApp, HelpInstallApp, HelpCopyBotToken}},
+		{Feature: "Instant capture", Summary: "Recommended. Archives the moment someone reacts, on any message. Without it ChatKeeper checks every two minutes.", Permissions: []pluginapi.Permission{
+			{Name: AppTokenScope, Where: "App-Level Token", Why: "Open a live connection to Slack so reactions arrive instantly."},
+			{Name: "Socket Mode", Where: "Socket Mode page", Why: "Lets that live connection work without a public web address. Already on in the manifest."},
+		}, Help: []string{HelpAppToken, HelpSocketMode}},
+		{Feature: "Custom emoji", Summary: "Optional. Included in the manifest.", Permissions: botPerms("emoji:read")},
+		{Feature: "Delete ChatKeeper's own posts", Summary: "Optional cleanup. Uses the bot token; chat:write is included in the manifest.", Permissions: botPerms("chat:write"), Help: []string{HelpBotScopes, HelpInstallApp}},
+		{Feature: "Delete other people's posts", Summary: "Optional cleanup. Needs a User OAuth Token (xoxp-) from a workspace admin or owner. Not in the manifest; add these by hand only if you want it.", Permissions: user, Help: []string{HelpFindAdmin, HelpUserScopes, HelpInstallApp, HelpCopyUserToken}},
+	}
+}
+
+// HelpAssets serves the embedded help images.
+func (Plugin) HelpAssets() fs.FS {
+	sub, _ := fs.Sub(helpFS, "help")
+	return sub
+}
+
+// HelpTopics is the "?" help for every action done on Slack's own pages.
+// Labels in ** match Slack's UI exactly.
+func (Plugin) HelpTopics() []pluginapi.HelpTopic {
+	return []pluginapi.HelpTopic{
+		{Key: HelpCreateApp, Title: "Create the Slack app from the manifest", Image: "create_app.png",
+			Alt:  "Slack's Create from a manifest dialog with the manifest editor (1) and the Workspace picker (2) highlighted.",
+			More: []pluginapi.HelpImage{{Image: "create_app_choose.png", Alt: "Slack's Create new app chooser with Paste a manifest highlighted."}},
+			Steps: []string{
+				"Click **Create Slack app** here. A Slack tab opens. If Slack asks you to sign in, sign in to the workspace you want to archive, then click the button here again.",
+				"If Slack shows **Create from a manifest** with ChatKeeper's manifest already in the editor, go to the next step. If it shows **Create new app** instead, click **Paste a manifest**, then **Continue**; click **YAML** above the editor, select everything in it and paste the manifest you copy from this page (**App manifest (YAML)**).",
+				"Under **Workspace**, open **Select a workspace** and choose your workspace.",
+				"Click **Next**. Slack shows a summary of the permissions (step 2 of 2).",
+				"Click **Create**. Slack opens your new app's **Basic Information** page. Keep that tab open for the next steps.",
+			},
+			Mistakes: []string{
+				"Pasting YAML while the **JSON** tab is selected: click **YAML** first, or Slack reports a syntax error.",
+				"Keeping Slack's **Demo App** sample: replace all of it with ChatKeeper's manifest.",
+				"Wrong workspace: ChatKeeper archives only the workspace you pick here, and it can't be changed later. Create the app again in the right one.",
+			}},
+		{Key: HelpInstallApp, Title: "Install (or reinstall) the app to your workspace", Image: "install_app.png",
+			Alt: "Slack's Installed App Settings page with the green Reinstall to Your Workspace button highlighted.",
+			Steps: []string{
+				"In your app's settings, click **Install App** in the left menu (under **Settings**). The page is called **Installed App Settings**.",
+				"Click the green **Install to** <your workspace> button. If the app is already installed, the button says **Reinstall to** <your workspace>; click it after changing scopes.",
+				"Slack shows what the app may do. Click **Allow**.",
+				"You are back on **Installed App Settings** and the tokens are shown under **OAuth Tokens**.",
+			},
+			Mistakes: []string{
+				"**Request to Install** instead of Install: your workspace requires admin approval. Send the request and wait for an admin to approve it.",
+				"After adding scopes you must reinstall; old tokens keep the old permissions until you do.",
+			}},
+		{Key: HelpCopyBotToken, Title: "Copy the Bot User OAuth Token (xoxb-)", Image: "copy_bot_token.png",
+			Alt: "The Bot User OAuth Token field and its Copy button highlighted on Slack's Installed App Settings page, below the User OAuth Token.",
+			Steps: []string{
+				"Open **Install App** (or **OAuth & Permissions**) in the left menu of your app's settings.",
+				"Find **OAuth Tokens** and the field labelled **Bot User OAuth Token**. If there are two tokens, it is the one starting with xoxb-.",
+				"Click **Copy** next to it. The token starts with **xoxb-**.",
+				"Come back here, paste it into **Bot User OAuth Token (xoxb-)** and click **Test connection**.",
+			},
+			Mistakes: []string{
+				"Do not copy the **User OAuth Token** (xoxp-), the **Client Secret** or the **Signing Secret**; only the token starting with xoxb- works here.",
+				"No tokens shown: the app is not installed yet. Click **Install to** <your workspace> first.",
+			}},
+		{Key: HelpBotScopes, Title: "Add Bot Token Scopes", Image: "bot_scopes.png",
+			Alt: "The Bot Token Scopes table on Slack's OAuth & Permissions page with the Add an OAuth Scope button highlighted.",
+			Steps: []string{
+				"In your app's settings, click **OAuth & Permissions** in the left menu.",
+				"Scroll down to **Scopes**, then **Bot Token Scopes**.",
+				"Click **Add an OAuth Scope**, type the scope name (for example chat:write) and pick it from the list. Repeat for each missing scope.",
+				"Scroll to the top: a yellow banner asks you to reinstall. Click **reinstall your app**, then **Allow**.",
+				"Come back here and click **Test connection** again.",
+			},
+			Mistakes: []string{
+				"Adding them under **User Token Scopes** by mistake: bot permissions go under **Bot Token Scopes**.",
+				"Forgetting to reinstall: new scopes only take effect after reinstalling.",
+			}},
+		{Key: HelpUserScopes, Title: "Add User Token Scopes (only to delete other people's posts)", Image: "user_scopes.png",
+			Alt: "The User Token Scopes table on Slack's OAuth & Permissions page with the Add an OAuth Scope button highlighted.",
+			Steps: []string{
+				"Do this signed in to Slack as a workspace **Admin** or **Owner**.",
+				"In your app's settings, click **OAuth & Permissions** in the left menu.",
+				"Scroll to **Scopes**, then **User Token Scopes** (below Bot Token Scopes).",
+				"Click **Add an OAuth Scope** and add each of: **chat:write**, **users:read**, **channels:history**, **groups:history**.",
+				"Scroll to the top and click **reinstall your app** (or **Install App** > **Reinstall to** <your workspace>), then **Allow**.",
+			},
+			Mistakes: []string{
+				"Adding them to **Bot Token Scopes**: a bot token can only delete ChatKeeper's own posts.",
+				"Installing as a regular member: the token can then only delete your own messages.",
+			}},
+		{Key: HelpCopyUserToken, Title: "Copy the User OAuth Token (xoxp-), not the Bot token", Image: "copy_user_token.png",
+			Alt: "The User OAuth Token field (xoxp-) highlighted above the Bot User OAuth Token (xoxb-) on Slack's Installed App Settings page.",
+			Steps: []string{
+				"After reinstalling with User Token Scopes, open **OAuth & Permissions** (or **Install App**).",
+				"Under **OAuth Tokens** there are now two tokens. Use the top one, labelled **User OAuth Token**.",
+				"Click **Copy** next to **User OAuth Token**. It starts with **xoxp-**.",
+				"Paste it into **Paste deletion token** here and click **Test**.",
+			},
+			Mistakes: []string{
+				"Copying the **Bot User OAuth Token** (xoxb-): it can only delete ChatKeeper's own posts. For other people's posts it must start with xoxp-.",
+				"No User OAuth Token shown: add User Token Scopes first and reinstall the app.",
+			}},
+		{Key: HelpAppToken, Title: "Generate the app-level token (xapp-)", Image: "app_token.png",
+			Alt:  "The App-Level Tokens section of Slack's Basic Information page with the Generate Token and Scopes button highlighted.",
+			More: []pluginapi.HelpImage{{Image: "app_token_dialog.png", Alt: "Slack's Generate an app-level token dialog with the Token Name field (1) and the Add Scope button (2) highlighted."}},
+			Steps: []string{
+				"Click **Open Basic Information** here (or **Basic Information** in the left menu of your app's settings).",
+				"Scroll down past **App Credentials** to **App-Level Tokens**. Click **Generate Token and Scopes** (the last button in that section, below **Token rotation**).",
+				"In **Generate an app-level token**, type chatkeeper into **Token Name**.",
+				"Click **Add Scope** and choose **connections:write**. It is the only scope needed.",
+				"Click **Generate**. Click **Copy** next to the token (it starts with **xapp-**), then **Done**.",
+				"Paste it here into **App-Level Token (xapp-)** and click **Test connection**.",
+			},
+			Mistakes: []string{
+				"Pasting the bot token (xoxb-) here: the app-level token starts with xapp-.",
+				"A token from a different Slack app: generate it inside the same app you installed.",
+				"Leave **Token rotation** off; ChatKeeper needs a token that does not expire.",
+			}},
+		{Key: HelpSocketMode, Title: "Turn on Socket Mode", Image: "socket_mode.png",
+			Alt:  "Slack's Socket Mode page with the Enable Socket Mode switch (on, green) highlighted.",
+			More: []pluginapi.HelpImage{{Image: "event_subscriptions.png", Alt: "Slack's Event Subscriptions page: Subscribe to bot events lists reaction_added, reaction_removed, message.channels and message.groups."}},
+			Steps: []string{
+				"Click **Open Socket Mode** here (or **Socket Mode** in the left menu of your app's settings).",
+				"Check that **Enable Socket Mode** is switched on (green). The manifest turns it on already, so usually there is nothing to do.",
+				"If it is off, switch it on. Nothing else on that page needs changing.",
+				"Optional check: **Event Subscriptions** > **Subscribe to bot events** (click to expand) lists **reaction_added**, **reaction_removed**, **message.channels** and **message.groups**. The manifest adds them; if one is missing click **Add Bot User Event**, add it, **Save Changes**, then reinstall.",
+			},
+			Mistakes: []string{
+				"Socket Mode off: Test connection fails and ChatKeeper falls back to checking every two minutes.",
+			}},
+		{Key: HelpInviteBot, Title: "Invite the bot to a channel", Image: "invite_bot.png", Illustration: true,
+			Alt: "Illustration: a Slack channel message box with /invite @ChatKeeper typed in.",
+			Steps: []string{
+				"In Slack, open the channel you want to archive.",
+				"In the message box type **/invite @ChatKeeper** and press Enter (pick ChatKeeper from the list that appears).",
+				"Slack posts that ChatKeeper joined the channel. Private channels work the same way.",
+				"Come back here and refresh this page; the channel is now listed.",
+			},
+			Mistakes: []string{
+				"The bot is named after the app's **display name**; if you renamed the app, invite that name.",
+			}},
+		{Key: HelpFindAdmin, Title: "Find a workspace admin or owner", Image: "find_admin.png", Illustration: true,
+			Alt: "Illustration: a member's Slack profile showing the Workspace Admin label.",
+			Steps: []string{
+				"In Slack, click your workspace name at the top left, then **Tools & settings** > **Manage members** (on some plans: **Settings & administration** > **Manage members**).",
+				"The **Account type** column shows who is a **Workspace Owner**, **Workspace Primary Owner** or **Workspace Admin**.",
+				"Ask one of them to do the User Token Scopes and install steps, or to make you an admin.",
+				"Without access to that page: open someone's profile; admins and owners show the label **Workspace Admin** or **Workspace Owner**.",
+			},
+			Mistakes: []string{
+				"A **Channel Manager** is not a workspace admin; their token cannot delete other people's posts.",
+			}},
+	}
+}

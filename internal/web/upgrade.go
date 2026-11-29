@@ -228,6 +228,7 @@ func (a *App) upgrade(w http.ResponseWriter, r *http.Request, csrf string) {
 	}
 	parts, copies := stepBody(step.Body, step.Copy)
 	pg := page{BodyParts: parts, Copy: copies, Title: step.Title, Kind: "upgrade", Body: step.Body, CSRF: csrf, Workspace: wid, StepID: step.ID, Links: mergeLinks(step.Links, prepared.Links, result.Links), Fields: secretFields(step.Schema), CanTest: step.Test != nil, Checks: result.Checks, Tested: tested}
+	newHelper(running.Entry.Plugin).decorate(&pg, step.Help)
 	pg.Messages = append(append(pg.Messages, prepared.Messages...), result.Messages...)
 	for k, msg := range result.FieldErrors {
 		pg.Messages = append(pg.Messages, k+": "+msg)

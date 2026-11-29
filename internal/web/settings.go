@@ -70,6 +70,11 @@ func (a *App) dashboard(w http.ResponseWriter, r *http.Request, csrf string, set
 	}
 	for _, p := range pluginapi.Plugins() {
 		pg.Cards = append(pg.Cards, card{ID: p.Manifest().ID, Name: p.Manifest().Name, Ready: len(p.SetupFlow()) > 0})
+		if settings {
+			if c := newHelper(p).permissions(p); c != nil {
+				pg.PermCards = append(pg.PermCards, c)
+			}
+		}
 	}
 	sort.Slice(pg.Workspaces, func(i, j int) bool { return pg.Workspaces[i].ID < pg.Workspaces[j].ID })
 	a.render(w, pg)

@@ -12,3 +12,41 @@ button.secondary{background:var(--soft);color:var(--accent)}.actions{display:fle
 code.inline-copy{background:var(--soft);border:1px solid var(--border);border-radius:7px;padding:2px 8px;font:600 14px ui-monospace,SFMono-Regular,Menlo,monospace}details.agent{border:1px solid var(--border);border-radius:9px;padding:10px 14px;margin:0 0 16px}details.agent summary{cursor:pointer;font-weight:600}details.agent pre{background:var(--bg);border:1px solid var(--border);border-radius:9px;padding:12px;font:13px ui-monospace,SFMono-Regular,Menlo,monospace;white-space:pre-wrap;max-height:320px;overflow:auto}
 
 form:not(:has(input[name="automatic"]:checked)) .schedule-fields { display: none; }
+
+/* "?" help popovers: CSS shows them on hover; help.js adds click/Enter/Space disclosure, Esc and aria-expanded. The transparent padding of .help-pop bridges the gap to the "?" outside the scrolling .help-card. */
+.help { position: relative; display: inline-block; vertical-align: middle; margin: 0 4px; }
+.help-toggle { width: 26px; height: 26px; padding: 0; border-radius: 50%; border: 1.5px solid var(--accent); background: var(--panel); color: var(--accent); font: 700 14px/22px system-ui, sans-serif; cursor: help; text-align: center; }
+.help-toggle:hover, .help.open .help-toggle { background: var(--accent); color: #fff; }
+.help-toggle:focus-visible { outline: 3px solid var(--accent); outline-offset: 2px; }
+.help-pop { display: none; position: absolute; z-index: 50; top: 100%; left: -12px; transform: translateX(var(--help-shift, 0)); width: min(36rem, calc(100vw - 32px)); padding-top: 10px; }
+.help-card { max-height: min(80vh, 46rem); overflow: auto; padding: 16px 18px; background: var(--panel); color: var(--text); border: 1px solid var(--border); border-radius: 12px; box-shadow: 0 16px 40px #16234233; font-size: 14px; line-height: 1.5; text-align: left; font-weight: 400; letter-spacing: 0; white-space: normal; }
+.help:hover .help-pop, .help.open .help-pop, .help-pop:focus-within { display: block; }
+.help.closed .help-pop:not(:focus-within) { display: none; }
+.help-title { font-weight: 700; font-size: 15px; margin: 0 0 8px; }
+.help-pop ol, .help-pop ul { margin: 0 0 10px; padding-left: 22px; }
+.help-pop li { margin: 3px 0; }
+.help-pop b { font-weight: 700; }
+.help-warn { font-weight: 700; color: #b45309; margin: 10px 0 4px; }
+.help-pop figure { margin: 10px 0 0; }
+.help-pop img { display: block; width: 100%; height: auto; border: 1px solid var(--border); border-radius: 8px; }
+.help-pop figcaption, .help-hint { font-size: 12px; color: var(--muted); margin: 4px 0 0; }
+.help-row { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 14px; margin: 12px 0; font-size: 14px; }
+.help-item { display: inline-flex; align-items: center; }
+.link-help { display: inline-flex; align-items: center; margin: 0 6px 8px 0; }
+.link-help .button { margin: 0; }
+.perms summary { cursor: pointer; }
+.perms summary h2 { display: inline; }
+.perm-group { border-top: 1px solid var(--border); padding-top: 8px; margin-top: 12px; }
+.perm-group h3 { margin: 6px 0 2px; font-size: 17px; }
+.perm-list { list-style: none; padding: 0; margin: 6px 0; }
+.perm-list { display: grid; grid-template-columns: max-content max-content 1fr; gap: 2px 14px; font-size: 14px; }
+.perm-list li { display: contents; }
+.perm-list li > * { padding: 3px 0; }
+.perm-where { font-size: 12px; color: var(--muted); }
+.badge.required { background: var(--accent); color: #fff; }
+@media (max-width: 640px) {
+  .help-pop { position: fixed; left: 8px; right: 8px; bottom: 8px; top: auto; width: auto; transform: none; padding-top: 0; }
+  .help-card { max-height: 75vh; }
+  .perm-list { grid-template-columns: 1fr; }
+  .perm-list li { display: block; padding: 4px 0; }
+}
