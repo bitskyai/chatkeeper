@@ -396,7 +396,7 @@ func TestCleanupReadRateLimitIsReported(t *testing.T) {
 // A member's token deletes their own messages; ChatKeeper's posts are deleted
 // with the bot token only after its identity is verified in the same team.
 func TestCleanupMemberDeletesOwnAndBotPosts(t *testing.T) {
-	for _, tc := range []string{"verified", "bot-other-team", "no-bot-token"} {
+	for _, tc := range []string{"verified", "bot-other-team", "no-bot-token", "old-own-only", "old-no-keys"} {
 		t.Run(tc, func(t *testing.T) {
 			used := map[string]string{}
 			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -426,6 +426,10 @@ func TestCleanupMemberDeletesOwnAndBotPosts(t *testing.T) {
 				creds["bot_token"] = "xoxb-synthetic"
 			}
 			w := pluginapi.Workspace{Platform: "slack", Channels: []string{"CFAKE"}, Settings: pluginapi.Settings(`{"team_id":"TFAKE"}`)}
+			// Only the wizard's explicit opt-in lets a member delete ChatKeeper's
+			// posts; configs written before it keep their old own_only rules.
+			w.Cleanup.DeleteOwnPosts = tc != "old-own-only" && tc != "old-no-keys"
+			w.Cleanup.OwnOnly = tc == "old-own-only"
 			d, e := (Plugin{}).NewCleanupDriver(context.Background(), w, pluginapi.Env{Credentials: creds, HTTP: client})
 			if e != nil {
 				t.Fatal(e)

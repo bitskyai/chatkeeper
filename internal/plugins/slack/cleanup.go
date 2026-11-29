@@ -101,9 +101,10 @@ func (d *cleanupDriver) Verify(ctx context.Context, m pluginapi.ArchiveManifest)
 	return nil
 }
 
-// ownPost reports a message ChatKeeper's verified bot identity wrote.
+// ownPost reports a message ChatKeeper's verified bot identity wrote, for
+// installs that opted in (delete_own_posts, written by the setup wizard).
 func (d *cleanupDriver) ownPost(m pluginapi.Message) bool {
-	return d.botUser != "" && m["user"] == d.botUser
+	return d.ws.Cleanup.DeleteOwnPosts && d.botUser != "" && m["user"] == d.botUser
 }
 func (Plugin) CleanupReason(w pluginapi.Workspace, m pluginapi.Message) string {
 	if !id(m["user"], "user") {

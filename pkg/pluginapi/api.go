@@ -120,8 +120,11 @@ type CleanupPolicy struct {
 	Enabled       bool
 	AllowOthers   bool
 	OwnOnly       bool
-	MinAge        time.Duration
-	TokenEnv      string
+	// DeleteOwnPosts lets a member install also delete ChatKeeper's own posts;
+	// only the setup wizard writes it, older configs keep their old rules.
+	DeleteOwnPosts bool
+	MinAge         time.Duration
+	TokenEnv       string
 }
 type Workspace struct {
 	Cleanup               CleanupPolicy

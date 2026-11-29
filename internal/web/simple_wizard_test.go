@@ -37,7 +37,10 @@ func TestSimpleWizardThreeScreens(t *testing.T) {
 		t.Fatalf("screen 1 intro is not two short sentences: %s", intro)
 	}
 	c.do("POST", "/setup/step", url.Values{"bot_token": {"xoxb-synthetic"}, "action": {"continue"}})
-	c.expect("Your rule", "More options", "Without your token", "Save only", `value="fixture"`, "your ChatKeeper folder", ">1 minute</option>", ">1 day</option>")
+	c.expect("Your rule", "More options", "Without your token", "Save only", "and leaves it in Slack", "Paste it now", `value="fixture"`, "your ChatKeeper folder")
+	if strings.Contains(c.body, "deletes it from") || strings.Contains(c.body, `name="minutes"`) {
+		t.Fatal("no-user-token rule sentence still promises deletion")
+	}
 	if strings.Contains(c.body, "minute(s)") || strings.Contains(c.body, `">`+filepath.Join(os.Getenv("HOME"), "ChatKeeper")) {
 		t.Fatal("rule sentence shows minute(s) or a raw folder path")
 	}
