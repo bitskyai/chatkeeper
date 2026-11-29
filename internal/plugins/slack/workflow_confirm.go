@@ -123,7 +123,67 @@ func takePending(nonce string, match func(*pendingStep) bool) *pendingStep {
 }
 
 // tokenName is the vault entry holding a waiting step's sealed token.
-func tokenName(nonce string) string { return "wftoken_" + nonce }
+func tokenName(nonce string) string { return tokenPrefix + nonce }
+
+// tokenPrefix is the dedicated vault key prefix of every sealed workflow
+// token; reconcileTokens treats any such key without a live pending record
+// as an orphan.
+const tokenPrefix = "wftoken_"
+
+// sweepEvery is how often orphaned tokens (a failed delete, a crash) are retried.
+const sweepEvery = 10 * time.Minute
+
+// sealMu orders sealing a token against reconcileTokens, so a token saved a
+// moment before its pending record exists is never taken for an orphan.
+var sealMu sync.Mutex
+
+// reconcileTokens deletes every vault token whose step is not waiting.
+// Failures are logged and retried by the next sweep.
+func reconcileTokens(v pluginapi.Vault, c *Client) {
+	if v == nil {
+		return
+	}
+	sealMu.Lock()
+	defer sealMu.Unlock()
+	names, e := v.List(tokenPrefix)
+	if e != nil {
+		if c != nil && c.log != nil {
+			c.log.Warn("workflow tokens not listed; will retry", "error", e.Error())
+		}
+		return
+	}
+	pending.Lock()
+	live := map[string]bool{}
+	for nonce := range pending.m {
+		live[tokenName(nonce)] = true
+	}
+	pending.Unlock()
+	for _, name := range names {
+		if live[name] || !strings.HasPrefix(name, tokenPrefix) {
+			continue
+		}
+		if e := v.Delete(name); e != nil && c != nil && c.log != nil {
+			c.log.Warn("orphaned workflow token not removed; will retry", "error", e.Error())
+		}
+	}
+}
+
+// sweepTokens retries reconcileTokens until ctx ends.
+func (s *Session) sweepTokens(ctx context.Context) {
+	if s.vault == nil {
+		return
+	}
+	t := time.NewTicker(sweepEvery)
+	defer t.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-t.C:
+			reconcileTokens(s.vault, s.client)
+		}
+	}
+}
 
 func forgetToken(v pluginapi.Vault, nonce string, c *Client) {
 	if v == nil {
@@ -275,8 +335,12 @@ func (s *Session) recoverPending(ctx context.Context) {
 		return
 	}
 	pending.recovered[file] = true
-	expired := s.loadPendingLocked(file)
+	expired, readable := s.loadPendingLocked(file)
 	pending.Unlock()
+	if readable {
+		// Tokens left by a crash or a failed delete have no live record.
+		reconcileTokens(s.vault, s.client)
+	}
 	var wg sync.WaitGroup
 	for _, nonce := range expired {
 		wg.Add(1)
@@ -290,10 +354,12 @@ func (s *Session) recoverPending(ctx context.Context) {
 
 // loadPendingLocked merges file's records into pending and returns the
 // nonces to expire. The caller holds pending.
-func (s *Session) loadPendingLocked(file string) []string {
+func (s *Session) loadPendingLocked(file string) ([]string, bool) {
 	b, e := os.ReadFile(file)
 	if e != nil {
-		return nil
+		// A missing file means nothing is waiting; any other error means
+		// the records are unknown, so no token is called an orphan.
+		return nil, os.IsNotExist(e)
 	}
 	var doc struct {
 		Pending []pendingRecord `json:"pending"`
@@ -302,7 +368,7 @@ func (s *Session) loadPendingLocked(file string) []string {
 		if s.client.log != nil {
 			s.client.log.Warn("workflow confirmations unreadable; ignored")
 		}
-		return nil
+		return nil, false
 	}
 	expired := []string{}
 	for _, r := range doc.Pending {
@@ -329,7 +395,7 @@ func (s *Session) loadPendingLocked(file string) []string {
 		}
 	}
 	savePendingLocked(file, s.client)
-	return expired
+	return expired, true
 }
 
 // approvals remembers confirmations for steps other than delete, keyed by
@@ -427,6 +493,9 @@ func (s *Session) askConfirmation(ctx context.Context, req pluginapi.ActionReque
 	// Records saved by an earlier run must be loaded before this one is
 	// saved (Start already did this; a no-op then).
 	s.recoverPending(ctx)
+	// The sealed token and its pending record appear together as far as
+	// reconcileTokens can tell.
+	sealMu.Lock()
 	if s.vault != nil && meta.token != "" {
 		sealed, e := sealToken(s.client.token, meta.execution, meta.token)
 		if e == nil {
@@ -442,12 +511,14 @@ func (s *Session) askConfirmation(ctx context.Context, req pluginapi.ActionReque
 	if len(pending.m) >= maxPending {
 		pending.Unlock()
 		forgetToken(s.vault, nonce, s.client)
+		sealMu.Unlock()
 		return errors.New("too many steps are waiting for confirmation; try again later")
 	}
 	pending.m[nonce] = p
 	armLocked(p, confirmWait)
 	savePendingLocked(p.file, p.client)
 	pending.Unlock()
+	sealMu.Unlock()
 
 	what := "*A workflow asks ChatKeeper to " + prompt + "* (<" + threadURL(req.Thread) + "|this thread>)."
 	if req.Thread.Channel == "" {

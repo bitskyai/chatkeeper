@@ -112,6 +112,8 @@ type Vault interface {
 	Get(name string) (string, error)
 	Set(name, value string) error
 	Delete(name string) error
+	// List returns the stored names that start with prefix.
+	List(prefix string) ([]string, error)
 }
 type Identity struct{ TeamID, UserID string }
 type Channel struct{ ID, Name string }

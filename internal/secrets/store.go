@@ -232,6 +232,24 @@ func (s *Store) Prune(prefix string, keep ...string) error {
 	return nil
 }
 
+// Names lists locally stored credential names starting with prefix.
+func (s *Store) Names(prefix string) ([]string, error) {
+	s.mu.Lock()
+	refs, err := s.backends()
+	s.mu.Unlock()
+	if err != nil {
+		return nil, err
+	}
+	out := []string{}
+	for ref := range refs {
+		if strings.HasPrefix(ref, prefix) {
+			out = append(out, ref)
+		}
+	}
+	sort.Strings(out)
+	return out, nil
+}
+
 // vaultPrefix marks plugin-held short-lived secrets in the store.
 const vaultPrefix = "CHATKEEPER_VAULT_"
 
@@ -268,4 +286,19 @@ func (v *Vault) Delete(name string) error {
 		return errors.New("invalid credential")
 	}
 	return v.store.Delete(v.prefix + name)
+}
+
+// List returns this workspace's vault names starting with prefix.
+func (v *Vault) List(prefix string) ([]string, error) {
+	if prefix != "" && !vaultName.MatchString(prefix) {
+		return nil, errors.New("invalid credential")
+	}
+	all, err := v.store.Names(v.prefix + prefix)
+	if err != nil {
+		return nil, err
+	}
+	for i := range all {
+		all[i] = strings.TrimPrefix(all[i], v.prefix)
+	}
+	return all, nil
 }

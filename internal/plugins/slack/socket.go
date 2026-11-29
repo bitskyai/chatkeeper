@@ -104,6 +104,7 @@ func (s *Session) Start(ctx context.Context, sink pluginapi.EventSink) error {
 	// Recovery (load, re-arm, expire) finishes before any event is read, so
 	// a new confirmation can never overwrite records not yet loaded.
 	s.recoverPending(context.WithoutCancel(ctx))
+	go s.sweepTokens(ctx)
 	delay := time.Second
 	for ctx.Err() == nil {
 		e := s.listen(ctx, sink)

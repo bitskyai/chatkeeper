@@ -2,6 +2,7 @@ package slack
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -16,6 +17,20 @@ import (
 type memVault struct {
 	mu sync.Mutex
 	m  map[string]string
+	// failDelete makes Delete fail while set.
+	failDelete bool
+}
+
+func (v *memVault) List(prefix string) ([]string, error) {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	out := []string{}
+	for k := range v.m {
+		if strings.HasPrefix(k, prefix) {
+			out = append(out, k)
+		}
+	}
+	return out, nil
 }
 
 func (v *memVault) Get(name string) (string, error) {
@@ -32,6 +47,9 @@ func (v *memVault) Set(name, value string) error {
 func (v *memVault) Delete(name string) error {
 	v.mu.Lock()
 	defer v.mu.Unlock()
+	if v.failDelete {
+		return errors.New("delete failed")
+	}
 	delete(v.m, name)
 	return nil
 }
@@ -189,4 +207,91 @@ func TestCompletionFallsBackToBotToken(t *testing.T) {
 	if len(cs) != 2 || cs[0].Token != "xwfp-synthetic" || cs[1].Token != "xoxb-synthetic" {
 		t.Fatal("fallback", cs)
 	}
+}
+
+func vaultNames(v *memVault) int { n, _ := v.List(tokenPrefix); return len(n) }
+
+// Crash after the token was sealed but before the record was saved: the
+// restart finds a token with no live record and deletes it, and keeps the
+// token of a record that is live.
+func TestReconcileOrphanFromCrashBeforeSave(t *testing.T) {
+	restartPending(t)
+	t.Cleanup(func() { restartPending(t) })
+	fake := slacktest.New(t)
+	dir := filepath.Join(t.TempDir(), "state")
+	vault := &memVault{m: map[string]string{}}
+	d := confirmDispatch{make(chan pluginapi.ActionRequest, 8)}
+	session := func() *Session {
+		return &Session{client: NewClient("xoxb-synthetic", fake.Client()), team: "TFIXTURE", appToken: "xapp-synthetic", actions: d, stateDir: dir, vault: vault}
+	}
+	session().functionExecuted(context.Background(), exportStep("FxLive"))
+	liveNonce, _ := lastConfirmation(t, fake)
+	orphan := sealOrFail(t, "FxCrash")
+	vault.m[tokenName("0123456789abcdef0123456789abcdef")] = orphan
+	vault.m["unrelated"] = "keep"
+
+	restartPending(t)
+	session().recoverPending(context.Background())
+	if v, _ := vault.Get(tokenName("0123456789abcdef0123456789abcdef")); v != "" {
+		t.Fatal("orphan token kept after restart")
+	}
+	if v, _ := vault.Get(tokenName(liveNonce)); v == "" {
+		t.Fatal("live step's token deleted")
+	}
+	if vault.m["unrelated"] != "keep" {
+		t.Fatal("reconcile touched a key outside the prefix")
+	}
+}
+
+// Crash between removing the record and deleting the token (state has no
+// record, vault still has the token), and a delete that fails: the token is
+// removed by the next sweep.
+func TestReconcileRetriesFailedDelete(t *testing.T) {
+	restartPending(t)
+	t.Cleanup(func() { restartPending(t) })
+	fake := slacktest.New(t)
+	dir := filepath.Join(t.TempDir(), "state")
+	vault := &memVault{m: map[string]string{}}
+	d := confirmDispatch{make(chan pluginapi.ActionRequest, 8)}
+	s := &Session{client: NewClient("xoxb-synthetic", fake.Client()), team: "TFIXTURE", appToken: "xapp-synthetic", actions: d, stateDir: dir, vault: vault}
+	s.functionExecuted(context.Background(), exportStep("FxDel"))
+	nonce, ts := lastConfirmation(t, fake)
+	vault.mu.Lock()
+	vault.failDelete = true
+	vault.mu.Unlock()
+	startSocket(t, fake, s)
+	fake.EmitInteractive(clickPayload(nonce, ts, cancelAction))
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		pending.Lock()
+		gone := pending.m[nonce] == nil
+		pending.Unlock()
+		if gone || time.Now().After(deadline) {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if vaultNames(vault) != 1 {
+		t.Fatal("expected the token to survive the failed delete", vaultNames(vault))
+	}
+	reconcileTokens(vault, s.client)
+	if vaultNames(vault) != 1 {
+		t.Fatal("sweep deleted despite failing delete")
+	}
+	vault.mu.Lock()
+	vault.failDelete = false
+	vault.mu.Unlock()
+	reconcileTokens(vault, s.client)
+	if vaultNames(vault) != 0 {
+		t.Fatal("sweep did not remove the orphan once delete works")
+	}
+}
+
+func sealOrFail(t *testing.T, execution string) string {
+	t.Helper()
+	sealed, e := sealToken("xoxb-synthetic", execution, "xwfp-synthetic")
+	if e != nil {
+		t.Fatal(e)
+	}
+	return sealed
 }
