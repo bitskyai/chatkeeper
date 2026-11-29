@@ -47,6 +47,9 @@ type Manager struct {
 	apiToken   string
 	closed     bool
 	OnCapture  func(string, pluginapi.Key)
+	// OnArchive runs after every archive save of a thread (changed or not);
+	// it must not block: it runs on the capture goroutine.
+	OnArchive func(string, pluginapi.Key)
 	// Actions returns the dispatcher for a workspace that enables workflow steps.
 	Actions func(workspace string) pluginapi.ActionDispatcher
 	// StateDir returns a private folder a workspace's plugin may keep state in.
@@ -188,7 +191,9 @@ func (m *Manager) reload() (err error) {
 					slog.Default().Warn("search update failed; restart rebuilds index")
 				}
 			}
-
+			if m.OnArchive != nil {
+				m.OnArchive(wid, k)
+			}
 		}
 		r.Runtime.OnCapture = func(k pluginapi.Key) {
 			if m.OnCapture != nil {

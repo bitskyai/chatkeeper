@@ -191,6 +191,46 @@ synthetic IDs and credential environment names. Storage paths resolve relative t
 that YAML. Server paths are confined to `<app home>/data`. Read-only managed YAML
 can be exported from the wizard and applied externally.
 
+## Workflow: archive, save, notify, delete
+
+**Settings → workspace → Configure workflow** picks how ChatKeeper runs its
+steps:
+
+- **Built-in workflow** (default; any Slack plan, including **Free**).
+  ChatKeeper itself runs a fixed sequence whenever the trigger reaction is used:
+  1. **Trigger**: reactions (emoji picker, any/all), who may trigger, channels.
+  2. **Archive** (always on). **Move archive** changes the archive folder
+     safely: capture pauses, every thread is copied and verified, then the
+     configuration switches; the old folder is kept.
+  3. **Save thread file** (off by default): Markdown, JSON or text into the
+     export folder. Point the folder at a Google Drive for desktop folder to
+     store threads in Drive. The subfolder template accepts `{channel}`,
+     `{workspace}`, `{yyyy}`, `{mm}` and `{dd}`.
+  4. **Notify** (off by default): a reaction and/or a reply in the thread.
+  5. **Delete from Slack** (off by default): after an owner's delete-approval
+     reaction and an undo window, through every cleanup gate (see below).
+     Removing the reaction during the window undoes it. Turning Delete on never
+     touches threads that were already archived.
+- **Workflow Builder steps** (paid Slack plans): chain ChatKeeper steps with
+  other apps in Slack Workflow Builder
+  ([design](docs/design/slack-workflow-steps.md)).
+
+Each "?" next to a step explains the clicks. Re-triggering a thread never
+duplicates files, notifications or deletes. In YAML:
+
+```yaml
+    workflow:
+      mode: builtin            # or builder
+      save_file: {enabled: true, format: markdown, folder: "{channel}/{yyyy}-{mm}"}
+      notify: {enabled: true, reaction: inbox_tray, reply: false}
+      delete: {enabled: false, undo_minutes: 10}
+    export_dir: /Users/you/Google Drive/My Drive/ChatKeeper
+```
+
+The notify reaction needs the optional `reactions:write` bot scope (in the app
+manifest; reinstall the app after updating it). Details:
+[docs/design/static-workflow.md](docs/design/static-workflow.md).
+
 ## Search and agents
 
 Browser search supports SQLite FTS5 phrases, prefixes, boolean operators and

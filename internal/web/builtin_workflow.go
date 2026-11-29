@@ -1,0 +1,684 @@
+package web
+
+import (
+	"context"
+	"crypto/sha256"
+	"database/sql"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"github.com/bitskyai/chatkeeper/internal/cleanup"
+	"github.com/bitskyai/chatkeeper/internal/config"
+	"github.com/bitskyai/chatkeeper/internal/core"
+	"github.com/bitskyai/chatkeeper/internal/export"
+	"github.com/bitskyai/chatkeeper/internal/storage"
+	"github.com/bitskyai/chatkeeper/pkg/pluginapi"
+	"log/slog"
+	"path/filepath"
+	"strings"
+	"sync"
+	"time"
+)
+
+// The built-in workflow (docs/design/static-workflow.md) runs a fixed
+// sequence after the trigger archives a thread: archive (always), save a
+// thread file, notify, delete from the source. It shares saveThreadFile and
+// deleteArchivedThread with the workflow-builder actions, so both modes apply
+// the same code and gates.
+
+const (
+	stepSave   = "save_file"
+	stepNotify = "notify"
+	stepDelete = "delete"
+)
+
+// builtinSteps is the fixed order after the archive step.
+var builtinSteps = []string{stepSave, stepNotify, stepDelete}
+
+// Step statuses.
+const (
+	statusPending   = "pending"
+	statusDone      = "done"
+	statusFailed    = "failed"
+	statusSkipped   = "skipped"
+	statusWaiting   = "waiting"
+	statusScheduled = "scheduled"
+)
+
+// builtinTick is how often due deletes and retries are checked.
+var builtinTick = 30 * time.Second
+
+// builtinBackoff is the wait before each retry; after the last, a failed
+// step waits for the trigger to be removed and added again.
+var builtinBackoff = []time.Duration{time.Minute, 5 * time.Minute, 15 * time.Minute, time.Hour}
+
+const builtinQueueSize = 256
+
+type builtinItem struct {
+	ws string
+	k  pluginapi.Key
+}
+
+// builtinRunner queues archived threads for the built-in workflow. One
+// worker processes them in order; mu also serialises archive moves.
+type builtinRunner struct {
+	queue  chan builtinItem
+	mu     sync.Mutex
+	qmu    sync.Mutex
+	queued map[builtinItem]bool
+	// now is replaceable in tests.
+	now func() time.Time
+}
+
+func newBuiltinRunner() *builtinRunner {
+	return &builtinRunner{queue: make(chan builtinItem, builtinQueueSize), queued: map[builtinItem]bool{}, now: time.Now}
+}
+
+// enqueue never blocks: it runs on the capture goroutine. A full queue drops
+// the item; the next archive save of that thread (every poll refreshes
+// archived threads) or the timer brings it back.
+func (b *builtinRunner) enqueue(it builtinItem) {
+	b.qmu.Lock()
+	defer b.qmu.Unlock()
+	if b.queued[it] {
+		return
+	}
+	select {
+	case b.queue <- it:
+		b.queued[it] = true
+	default:
+		slog.Warn("built-in workflow queue full; thread retried on its next refresh", "workspace", it.ws)
+	}
+}
+
+func (b *builtinRunner) take(it builtinItem) {
+	b.qmu.Lock()
+	delete(b.queued, it)
+	b.qmu.Unlock()
+}
+
+type stepState struct {
+	Status   string `json:"status"`
+	Attempts int    `json:"attempts,omitempty"`
+	Error    string `json:"error,omitempty"`
+	Due      int64  `json:"due,omitempty"`
+	// Final marks a failure that waits for the trigger to be re-added.
+	Final   bool   `json:"final,omitempty"`
+	Proof   string `json:"proof,omitempty"`
+	Path    string `json:"path,omitempty"`
+	Deleted int    `json:"deleted,omitempty"`
+	At      int64  `json:"at,omitempty"`
+}
+
+type runState struct {
+	Steps       map[string]*stepState `json:"steps"`
+	TriggerGone bool                  `json:"trigger_gone,omitempty"`
+}
+
+func (r *runState) step(name string) *stepState {
+	if r.Steps[name] == nil {
+		r.Steps[name] = &stepState{Status: statusPending}
+	}
+	return r.Steps[name]
+}
+
+// due is the earliest time a step needs the worker again (0: none).
+func (r *runState) due() int64 {
+	var d int64
+	for _, s := range r.Steps {
+		if s.Due > 0 && (d == 0 || s.Due < d) {
+			d = s.Due
+		}
+	}
+	return d
+}
+
+func (a *App) loadRun(ws string, k pluginapi.Key) (*runState, error) {
+	var raw string
+	e := a.db.QueryRow("SELECT state FROM builtin_workflow_runs WHERE workspace=? AND channel=? AND root=?", ws, k.Channel, k.RootTS).Scan(&raw)
+	if errors.Is(e, sql.ErrNoRows) {
+		return nil, nil
+	}
+	if e != nil {
+		return nil, e
+	}
+	r := &runState{}
+	if json.Unmarshal([]byte(raw), r) != nil {
+		return nil, errors.New("invalid workflow run state")
+	}
+	if r.Steps == nil {
+		r.Steps = map[string]*stepState{}
+	}
+	return r, nil
+}
+
+func (a *App) saveRun(ws string, k pluginapi.Key, r *runState, now time.Time) error {
+	b, e := json.Marshal(r)
+	if e != nil {
+		return e
+	}
+	_, e = a.db.Exec("INSERT INTO builtin_workflow_runs(workspace,channel,root,state,due,created,updated) VALUES(?,?,?,?,?,?,?) ON CONFLICT(workspace,channel,root) DO UPDATE SET state=excluded.state,due=excluded.due,updated=excluded.updated", ws, k.Channel, k.RootTS, string(b), r.due(), now.Unix(), now.Unix())
+	return e
+}
+
+// stepEnabled reports which optional steps run for ws.
+func stepEnabled(ws pluginapi.Workspace, step string) bool {
+	if !ws.Builtin() {
+		return false
+	}
+	switch step {
+	case stepSave:
+		return ws.Workflow.SaveFile.Enabled
+	case stepNotify:
+		return ws.Workflow.Notify.Enabled
+	case stepDelete:
+		return ws.Workflow.Delete.Enabled
+	}
+	return false
+}
+
+// builtinReconcile records which steps are on. A step that changed from off
+// to on is marked skipped for every thread already archived, so turning a
+// step on (Delete above all) never processes the existing archive.
+func (a *App) builtinReconcile(ctx context.Context, entry config.Entry) error {
+	ws := entry.Workspace
+	now := a.builtin.now()
+	newly := []string{}
+	for _, step := range builtinSteps {
+		var n int
+		if e := a.db.QueryRow("SELECT count(*) FROM builtin_workflow_steps WHERE workspace=? AND step=?", ws.ID, step).Scan(&n); e != nil {
+			return e
+		}
+		switch on := stepEnabled(ws, step); {
+		case on && n == 0:
+			newly = append(newly, step)
+		case !on && n > 0:
+			if _, e := a.db.Exec("DELETE FROM builtin_workflow_steps WHERE workspace=? AND step=?", ws.ID, step); e != nil {
+				return e
+			}
+		}
+	}
+	if len(newly) == 0 {
+		return nil
+	}
+	store, e := storage.OpenReader(ws.Storage)
+	if e != nil {
+		return e
+	}
+	keys, e := store.Keys(ctx)
+	_ = store.Close()
+	if e != nil {
+		return e
+	}
+	for _, k := range keys {
+		r, e := a.loadRun(ws.ID, k)
+		if e != nil {
+			return e
+		}
+		if r == nil {
+			r = &runState{Steps: map[string]*stepState{}}
+		}
+		for _, step := range newly {
+			if s := r.Steps[step]; s == nil || s.Status != statusDone {
+				r.Steps[step] = &stepState{Status: statusSkipped, Error: "archived before this step was turned on", At: now.Unix()}
+			}
+		}
+		if e := a.saveRun(ws.ID, k, r, now); e != nil {
+			return e
+		}
+	}
+	for _, step := range newly {
+		if _, e := a.db.Exec("INSERT OR IGNORE INTO builtin_workflow_steps(workspace,step,enabled_at) VALUES(?,?,?)", ws.ID, step, now.Unix()); e != nil {
+			return e
+		}
+	}
+	slog.Info("built-in workflow steps turned on; existing threads skipped", "workspace", ws.ID, "steps", strings.Join(newly, ","), "threads", len(keys))
+	return nil
+}
+
+// reconcileAll baselines every running built-in workspace.
+func (a *App) reconcileBuiltin() {
+	a.builtin.mu.Lock()
+	defer a.builtin.mu.Unlock()
+	for _, r := range a.Manager.List() {
+		if e := a.builtinReconcile(a.ctx, r.Entry); e != nil {
+			slog.Warn("built-in workflow baseline failed", "workspace", r.Entry.Workspace.ID, "error", errText(e))
+		}
+	}
+}
+
+func (a *App) runBuiltin(ctx context.Context) {
+	ticker := time.NewTicker(builtinTick)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case it := <-a.builtin.queue:
+			a.builtin.take(it)
+			a.builtinProcess(ctx, it)
+		case <-ticker.C:
+			a.builtinDue(ctx)
+		}
+	}
+}
+
+// builtinDue processes runs whose delete or retry time has come.
+func (a *App) builtinDue(ctx context.Context) {
+	rows, e := a.db.Query("SELECT workspace,channel,root FROM builtin_workflow_runs WHERE due>0 AND due<=? ORDER BY due LIMIT 50", a.builtin.now().Unix())
+	if e != nil {
+		return
+	}
+	items := []builtinItem{}
+	for rows.Next() {
+		var it builtinItem
+		if rows.Scan(&it.ws, &it.k.Channel, &it.k.RootTS) == nil {
+			items = append(items, it)
+		}
+	}
+	_ = rows.Close()
+	for _, it := range items {
+		if ctx.Err() != nil {
+			return
+		}
+		a.builtinProcess(ctx, it)
+	}
+}
+
+func anyStep(ws pluginapi.Workspace) bool {
+	for _, s := range builtinSteps {
+		if stepEnabled(ws, s) {
+			return true
+		}
+	}
+	return false
+}
+
+// rootMatches applies the trigger rule to a stored root, normalized like the
+// live session when the plugin can.
+func rootMatches(entry config.Entry, m pluginapi.Message) bool {
+	ts, _ := m["ts"].(string)
+	thread, _ := m["thread_ts"].(string)
+	root := pluginapi.Root{TS: ts, ThreadTS: thread}
+	if rr, ok := entry.Plugin.Content().(pluginapi.RootReactions); ok {
+		root.Reactions = rr.RootReactions(m)
+	} else {
+		raw, _ := json.Marshal(m["reactions"])
+		var rs []struct {
+			Name  string   `json:"name"`
+			Users []string `json:"users"`
+			Count int      `json:"count"`
+		}
+		_ = json.Unmarshal(raw, &rs)
+		for _, r := range rs {
+			root.Reactions = append(root.Reactions, pluginapi.Reaction{Name: r.Name, Users: r.Users, Count: max(r.Count, len(r.Users))})
+		}
+	}
+	ok, e := core.Matches(entry.Workspace.Trigger, root)
+	return ok && e == nil
+}
+
+// approved reports whether a cleanup owner's delete-approval reaction is on
+// the stored root. The platform attests who reacted.
+func approved(ws pluginapi.Workspace, m pluginapi.Message) bool {
+	t := ws.CleanupApproval()
+	return t.Who == "owner" && len(t.Reactions) > 0 && len(t.Owners) > 0 && cleanup.OwnerTrigger(t, m)
+}
+
+// contentDigest identifies a thread file's content apart from its export
+// time, so the same content is never written twice.
+func contentDigest(t export.Thread, format string) string {
+	t.ExportedAt = ""
+	render := map[string]func(export.Thread) string{pluginapi.FormatJSON: export.Thread.JSON, pluginapi.FormatMarkdown: export.Thread.Markdown, pluginapi.FormatText: export.Thread.Text}[format]
+	if render == nil {
+		render = export.Thread.JSON
+	}
+	h := sha256.Sum256([]byte(render(t)))
+	return hex.EncodeToString(h[:])
+}
+
+func readSnapshot(ctx context.Context, ws pluginapi.Workspace, k pluginapi.Key) (*pluginapi.Snapshot, error) {
+	store, e := storage.OpenReader(ws.Storage)
+	if e != nil {
+		return nil, e
+	}
+	defer store.Close()
+	return store.Read(ctx, k)
+}
+
+// fail records a failed attempt and when to retry.
+func fail(s *stepState, e error, now time.Time) {
+	s.Status = statusFailed
+	s.Error = errText(e)
+	s.Attempts++
+	s.At = now.Unix()
+	if s.Attempts > len(builtinBackoff) {
+		s.Final, s.Due = true, 0
+		return
+	}
+	s.Due = now.Add(builtinBackoff[s.Attempts-1]).Unix()
+}
+
+// ready reports whether a pending or failed step may run now.
+func ready(s *stepState, now time.Time) bool {
+	switch s.Status {
+	case statusPending:
+		return true
+	case statusFailed:
+		return !s.Final && s.Due <= now.Unix()
+	}
+	return false
+}
+
+func logStep(ws string, k pluginapi.Key, step string, s *stepState) {
+	slog.Info("built-in workflow step", "workspace", ws, "channel", k.Channel, "root", k.RootTS, "step", step, "status", s.Status, "error", s.Error)
+}
+
+// builtinProcess runs the workflow for one thread. It is idempotent: steps
+// that are done are not repeated, except that a saved file is rewritten when
+// the archive changed.
+func (a *App) builtinProcess(ctx context.Context, it builtinItem) {
+	a.builtin.mu.Lock()
+	defer a.builtin.mu.Unlock()
+	ctx, cancel := context.WithTimeout(ctx, actionTimeout)
+	defer cancel()
+	entry, ok := a.Manager.Entry(it.ws)
+	if !ok {
+		return
+	}
+	ws, k := entry.Workspace, it.k
+	if !anyStep(ws) {
+		return
+	}
+	if e := a.builtinReconcile(ctx, entry); e != nil {
+		slog.Warn("built-in workflow baseline failed", "workspace", ws.ID, "error", errText(e))
+		return
+	}
+	snap, e := readSnapshot(ctx, ws, k)
+	if e != nil || snap == nil || len(snap.Messages) == 0 {
+		return
+	}
+	run, e := a.loadRun(ws.ID, k)
+	if e != nil {
+		slog.Warn("built-in workflow state unreadable", "workspace", ws.ID, "error", errText(e))
+		return
+	}
+	now := a.builtin.now()
+	matched := rootMatches(entry, snap.Messages[0])
+	if run == nil {
+		if !matched {
+			return
+		}
+		run = &runState{Steps: map[string]*stepState{}}
+	}
+	if d := run.Steps[stepDelete]; d != nil && d.Status == statusDone {
+		return
+	}
+	defer func() {
+		if e := a.saveRun(ws.ID, k, run, now); e != nil {
+			slog.Warn("built-in workflow state not saved", "workspace", ws.ID, "error", errText(e))
+		}
+	}()
+	if !matched {
+		// The trigger reaction was removed: cancel a scheduled delete (undo).
+		run.TriggerGone = true
+		if d := run.Steps[stepDelete]; d != nil && (d.Status == statusScheduled || d.Status == statusWaiting) {
+			d.Status, d.Due, d.Error = statusWaiting, 0, "archive reaction removed; delete cancelled"
+			logStep(ws.ID, k, stepDelete, d)
+		}
+		return
+	}
+	if run.TriggerGone {
+		// Re-adding the trigger retries failed steps.
+		run.TriggerGone = false
+		for _, s := range run.Steps {
+			if s.Status == statusFailed {
+				*s = stepState{Status: statusPending}
+			}
+		}
+	}
+	var thread *export.Thread
+	build := func() (export.Thread, error) {
+		if thread == nil {
+			t, e := export.Build(ctx, ws.ID, snap, entry.Plugin.Content(), a.archiveURL(ws.ID, k), now)
+			if e != nil {
+				return export.Thread{}, errors.New("ChatKeeper could not read the archived thread")
+			}
+			thread = &t
+		}
+		return *thread, nil
+	}
+	// Each step runs only after the steps before it succeeded (or were
+	// skipped): a failed save never leads to a delete.
+	clear := true
+	if stepEnabled(ws, stepSave) {
+		s := run.step(stepSave)
+		if s.Status == statusDone || ready(s, now) {
+			if t, e := build(); e != nil {
+				fail(s, e, now)
+				logStep(ws.ID, k, stepSave, s)
+			} else if digest := contentDigest(t, ws.Workflow.SaveFile.Format); s.Status != statusDone || s.Proof != digest {
+				// First save, a retry, or the thread's content changed.
+				if f, e := a.saveThreadFile(ws, t, ws.Workflow.SaveFile.Format, expandFolder(ws.Workflow.SaveFile.Folder, ws.ID, t), s.Path); e != nil {
+					fail(s, e, now)
+				} else {
+					*s = stepState{Status: statusDone, Proof: digest, Path: f.Path, At: now.Unix()}
+				}
+				logStep(ws.ID, k, stepSave, s)
+			}
+		}
+		clear = s.Status == statusDone || s.Status == statusSkipped
+	}
+	if stepEnabled(ws, stepNotify) {
+		s := run.step(stepNotify)
+		if clear && ready(s, now) {
+			if e := a.notify(ctx, entry, k, run, build); e != nil {
+				fail(s, e, now)
+			} else {
+				*s = stepState{Status: statusDone, At: now.Unix()}
+			}
+			logStep(ws.ID, k, stepNotify, s)
+		}
+		clear = clear && (s.Status == statusDone || s.Status == statusSkipped)
+	}
+	if stepEnabled(ws, stepDelete) {
+		a.deleteStep(ctx, entry, k, run, snap, clear, now)
+	}
+}
+
+func (a *App) notify(ctx context.Context, entry config.Entry, k pluginapi.Key, run *runState, build func() (export.Thread, error)) error {
+	n, ok := entry.Plugin.(pluginapi.Notifier)
+	if !ok {
+		return errors.New("this platform cannot post notifications")
+	}
+	cfg := entry.Workspace.Workflow.Notify
+	notice := pluginapi.Notice{Reaction: cfg.Reaction}
+	if cfg.Reply {
+		t, e := build()
+		if e != nil {
+			return e
+		}
+		text := "Archived by ChatKeeper"
+		if s := run.Steps[stepSave]; s != nil && s.Status == statusDone && s.Path != "" {
+			text += " · saved as " + filepath.Base(s.Path)
+		}
+		notice.Text = text + " · " + t.ArchiveLink
+	}
+	if notice.Reaction == "" && notice.Text == "" {
+		return nil
+	}
+	c, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
+	return n.Notify(c, entry.Workspace, pluginapi.Env{Credentials: entry.Credentials, HTTP: a.opts.HTTP}, k, notice)
+}
+
+// Reasons a due delete is called off without counting as a failure.
+var (
+	errDeleteCancelled = errors.New("reaction removed before the undo window ended; delete cancelled")
+	errWorkflowChanged = errors.New("workflow settings changed before the delete ran; delete cancelled and checked again under the new settings")
+)
+
+// deleteStep waits for an owner's approval, holds the undo window, then
+// deletes through every cleanup gate. Removing the approval (or trigger)
+// reaction before the window ends cancels it.
+func (a *App) deleteStep(ctx context.Context, entry config.Entry, k pluginapi.Key, run *runState, snap *pluginapi.Snapshot, clear bool, now time.Time) {
+	ws := entry.Workspace
+	s := run.step(stepDelete)
+	before := *s
+	defer func() {
+		if *s != before {
+			logStep(ws.ID, k, stepDelete, s)
+		}
+	}()
+	switch {
+	case s.Status == statusSkipped || s.Status == statusDone:
+		return
+	case !clear:
+		s.Status, s.Due, s.Error = statusWaiting, 0, "waiting for the earlier steps to succeed"
+		return
+	case !approved(ws, snap.Messages[0]):
+		s.Status, s.Due, s.Error = statusWaiting, 0, "waiting for a cleanup owner's delete-approval reaction"
+		return
+	case s.Status == statusWaiting || s.Status == statusPending:
+		s.Status, s.Due, s.Error = statusScheduled, now.Add(ws.Workflow.Delete.Undo).Unix(), ""
+		if ws.Workflow.Delete.Undo > 0 {
+			return
+		}
+	case s.Status == statusScheduled && s.Due > now.Unix():
+		return
+	case s.Status == statusFailed && !ready(s, now):
+		return
+	}
+	// Due: refresh from the source and check the reactions again on the
+	// fresh archive, so an undo made just now is honoured.
+	if _, e := a.Manager.ArchiveNow(ctx, ws.ID, k); e != nil {
+		fail(s, e, now)
+		return
+	}
+	fresh, e := readSnapshot(ctx, ws, k)
+	if e != nil || fresh == nil || len(fresh.Messages) == 0 {
+		fail(s, errors.New("the archived thread could not be read"), now)
+		return
+	}
+	if !rootMatches(entry, fresh.Messages[0]) || !approved(ws, fresh.Messages[0]) {
+		s.Status, s.Due, s.Error = statusWaiting, 0, errDeleteCancelled.Error()
+		return
+	}
+	// The guard runs with capture suspended, right before the deletion, on
+	// the exact archive the deletion is bound to; deleteArchivedThread has
+	// already called the delete off if any deletion setting changed since
+	// this job started (revalidateDeletion). The saved file is brought up to
+	// that archive first, so what is deleted is what was exported.
+	guard := func(locked *pluginapi.Snapshot) error {
+		cur, ok := a.Manager.Entry(ws.ID)
+		if !ok {
+			return errWorkflowChanged
+		}
+		if locked == nil || len(locked.Messages) == 0 || !rootMatches(cur, locked.Messages[0]) || !approved(cur.Workspace, locked.Messages[0]) {
+			return errDeleteCancelled
+		}
+		if !stepEnabled(cur.Workspace, stepSave) {
+			return nil
+		}
+		return a.saveExact(ctx, cur, k, run, locked, now)
+	}
+	out, e := a.deleteArchivedThread(ctx, entry, k, "Built-in workflow", guard)
+	if errors.Is(e, errDeleteCancelled) || errors.Is(e, errWorkflowChanged) {
+		s.Status, s.Due, s.Error = statusWaiting, 0, e.Error()
+		return
+	}
+	if e != nil {
+		fail(s, e, now)
+		return
+	}
+	if out["status"] == "deferred" {
+		due := now.Add(time.Hour)
+		if at, ok := out["eligible"].(string); ok {
+			if t, e := time.Parse(time.RFC3339, strings.TrimSpace(at)); e == nil {
+				due = t
+			}
+		}
+		s.Status, s.Due, s.Error = statusScheduled, due.Unix(), "waiting for the cleanup minimum age"
+		return
+	}
+	n, _ := out["deleted_count"].(int)
+	*s = stepState{Status: statusDone, Deleted: n, At: now.Unix()}
+}
+
+// saveExact makes the saved thread file match snap: it rewrites the file
+// when snap's content differs from the content last saved.
+func (a *App) saveExact(ctx context.Context, entry config.Entry, k pluginapi.Key, run *runState, snap *pluginapi.Snapshot, now time.Time) error {
+	ws := entry.Workspace
+	s := run.step(stepSave)
+	t, e := export.Build(ctx, ws.ID, snap, entry.Plugin.Content(), a.archiveURL(ws.ID, k), now)
+	if e != nil {
+		return errors.New("ChatKeeper could not read the archived thread to update the saved file; nothing deleted")
+	}
+	digest := contentDigest(t, ws.Workflow.SaveFile.Format)
+	if s.Status == statusDone && s.Proof == digest {
+		return nil
+	}
+	f, e := a.saveThreadFile(ws, t, ws.Workflow.SaveFile.Format, expandFolder(ws.Workflow.SaveFile.Folder, ws.ID, t), s.Path)
+	if e != nil {
+		return errors.New("the saved file could not be updated with the latest replies; nothing deleted")
+	}
+	*s = stepState{Status: statusDone, Proof: digest, Path: f.Path, At: now.Unix()}
+	logStep(ws.ID, k, stepSave, s)
+	return nil
+}
+
+// expandFolder fills a subfolder template and sanitises every segment.
+func expandFolder(tmpl, workspace string, t export.Thread) string {
+	if strings.TrimSpace(tmpl) == "" || !config.ValidFolderTemplate(tmpl) {
+		return ""
+	}
+	day := ""
+	if len(t.Messages) > 0 && len(t.Messages[0].Time) >= 10 {
+		day = t.Messages[0].Time[:10]
+	}
+	yyyy, mm, dd := "undated", "undated", "undated"
+	if parts := strings.Split(day, "-"); len(parts) == 3 {
+		yyyy, mm, dd = parts[0], parts[1], parts[2]
+	}
+	r := strings.NewReplacer("{channel}", t.Channel, "{workspace}", workspace, "{yyyy}", yyyy, "{mm}", mm, "{dd}", dd)
+	parts := []string{}
+	for _, p := range strings.FieldsFunc(tmpl, func(r rune) bool { return r == '/' || r == '\\' }) {
+		seg := fileSafe(r.Replace(p))
+		if len(seg) > 80 {
+			seg = seg[:80]
+		}
+		parts = append(parts, seg)
+	}
+	return filepath.Join(parts...)
+}
+
+// builtinRun is one row of the recent-runs table.
+type builtinRun struct {
+	Channel, Root, Updated string
+	Steps                  map[string]*stepState
+}
+
+func (a *App) recentBuiltinRuns(ws string) []builtinRun {
+	rows, e := a.db.Query("SELECT channel,root,state,updated FROM builtin_workflow_runs WHERE workspace=? ORDER BY updated DESC LIMIT 20", ws)
+	if e != nil {
+		return nil
+	}
+	defer rows.Close()
+	out := []builtinRun{}
+	for rows.Next() {
+		var r builtinRun
+		var raw string
+		var at int64
+		if rows.Scan(&r.Channel, &r.Root, &raw, &at) != nil {
+			continue
+		}
+		var st runState
+		if json.Unmarshal([]byte(raw), &st) != nil {
+			continue
+		}
+		r.Steps = st.Steps
+		r.Updated = time.Unix(at, 0).UTC().Format("2006-01-02 15:04 UTC")
+		out = append(out, r)
+	}
+	return out
+}

@@ -35,6 +35,7 @@ oauth_config:
       - users:read
       - emoji:read
       - chat:write
+      - reactions:write
 settings:
   event_subscriptions:
     bot_events:
@@ -50,7 +51,7 @@ settings:
 var requiredScopes = []string{"channels:history", "channels:read", "groups:history", "groups:read", "reactions:read", "files:read", "users:read"}
 
 // optionalScopes unlock extras; setup continues without them.
-var optionalScopes = map[string]string{"emoji:read": "custom workspace emoji in the reaction picker", "chat:write": "optional cleanup of the bot’s own posts"}
+var optionalScopes = map[string]string{"emoji:read": "custom workspace emoji in the reaction picker", "chat:write": "optional cleanup of the bot’s own posts and built-in workflow replies", "reactions:write": "optional built-in workflow notify reaction"}
 
 const createBody = `1. Click Create Slack app. Slack opens "Create from a manifest" with ChatKeeper's manifest already filled in: choose your workspace, click Next, review, then Create. Every permission ChatKeeper needs, the reaction and message events, and Socket Mode are included.
 2. In the left menu open Install App, click Install to <your workspace>, then Allow.

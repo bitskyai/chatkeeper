@@ -52,6 +52,7 @@ var scopeWhy = map[string]string{
 	"users:read":       "Show people's names instead of ids, and find which Slack app the token belongs to.",
 	"emoji:read":       "Show your workspace's custom emoji in the reaction picker.",
 	"chat:write":       "Delete ChatKeeper's own messages after archiving, if you turn on cleanup.",
+	"reactions:write":  "Add the optional notify reaction (for example inbox_tray) to a message after it is archived.",
 }
 
 // cleanupUserScopes are the User Token Scopes the deletion credential needs;
@@ -96,6 +97,7 @@ func (Plugin) Permissions() []pluginapi.PermissionGroup {
 		}, Help: []string{HelpAppToken, HelpSocketMode}},
 		{Feature: "Custom emoji", Summary: "Optional. Included in the manifest.", Permissions: botPerms("emoji:read")},
 		{Feature: "Delete ChatKeeper's own posts", Summary: "Optional cleanup. Uses the bot token; chat:write is included in the manifest.", Permissions: botPerms("chat:write"), Help: []string{HelpBotScopes, HelpInstallApp}},
+		{Feature: "Notify by reaction", Summary: "Optional. The built-in workflow can add an emoji to an archived message. Included in the manifest; reinstall the app if you added it later.", Permissions: botPerms("reactions:write"), Help: []string{HelpBotScopes, HelpInstallApp}},
 		{Feature: "Workflow steps", Summary: "Optional. Adds ChatKeeper steps to Slack Workflow Builder (paid plans). Turn it on in Settings > Workflow steps and replace the app manifest with the one shown there.", Permissions: []pluginapi.Permission{
 			{Name: "function_executed", Where: "Event Subscriptions (bot events)", Why: "Receive each workflow step run over the live connection."},
 			{Name: "Interactivity", Where: "Interactivity & Shortcuts", Why: "Receive the Confirm and Cancel clicks on ChatKeeper's confirmation messages."},
@@ -116,7 +118,7 @@ func (Plugin) HelpAssets() fs.FS {
 // HelpTopics is the "?" help for every action done on Slack's own pages.
 // Labels in ** match Slack's UI exactly.
 func (Plugin) HelpTopics() []pluginapi.HelpTopic {
-	return []pluginapi.HelpTopic{
+	topics := []pluginapi.HelpTopic{
 		{Key: HelpCreateApp, Title: "Create the Slack app from the manifest", Image: "create_app.png",
 			Alt:  "Slack's Create from a manifest dialog with the manifest editor (1) and the Workspace picker (2) highlighted.",
 			More: []pluginapi.HelpImage{{Image: "create_app_choose.png", Alt: "Slack's Create new app chooser with Paste a manifest highlighted."}},
@@ -301,4 +303,5 @@ func (Plugin) HelpTopics() []pluginapi.HelpTopic {
 				"Open the workflow > **Activity** to see each step. A ChatKeeper error message says what to fix.",
 			}},
 	}
+	return append(topics, builtinHelp...)
 }

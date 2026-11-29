@@ -119,7 +119,8 @@ func (Plugin) ActionSetup(actions []pluginapi.ActionSpec) pluginapi.ActionGuide 
 		Instructions: workflowInstructions,
 		Requirements: workflowRequirements,
 		Manifest:     WorkflowManifest(actions),
-		Help:         workflowHelp,
+		Help:         append(append([]string{}, workflowHelp...), builtinHelpKeys()...),
+		Builtin:      builtinRequirements,
 		Links: []pluginapi.Link{
 			{Label: "Your Slack apps", URL: "https://api.slack.com/apps"},
 			{Label: "Slack: custom workflow steps", URL: "https://docs.slack.dev/workflows/workflow-steps"},

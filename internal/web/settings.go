@@ -43,9 +43,9 @@ func (a *App) dashboard(w http.ResponseWriter, r *http.Request, csrf string, set
 			wr.CleanupTitle = "Delete from " + running.Entry.Plugin.Manifest().Name + " after archiving"
 		}
 		if _, ok := running.Entry.Plugin.(pluginapi.ActionSetup); ok {
-			wr.WorkflowSteps = "Off"
-			if running.Entry.Workspace.WorkflowSteps {
-				wr.WorkflowSteps = "On"
+			wr.WorkflowSteps = "Built-in workflow"
+			if !running.Entry.Workspace.Builtin() {
+				wr.WorkflowSteps = "Workflow Builder steps"
 			}
 		}
 		if len(wr.Activity) > 10 {

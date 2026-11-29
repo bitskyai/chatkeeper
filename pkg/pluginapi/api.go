@@ -116,6 +116,8 @@ type Workspace struct {
 	WorkflowSteps bool
 	// ExportDir is where workflow steps save thread files (default: app home/exports).
 	ExportDir string
+	// Workflow configures the built-in workflow the host runs on the trigger.
+	Workflow BuiltinWorkflow
 }
 type Env struct {
 	Credentials Credentials
@@ -332,6 +334,13 @@ type ReactionView struct {
 // ReactionRenderer is an optional ContentHooks extension for viewers.
 type ReactionRenderer interface {
 	Reactions(context.Context, Message) ([]ReactionView, error)
+}
+
+// RootReactions is an optional ContentHooks extension: it returns an archived
+// message's reactions normalized exactly as the live session reports them, so
+// the host can re-apply the trigger rule to a stored root.
+type RootReactions interface {
+	RootReactions(Message) []Reaction
 }
 type SetupState map[string]json.RawMessage
 type StepResult struct {

@@ -16,6 +16,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -39,6 +40,7 @@ type Config struct {
 func (c *Config) Address() string { return net.JoinHostPort(c.Host, strconv.Itoa(c.Port)) }
 
 var wsID = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]{0,63}$`)
+var reactionName = regexp.MustCompile(`^[a-zA-Z0-9_+\-]{1,100}(::skin-tone-[2-6])?$`)
 var envID = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
 
 func mapping(v any) (map[string]any, bool) { m, ok := v.(map[string]any); return m, ok }
@@ -220,7 +222,7 @@ func loadConfig(name string, requireSecrets bool, resolve func(string) string, r
 		if json.Unmarshal(schema, &sch) != nil || json.Unmarshal(credSchema, &cs) != nil {
 			return nil, ErrConfig
 		}
-		allowed := []string{"id", "platform", "channels", "storage", "trigger", "poll_interval", "cleanup", "workflow_steps", "export_dir"}
+		allowed := []string{"id", "platform", "channels", "storage", "trigger", "poll_interval", "cleanup", "workflow_steps", "export_dir", "workflow"}
 		for key := range sch.Properties {
 			allowed = append(allowed, key)
 		}
@@ -388,6 +390,10 @@ func loadConfig(name string, requireSecrets bool, resolve func(string) string, r
 				ws.Cleanup.TokenEnv = text(v)
 			}
 		}
+		_, legacy := raw["workflow_steps"]
+		if e := parseWorkflow(raw["workflow"], &ws, legacy); e != nil {
+			return nil, ErrConfig
+		}
 		creds := pluginapi.Credentials{}
 
 		for k, property := range cs.Properties {
@@ -435,4 +441,124 @@ func loadConfig(name string, requireSecrets bool, resolve func(string) string, r
 func Loopback(host string) bool {
 	ip := net.ParseIP(host)
 	return ip != nil && ip.IsLoopback()
+}
+
+// WorkflowFormats maps accepted save-file format names to canonical ones.
+var WorkflowFormats = map[string]string{"json": pluginapi.FormatJSON, "markdown": pluginapi.FormatMarkdown, "md": pluginapi.FormatMarkdown, "text": pluginapi.FormatText, "txt": pluginapi.FormatText}
+
+// MaxUndoMinutes bounds the built-in delete step's undo window.
+const MaxUndoMinutes = 1440
+
+// DefaultUndo is the built-in delete step's undo window when unset.
+const DefaultUndo = 10 * time.Minute
+
+// ValidFolderTemplate reports whether a save-file subfolder template is
+// relative, bounded and free of parent references.
+func ValidFolderTemplate(t string) bool {
+	if t == "" {
+		return true
+	}
+	if len(t) > 200 || strings.ContainsAny(t, "\x00:") || strings.HasPrefix(t, "/") || strings.HasPrefix(t, "\\") || filepath.IsAbs(t) || filepath.VolumeName(t) != "" {
+		return false
+	}
+	parts := strings.FieldsFunc(t, func(r rune) bool { return r == '/' || r == '\\' })
+	if len(parts) > 4 {
+		return false
+	}
+	for _, p := range parts {
+		if strings.TrimSpace(p) == ".." || strings.TrimSpace(p) == "." {
+			return false
+		}
+	}
+	return true
+}
+
+// parseWorkflow reads the built-in workflow settings. legacy reports whether
+// the workspace sets workflow_steps, which must agree with mode.
+func parseWorkflow(v any, ws *pluginapi.Workspace, legacy bool) error {
+	wf := pluginapi.BuiltinWorkflow{Mode: pluginapi.WorkflowBuiltin, SaveFile: pluginapi.SaveFileStep{Format: pluginapi.FormatMarkdown}, Delete: pluginapi.DeleteStep{Undo: DefaultUndo}}
+	if ws.WorkflowSteps {
+		wf.Mode = pluginapi.WorkflowBuilder
+	}
+	if v != nil {
+		m, ok := mapping(v)
+		if !ok || !keys(m, "mode", "save_file", "notify", "delete") {
+			return ErrConfig
+		}
+		if mode, has := m["mode"]; has {
+			wf.Mode = text(mode)
+			if wf.Mode != pluginapi.WorkflowBuiltin && wf.Mode != pluginapi.WorkflowBuilder {
+				return ErrConfig
+			}
+			if legacy && ws.WorkflowSteps != (wf.Mode == pluginapi.WorkflowBuilder) {
+				return ErrConfig
+			}
+		}
+		flag := func(m map[string]any, k string, dst *bool) error {
+			if v, has := m[k]; has {
+				b, ok := v.(bool)
+				if !ok {
+					return ErrConfig
+				}
+				*dst = b
+			}
+			return nil
+		}
+		if v, has := m["save_file"]; has {
+			sf, ok := mapping(v)
+			if !ok || !keys(sf, "enabled", "format", "folder") || flag(sf, "enabled", &wf.SaveFile.Enabled) != nil {
+				return ErrConfig
+			}
+			if f, has := sf["format"]; has {
+				wf.SaveFile.Format, ok = WorkflowFormats[strings.ToLower(text(f))]
+				if !ok {
+					return ErrConfig
+				}
+			}
+			if f, has := sf["folder"]; has {
+				s, ok := f.(string)
+				if !ok || !ValidFolderTemplate(s) {
+					return ErrConfig
+				}
+				wf.SaveFile.Folder = s
+			}
+		}
+		if v, has := m["notify"]; has {
+			n, ok := mapping(v)
+			if !ok || !keys(n, "enabled", "reaction", "reply") || flag(n, "enabled", &wf.Notify.Enabled) != nil || flag(n, "reply", &wf.Notify.Reply) != nil {
+				return ErrConfig
+			}
+			if r, has := n["reaction"]; has {
+				s, ok := r.(string)
+				if !ok || s != "" && !reactionName.MatchString(s) {
+					return ErrConfig
+				}
+				wf.Notify.Reaction = s
+			}
+		}
+		if v, has := m["delete"]; has {
+			d, ok := mapping(v)
+			if !ok || !keys(d, "enabled", "undo_minutes") || flag(d, "enabled", &wf.Delete.Enabled) != nil {
+				return ErrConfig
+			}
+			if u, has := d["undo_minutes"]; has {
+				n, ok := seconds(u)
+				if !ok || n < 0 || n > MaxUndoMinutes {
+					return ErrConfig
+				}
+				wf.Delete.Undo = time.Duration(n * float64(time.Minute))
+			}
+		}
+	}
+	if r := wf.Notify.Reaction; r != "" {
+		if slices.Contains(ws.Trigger.Reactions, r) || slices.Contains(ws.CleanupApproval().Reactions, r) {
+			return ErrConfig
+		}
+	}
+	if wf.Notify.Enabled && wf.Notify.Reply && wf.Delete.Enabled {
+		return ErrConfig
+	}
+	ws.Workflow = wf
+	ws.WorkflowSteps = wf.Mode == pluginapi.WorkflowBuilder
+	return nil
 }

@@ -3,6 +3,7 @@ package pluginapi
 import (
 	"context"
 	"errors"
+	"time"
 )
 
 // Actions are platform-neutral operations a plugin may expose as steps in the
@@ -217,6 +218,62 @@ type ActionGuide struct {
 	Links                                       []Link
 	Steps                                       []ActionSpec
 	// Help lists HelpTopic keys (SetupGuide) with step-by-step guidance for
-	// each click in the platform's own UI, shown as "?" popovers.
+	// each click in the platform's own UI, shown as "?" popovers. Keys with
+	// the prefix "builtin." belong to the built-in workflow settings.
 	Help []string
+	// Builtin describes the built-in workflow on this platform (plans,
+	// requirements).
+	Builtin string
+}
+
+// Workflow modes. In WorkflowBuiltin the host runs a fixed sequence of steps
+// whenever the archive trigger matches (works on every platform plan); in
+// WorkflowBuilder the platform's own automation tool calls the actions.
+const (
+	WorkflowBuiltin = "builtin"
+	WorkflowBuilder = "builder"
+)
+
+// BuiltinWorkflow is the fixed-order workflow: archive (always), save a
+// thread file, notify, delete from the source. Every optional step is off by
+// default.
+type BuiltinWorkflow struct {
+	Mode     string
+	SaveFile SaveFileStep
+	Notify   NotifyStep
+	Delete   DeleteStep
+}
+
+// SaveFileStep writes the thread into the export folder. Folder is a
+// subfolder template ({channel}, {workspace}, {yyyy}, {mm}, {dd}).
+type SaveFileStep struct {
+	Enabled        bool
+	Format, Folder string
+}
+
+// NotifyStep reacts to and/or replies in the archived thread.
+type NotifyStep struct {
+	Enabled  bool
+	Reaction string
+	Reply    bool
+}
+
+// DeleteStep deletes the archived thread from the source after Undo, through
+// every cleanup gate.
+type DeleteStep struct {
+	Enabled bool
+	Undo    time.Duration
+}
+
+// Builtin reports whether the host runs the built-in workflow.
+func (w Workspace) Builtin() bool { return w.Workflow.Mode != WorkflowBuilder }
+
+// Notice is what the built-in workflow's notify step posts.
+type Notice struct{ Reaction, Text string }
+
+// Notifier is an optional Plugin extension: it adds Reaction to the thread's
+// root and/or posts Text as a reply in the thread. An already present
+// reaction is success.
+type Notifier interface {
+	Notify(ctx context.Context, ws Workspace, env Env, k Key, n Notice) error
 }

@@ -1,27 +1,54 @@
 package web
 
 import (
+	"context"
 	"encoding/json"
 	"github.com/bitskyai/chatkeeper/internal/config"
+	"github.com/bitskyai/chatkeeper/internal/core"
 	"github.com/bitskyai/chatkeeper/pkg/pluginapi"
 	"html/template"
 	"net/http"
 	"net/url"
 	"path/filepath"
+	"slices"
+	"strconv"
 	"strings"
+	"time"
 )
 
 var workflowSettingsTemplate = template.Must(template.Must(adminPages.Clone()).ParseFS(templates, "templates/workflow-settings.html"))
 
+// gate is one delete precondition shown next to the Delete step.
+type gate struct {
+	Label string
+	OK    bool
+}
+
 type workflowSettingsPage struct {
-	CSRF, Workspace, Error, Notice string
-	ExportDir, DefaultExportDir    string
-	Enabled, Managed               bool
-	Problems                       []string
-	Actions                        []pluginapi.ActionSpec
-	Guide                          pluginapi.ActionGuide
-	Help                           []*helpView
-	Perms                          *permCard
+	CSRF, Workspace, Error, Notice, Platform string
+	ExportDir, DefaultExportDir              string
+	Mode                                     string
+	Enabled, Managed                         bool
+	Problems                                 []string
+	Actions                                  []pluginapi.ActionSpec
+	Guide                                    pluginapi.ActionGuide
+	Help                                     []*helpView
+	BuiltinHelp                              map[string]*helpView
+	Perms                                    *permCard
+	// Built-in workflow.
+	Storage, ArchivePath       string
+	Reactions, Owners          field
+	Match, Who, Channels       string
+	SaveEnabled                bool
+	SaveFormat, SaveFolder     string
+	NotifyEnabled, NotifyReply bool
+	NotifyReaction, Undo       string
+	DeleteEnabled              bool
+	Gates                      []gate
+	Runs                       []builtinRun
+	ImageOrigins               string
+	Formats                    []string
+	Steps                      []string
 }
 
 // workflowProblems lists configuration that keeps steps from working.
@@ -37,6 +64,65 @@ func (a *App) workflowProblems(entry config.Entry) []string {
 		}
 	}
 	return nil
+}
+
+func splitList(s string) []string {
+	out := []string{}
+	for _, v := range strings.FieldsFunc(s, func(r rune) bool { return r == ',' || r == ' ' || r == '\n' || r == '\r' || r == '\t' }) {
+		v = strings.Trim(v, ":")
+		if v != "" && !slices.Contains(out, v) {
+			out = append(out, v)
+		}
+	}
+	return out
+}
+
+// fillBuiltin sets the built-in workflow fields from the workspace.
+func (a *App) fillBuiltin(pg *workflowSettingsPage, entry config.Entry, setup pluginapi.CleanupSetup) {
+	ws := entry.Workspace
+	wf := ws.Workflow
+	pg.Storage = ws.Storage
+	pg.Reactions = field{Name: "trigger_reactions", Title: "Trigger reactions", Widget: "reaction-picker", Value: strings.Join(ws.Trigger.Reactions, ","), Options: setup.Reactions}
+	pg.Owners = field{Name: "trigger_owners", Title: "Owners (when only owners may trigger)", Multiple: true, Options: setup.Members, Selected: map[string]bool{}}
+	if len(setup.Members) == 0 {
+		pg.Owners = field{Name: "trigger_owners", Title: "Owner ids (comma separated; when only owners may trigger)", Type: "text", Value: strings.Join(ws.Trigger.Owners, ","), Selected: map[string]bool{}}
+	}
+	for _, id := range ws.Trigger.Owners {
+		pg.Owners.Selected[id] = true
+	}
+	pg.Match = matchMode(ws.Trigger)
+	pg.Who = ws.Trigger.Who
+	pg.Channels = "auto"
+	if !ws.AutoChannels {
+		pg.Channels = strings.Join(ws.Channels, ", ")
+	}
+	pg.SaveEnabled, pg.SaveFormat, pg.SaveFolder = wf.SaveFile.Enabled, wf.SaveFile.Format, wf.SaveFile.Folder
+	pg.NotifyEnabled, pg.NotifyReaction, pg.NotifyReply = wf.Notify.Enabled, wf.Notify.Reaction, wf.Notify.Reply
+	pg.DeleteEnabled, pg.Undo = wf.Delete.Enabled, strconv.FormatFloat(wf.Delete.Undo.Minutes(), 'f', -1, 64)
+	approval := ws.CleanupApproval()
+	token, _, _ := a.Secrets.Get(ws.Cleanup.TokenEnv)
+	pg.Gates = []gate{
+		{"Cleanup turned on", ws.Cleanup.Enabled},
+		{"Cleanup owners chosen", len(approval.Owners) > 0},
+		{"Delete-approval reaction set" + reactionList(approval.Reactions), len(approval.Reactions) > 0},
+		{"Deletion credential saved", token != ""},
+	}
+	pg.Runs = a.recentBuiltinRuns(ws.ID)
+}
+
+func reactionList(names []string) string {
+	if len(names) == 0 {
+		return ""
+	}
+	return " (:" + strings.Join(names, ":, :") + ":)"
+}
+
+// matchMode is the trigger's effective match mode.
+func matchMode(t pluginapi.Trigger) string {
+	if core.MatchAny(t) {
+		return "any"
+	}
+	return "all"
 }
 
 func (a *App) workflowSettings(w http.ResponseWriter, r *http.Request, csrf string) {
@@ -65,46 +151,192 @@ func (a *App) workflowSettings(w http.ResponseWriter, r *http.Request, csrf stri
 		return
 	}
 	ws := entry.Workspace
-	pg := workflowSettingsPage{CSRF: csrf, Workspace: ws.ID, Enabled: ws.WorkflowSteps, ExportDir: ws.ExportDir, DefaultExportDir: a.exportDir(pluginapi.Workspace{ID: ws.ID}), Managed: !config.Writable(a.opts.Config), Actions: pluginapi.Actions(), Guide: setup.ActionSetup(pluginapi.Actions())}
+	mode := ws.Workflow.Mode
+	if mode == "" {
+		mode = pluginapi.WorkflowBuiltin
+	}
+	pg := workflowSettingsPage{CSRF: csrf, Workspace: ws.ID, Platform: entry.Plugin.Manifest().Name, Mode: mode, Enabled: ws.WorkflowSteps, ExportDir: ws.ExportDir, DefaultExportDir: a.exportDir(pluginapi.Workspace{ID: ws.ID}), Managed: !config.Writable(a.opts.Config), Actions: pluginapi.Actions(), Guide: setup.ActionSetup(pluginapi.Actions()), BuiltinHelp: map[string]*helpView{}, Formats: []string{pluginapi.FormatMarkdown, pluginapi.FormatJSON, pluginapi.FormatText}}
+	// "builtin.*" topics belong to the built-in workflow form; the rest are
+	// the Workflow Builder "?" row.
 	help := newHelper(entry.Plugin)
-	pg.Help = help.views(pg.Guide.Help)
+	builder := []string{}
+	for _, k := range pg.Guide.Help {
+		if name, ok := strings.CutPrefix(k, "builtin."); ok {
+			pg.BuiltinHelp[name] = help.view(k)
+			continue
+		}
+		builder = append(builder, k)
+	}
+	pg.Help = help.views(builder)
 	pg.Perms = help.permissions(entry.Plugin)
 	if len(pg.Guide.Steps) > 0 {
 		pg.Actions = pg.Guide.Steps
+	}
+	var choices pluginapi.CleanupSetup
+	if provider, ok := entry.Plugin.(pluginapi.CleanupConfigurator); ok && r.Method == "GET" {
+		ctx, cancel := context.WithTimeout(r.Context(), 15*time.Second)
+		env := pluginapi.Env{Credentials: pluginapi.Credentials{}, HTTP: a.opts.HTTP}
+		var raw map[string]any
+		_ = json.Unmarshal(ws.Settings, &raw)
+		for _, f := range schemaFields(entry.Plugin.CredentialSchema()) {
+			v, _, _ := a.Secrets.Get(credentialReference(entry.Plugin, raw, f.Name))
+			env.Credentials[f.Name] = v
+		}
+		choices, _ = provider.CleanupSetup(ctx, ws, env)
+		cancel()
+	}
+	a.fillBuiltin(&pg, *entry, choices)
+	render := func(status int) {
+		pickerGroups(&pg.Reactions)
+		pg.ImageOrigins = imageOrigins(pg.Reactions.Options)
+		if pg.ImageOrigins != "" {
+			w.Header().Set("Content-Security-Policy", "default-src 'self'; img-src 'self' "+pg.ImageOrigins+"; script-src 'self'; style-src 'self'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'")
+		}
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		w.WriteHeader(status)
+		_ = workflowSettingsTemplate.ExecuteTemplate(w, "workflow-settings", pg)
 	}
 	if r.Method == "POST" {
 		if pg.Managed {
 			http.Error(w, "Configuration is managed; update your YAML", http.StatusConflict)
 			return
 		}
-		var raw map[string]any
-		_ = json.Unmarshal(ws.Settings, &raw)
-		raw["workflow_steps"] = r.FormValue("enabled") == "true"
-		delete(raw, "export_dir")
-		if dir := strings.TrimSpace(r.FormValue("export_dir")); dir != "" {
-			if !filepath.IsAbs(dir) {
-				pg.Error = "The export folder must be an absolute path, for example " + pg.DefaultExportDir
-				w.Header().Set("Content-Type", "text/html; charset=utf-8")
-				w.WriteHeader(http.StatusBadRequest)
-				_ = workflowSettingsTemplate.ExecuteTemplate(w, "workflow-settings", pg)
+		if r.FormValue("action") == "move_archive" {
+			ctx, cancel := context.WithTimeout(r.Context(), 30*time.Minute)
+			n, e := a.moveArchive(ctx, ws.ID, r.FormValue("archive_path"))
+			cancel()
+			if e != nil {
+				pg.Error, pg.ArchivePath = "Archive not moved: "+e.Error(), r.FormValue("archive_path")
+				render(http.StatusBadRequest)
 				return
 			}
-			raw["export_dir"] = filepath.Clean(dir)
+			q := url.Values{"workspace": {ws.ID}, "moved": {strconv.Itoa(n)}, "old": {ws.Storage}}
+			http.Redirect(w, r, "/settings/workflow?"+q.Encode(), http.StatusSeeOther)
+			return
+		}
+		raw, msg := a.workflowForm(r, *entry, &pg)
+		if msg != "" {
+			pg.Error = msg
+			render(http.StatusBadRequest)
+			return
 		}
 		if e := config.UpdateValidated(a.opts.Config, ws.ID, raw, func(path string) error { _, err := config.Load(path, false); return err }); e != nil {
-			http.Error(w, "Cannot update configuration", http.StatusConflict)
+			pg.Error = "These settings were not saved: the configuration did not validate. Check the reaction names and channel ids."
+			render(http.StatusBadRequest)
 			return
 		}
 		_ = a.Manager.Reload()
+		a.reconcileBuiltin()
 		http.Redirect(w, r, "/settings/workflow?workspace="+url.QueryEscape(ws.ID)+"&saved=1", http.StatusSeeOther)
 		return
 	}
 	if r.FormValue("saved") == "1" {
 		pg.Notice = "Saved."
 	}
-	if pg.Enabled {
+	if n := r.FormValue("moved"); n != "" {
+		pg.Notice = "Archive moved: " + n + " threads copied and verified. The old folder " + r.FormValue("old") + " was kept; delete it after you check the archive."
+	}
+	if pg.Mode == pluginapi.WorkflowBuilder {
 		pg.Problems = a.workflowProblems(*entry)
 	}
-	w.Header().Set("Content-Type", "text/html; charset=utf-8")
-	_ = workflowSettingsTemplate.ExecuteTemplate(w, "workflow-settings", pg)
+	render(http.StatusOK)
+}
+
+// workflowForm turns the posted form into the workspace's configuration,
+// or returns a message saying what to fix. The page keeps the posted values.
+func (a *App) workflowForm(r *http.Request, entry config.Entry, pg *workflowSettingsPage) (map[string]any, string) {
+	ws := entry.Workspace
+	var raw map[string]any
+	_ = json.Unmarshal(ws.Settings, &raw)
+	mode := r.FormValue("mode")
+	if mode == "" { // the earlier form had only "Run workflow steps"
+		mode = pluginapi.WorkflowBuiltin
+		if r.FormValue("enabled") == "true" {
+			mode = pluginapi.WorkflowBuilder
+		}
+	}
+	if mode != pluginapi.WorkflowBuiltin && mode != pluginapi.WorkflowBuilder {
+		return nil, "Choose a workflow mode."
+	}
+	pg.Mode = mode
+	raw["workflow_steps"] = mode == pluginapi.WorkflowBuilder
+	delete(raw, "export_dir")
+	if dir := strings.TrimSpace(r.FormValue("export_dir")); dir != "" {
+		pg.ExportDir = dir
+		if !filepath.IsAbs(dir) {
+			return nil, "The export folder must be an absolute path, for example " + pg.DefaultExportDir
+		}
+		raw["export_dir"] = filepath.Clean(dir)
+	}
+	wf, _ := raw["workflow"].(map[string]any)
+	if wf == nil {
+		wf = map[string]any{}
+	}
+	wf["mode"] = mode
+	raw["workflow"] = wf
+	if r.FormValue("builtin_form") != "1" {
+		return raw, ""
+	}
+	// Trigger.
+	reactions := splitList(strings.Join(r.Form["trigger_reactions"], ","))
+	pg.Reactions.Value = strings.Join(reactions, ",")
+	owners := splitList(strings.Join(r.Form["trigger_owners"], ","))
+	pg.Owners.Selected = map[string]bool{}
+	for _, o := range owners {
+		pg.Owners.Selected[o] = true
+	}
+	if pg.Owners.Type == "text" {
+		pg.Owners.Value = strings.Join(owners, ",")
+	}
+	pg.Match, pg.Who, pg.Channels = r.FormValue("match"), r.FormValue("who"), strings.TrimSpace(r.FormValue("channels"))
+	if len(reactions) == 0 {
+		return nil, "Choose at least one trigger reaction."
+	}
+	if pg.Match != "any" && pg.Match != "all" || pg.Who != "any" && pg.Who != "owner" {
+		return nil, "Choose who may trigger and how reactions match."
+	}
+	if pg.Who == "owner" && len(owners) == 0 {
+		return nil, "Choose at least one owner, or let anyone trigger."
+	}
+	trigger := map[string]any{"reactions": reactions, "match": pg.Match, "who": pg.Who}
+	if len(owners) > 0 {
+		trigger["owners"] = owners
+	}
+	raw["trigger"] = trigger
+	if pg.Channels == "" || pg.Channels == "auto" {
+		raw["channels"] = "auto"
+	} else {
+		raw["channels"] = splitList(pg.Channels)
+	}
+	// Steps.
+	pg.SaveEnabled, pg.SaveFormat, pg.SaveFolder = r.FormValue("save_enabled") == "true", r.FormValue("save_format"), strings.TrimSpace(r.FormValue("save_folder"))
+	pg.NotifyEnabled, pg.NotifyReaction, pg.NotifyReply = r.FormValue("notify_enabled") == "true", strings.Trim(strings.TrimSpace(r.FormValue("notify_reaction")), ":"), r.FormValue("notify_reply") == "true"
+	pg.DeleteEnabled, pg.Undo = r.FormValue("delete_enabled") == "true", strings.TrimSpace(r.FormValue("undo_minutes"))
+	format, ok := config.WorkflowFormats[pg.SaveFormat]
+	if !ok {
+		return nil, "Choose a file format: markdown, json or text."
+	}
+	if !config.ValidFolderTemplate(pg.SaveFolder) {
+		return nil, "The subfolder must be a relative path of up to 4 folders without “..”, for example {channel}/{yyyy}-{mm}."
+	}
+	undo, e := strconv.ParseFloat(pg.Undo, 64)
+	if e != nil || undo < 0 || undo > config.MaxUndoMinutes {
+		return nil, "The undo window must be between 0 and 1440 minutes."
+	}
+	if pg.NotifyEnabled && pg.NotifyReaction == "" && !pg.NotifyReply {
+		return nil, "Notify needs a reaction, a reply, or both."
+	}
+	if pg.NotifyReaction != "" && (slices.Contains(reactions, pg.NotifyReaction) || slices.Contains(ws.CleanupApproval().Reactions, pg.NotifyReaction)) {
+		return nil, "The notify reaction must differ from the trigger and delete-approval reactions; otherwise ChatKeeper's own reaction would keep the thread triggered."
+	}
+	if pg.NotifyEnabled && pg.NotifyReply && pg.DeleteEnabled {
+		return nil, "Reply in thread cannot be combined with Delete: the reply would be archived and deleted too. Use a notify reaction instead."
+	}
+	if pg.DeleteEnabled && !ws.Cleanup.Enabled {
+		return nil, "Turn on cleanup in Settings > Cleanup (owners, delete-approval reaction and deletion token) before turning on Delete."
+	}
+	wf["save_file"] = map[string]any{"enabled": pg.SaveEnabled, "format": format, "folder": pg.SaveFolder}
+	wf["notify"] = map[string]any{"enabled": pg.NotifyEnabled, "reaction": pg.NotifyReaction, "reply": pg.NotifyReply}
+	wf["delete"] = map[string]any{"enabled": pg.DeleteEnabled, "undo_minutes": undo}
+	return raw, ""
 }
