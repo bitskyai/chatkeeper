@@ -66,7 +66,7 @@ func TestRealCleanupSettingsUI(t *testing.T) {
 	settings, _ := json.Marshal(map[string]any{"team_id": team})
 	ws := pluginapi.Workspace{ID: "live-cleanup", Platform: "slack", Settings: settings, Channels: []string{channel}, Trigger: pluginapi.Trigger{Who: "any", Reactions: []string{"white_check_mark"}}}
 	env := pluginapi.Env{Credentials: pluginapi.Credentials{"bot_token": token}, HTTP: http.DefaultClient}
-	if e = (slack.Plugin{}).TestCleanupCredential(ctx, ws, env, token, false); e != nil {
+	if e = (slack.Plugin{}).TestCleanupCredential(ctx, ws, env, token, false, true); e != nil {
 		t.Fatal(e)
 	}
 	prefix := fmt.Sprintf("[chatkeeper-cleanupui] %d", time.Now().UnixNano())

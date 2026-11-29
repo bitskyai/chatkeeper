@@ -20,13 +20,24 @@ import (
 var cleanupSettingsTemplate = template.Must(template.Must(adminPages.Clone()).ParseFS(templates, "templates/cleanup-settings.html"))
 
 type cleanupSettingsPage struct {
-	CSRF, Workspace, Error, Notice, OAuthURL, Instructions, Details, Title, WizardTitle, Age, Every, Action, ImageOrigins, CredentialDraft string
-	Enabled, AllowOthers, Immediate, Automatic, Managed, Wizard, CredentialSet                                                             bool
-	Scope                                                                                                                                  string
-	Reaction, Owners                                                                                                                       field
-	Help                                                                                                                                   []*helpView
-	OAuthHelp                                                                                                                              *helpView
-	Perms                                                                                                                                  *permCard
+	CSRF, Workspace, Error, Notice, OAuthURL, OwnNote, SavedLabel, Details, Title, WizardTitle, Age, Every, Action, ImageOrigins, CredentialDraft string
+	Enabled, AllowOthers, Immediate, Automatic, Managed, Wizard, CredentialSet                                                                    bool
+	Scope                                                                                                                                         string
+	Reaction, Owners                                                                                                                              field
+	Help                                                                                                                                          []*helpView
+	Steps                                                                                                                                         []stepView
+	OAuthHelp                                                                                                                                     *helpView
+	Perms                                                                                                                                         *permCard
+}
+
+type stepCopy struct{ ID, Value string }
+
+// stepView is one inline numbered credential step.
+type stepView struct {
+	Spans []pluginapi.HelpSpan
+	Copy  []stepCopy
+	Help  *helpView
+	Link  bool
 }
 
 func cleanupReference(id string) string {
@@ -101,9 +112,19 @@ func (a *App) cleanupSettings(w http.ResponseWriter, r *http.Request, csrf strin
 		env.Credentials[f.Name] = v
 	}
 	setup, setupErr := provider.CleanupSetup(ctx, ws, env)
-	pg := cleanupSettingsPage{CSRF: csrf, Workspace: ws.ID, Title: setup.Title, WizardTitle: setup.WizardTitle, Instructions: setup.Instructions, Details: setup.Details, OAuthURL: setup.OAuthURL, Enabled: ws.Cleanup.Enabled, AllowOthers: ws.Cleanup.AllowOthers, Age: strconv.FormatFloat(ws.Cleanup.MinAge.Hours(), 'f', -1, 64), Scope: ws.Cleanup.Scope, Every: strconv.FormatFloat(ws.Cleanup.Every.Hours(), 'f', -1, 64), Automatic: ws.Cleanup.Every > 0, Immediate: ws.Cleanup.MinAge == 0, Managed: !config.Writable(a.opts.Config), Wizard: wizard, Action: "/settings/cleanup"}
+	pg := cleanupSettingsPage{CSRF: csrf, Workspace: ws.ID, Title: setup.Title, WizardTitle: setup.WizardTitle, OwnNote: setup.OwnNote, Details: setup.Details, OAuthURL: setup.OAuthURL, Enabled: ws.Cleanup.Enabled, AllowOthers: ws.Cleanup.AllowOthers, Age: strconv.FormatFloat(ws.Cleanup.MinAge.Hours(), 'f', -1, 64), Scope: ws.Cleanup.Scope, Every: strconv.FormatFloat(ws.Cleanup.Every.Hours(), 'f', -1, 64), Automatic: ws.Cleanup.Every > 0, Immediate: ws.Cleanup.MinAge == 0, Managed: !config.Writable(a.opts.Config), Wizard: wizard, Action: "/settings/cleanup"}
 	help := newHelper(entry.Plugin)
 	pg.Help = help.views(setup.Help)
+	for i, st := range setup.Steps {
+		v := stepView{Spans: pluginapi.HelpText(st.Text), Link: st.Link && setup.OAuthURL != ""}
+		for j, c := range st.Copy {
+			v.Copy = append(v.Copy, stepCopy{ID: "cred-step-" + strconv.Itoa(i+1) + "-copy-" + strconv.Itoa(j+1), Value: c})
+		}
+		if st.Help != "" {
+			v.Help = help.view(st.Help)
+		}
+		pg.Steps = append(pg.Steps, v)
+	}
 	if setup.OAuthHelp != "" {
 		pg.OAuthHelp = help.view(setup.OAuthHelp)
 	}
@@ -142,6 +163,9 @@ func (a *App) cleanupSettings(w http.ResponseWriter, r *http.Request, csrf strin
 		}
 	}
 	pg.CredentialSet = token != ""
+	if d, ok := provider.(pluginapi.CleanupCredentialDescriber); ok && token != "" {
+		pg.SavedLabel = d.DescribeCleanupCredential(ctx, ws, env, token)
+	}
 	if r.Method == "POST" {
 		if pg.Managed {
 			http.Error(w, "Configuration is managed; update your YAML", http.StatusConflict)
@@ -186,8 +210,10 @@ func (a *App) cleanupSettings(w http.ResponseWriter, r *http.Request, csrf strin
 		if pg.Automatic {
 			every, everyErr = strconv.ParseFloat(pg.Every, 64)
 		}
+		pasted := false
 		if v := strings.TrimSpace(r.FormValue("cleanup_token")); v != "" {
 			token = v
+			pasted = true
 		}
 		check := func() error {
 			if ageErr != nil || age < 0 || age > 1000000 || age != age || age == 0 && !pg.Immediate {
@@ -209,7 +235,7 @@ func (a *App) cleanupSettings(w http.ResponseWriter, r *http.Request, csrf strin
 				return setupErr
 			}
 			if pg.Enabled || r.FormValue("action") == "test" || r.FormValue("cleanup_token") != "" {
-				return provider.TestCleanupCredential(ctx, ws, env, token, pg.AllowOthers)
+				return provider.TestCleanupCredential(ctx, ws, env, token, pg.AllowOthers, pasted)
 			}
 			return nil
 		}

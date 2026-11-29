@@ -26,9 +26,9 @@ func TestCleanupCredentialSettings(t *testing.T) {
 			return
 		}
 		if admin {
-			w.Write([]byte(`{"ok":true,"user":{"id":"UOWNER","is_admin":true}}`))
+			w.Write([]byte(`{"ok":true,"user":{"id":"UOWNER","name":"fixture","is_admin":true}}`))
 		} else {
-			w.Write([]byte(`{"ok":true,"user":{"id":"UOWNER"}}`))
+			w.Write([]byte(`{"ok":true,"user":{"id":"UOWNER","name":"fixture"}}`))
 		}
 	}))
 	defer srv.Close()
@@ -36,7 +36,7 @@ func TestCleanupCredentialSettings(t *testing.T) {
 	ws := pluginapi.Workspace{Settings: pluginapi.Settings(`{"team_id":"TFIXTURE"}`)}
 	test := func(token string, others bool, want string) {
 		t.Helper()
-		e := (Plugin{}).TestCleanupCredential(context.Background(), ws, env, token, others)
+		e := (Plugin{}).TestCleanupCredential(context.Background(), ws, env, token, others, true)
 		if want == "" {
 			if e != nil {
 				t.Fatal(e)
@@ -46,12 +46,27 @@ func TestCleanupCredentialSettings(t *testing.T) {
 		}
 	}
 	test("xoxp-synthetic", true, "")
-	test("xoxb-synthetic", true, "admin/owner user token")
+	test("xoxb-synthetic", true, "You pasted a Bot User OAuth Token (xoxb-). To delete other people's messages, paste the User OAuth Token (xoxp-) from the same page.")
+	// A blank field retests the saved credential and says so.
+	e := (Plugin{}).TestCleanupCredential(context.Background(), ws, env, "xoxb-synthetic", true, false)
+	if e == nil || !strings.HasPrefix(e.Error(), "No new token pasted — tested the saved bot token (xoxb-).") || strings.Contains(e.Error(), "synthetic") {
+		t.Fatal(e)
+	}
+	e = (Plugin{}).TestCleanupCredential(context.Background(), ws, env, "", true, false)
+	if e == nil || !strings.Contains(e.Error(), "No token pasted and none saved") {
+		t.Fatal(e)
+	}
+	if got := (Plugin{}).DescribeCleanupCredential(context.Background(), ws, env, "xoxb-synthetic"); got != "bot token (xoxb-)" {
+		t.Fatal(got)
+	}
+	if got := (Plugin{}).DescribeCleanupCredential(context.Background(), ws, env, "xoxp-synthetic"); got != "user token (xoxp-) of @fixture" {
+		t.Fatal(got)
+	}
 	team = "TOTHER"
 	test("xoxp-synthetic", false, "workspace")
 	team = "TFIXTURE"
 	admin = false
-	test("xoxp-synthetic", true, "admin/owner")
+	test("xoxp-synthetic", true, "@fixture is not a workspace admin or owner")
 	admin = true
 	scopes = "users:read"
 	test("xoxp-synthetic", false, "chat:write")
@@ -70,5 +85,24 @@ func TestDeleteApprovalEventsRefreshArchive(t *testing.T) {
 	}
 	if len(ws.Trigger.Reactions) != 1 || ws.Trigger.Reactions[0] != "white_check_mark" {
 		t.Fatal("archive trigger changed")
+	}
+}
+
+func TestCleanupStepsInline(t *testing.T) {
+	setup := cleanupSteps
+	if len(setup) != 5 || !setup[0].Link || setup[0].Help != HelpUserScopes || setup[3].Help != HelpCopyUserToken {
+		t.Fatalf("steps: %+v", setup)
+	}
+	if strings.Join(setup[1].Copy, ",") != strings.Join(cleanupUserScopes, ",") {
+		t.Fatal("scopes not copyable")
+	}
+	for _, want := range []string{"User Token Scopes", "Reinstall to Workspace", "User OAuth Token", "xoxp-", "Bot User OAuth Token"} {
+		found := false
+		for _, st := range setup {
+			found = found || strings.Contains(st.Text, want)
+		}
+		if !found {
+			t.Fatalf("missing %q", want)
+		}
 	}
 }

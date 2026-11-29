@@ -50,3 +50,6 @@ form:not(:has(input[name="automatic"]:checked)) .schedule-fields { display: none
   .perm-list { grid-template-columns: 1fr; }
   .perm-list li { display: block; padding: 4px 0; }
 }
+
+.cred-steps li{margin:10px 0}.cred-steps .copy-list{margin:8px 0 0}
+form .others-only{display:none}form:has(input[name=allow_others]:checked) .others-only{display:block}form:has(input[name=allow_others]:checked) .own-only{display:none}
