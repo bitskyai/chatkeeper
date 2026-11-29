@@ -398,3 +398,25 @@ deletion, viewer markers, tamper refusal, refresh/backfill retention and new
 reply capture after partial cleanup.
 
 Persistent diagnostics: see [logging and platform paths](docs/logging.md). Slack compatibility fixtures, fuzzing, live results and remaining coverage gaps are documented in the [corpus audit](docs/slack-corpus.md).
+
+## Usability acceptance harness
+
+With Go from `go.mod` and Chrome/Chromium installed, run the real first-time UI against a fresh temporary `CHATKEEPER_HOME`:
+
+```sh
+go run ./tools/acceptance/usability -fake -out /tmp/chatkeeper-acceptance
+```
+
+The synthetic mode uses the existing `slacktest` API. It writes `report.md`, `report.json`, and masked PNG screenshots for every step, recording wall seconds, clicks, token pastes, typed characters, screens and guesses for T1–T9. It checks visible copy outside Logs and the permission card. Missing three-screen wizard/Rules UI reports **NOT YET IMPLEMENTED**, never a pass. Observed failures exit 1; `-strict` also rejects incomplete acceptance. CI is advisory while PRs 3–5 land. **Actions → Release → Run workflow** runs the strict synthetic gate and uploads its evidence, without publishing a release.
+
+For live verification, use a **disposable workspace/channel**, an admin installer A, regular member B, and a separate observer with permission to read the channel. Export credentials in your shell without putting their values in commands, files committed to Git, or reports:
+
+```sh
+# Required environment: CK_BOT_TOKEN, CK_USER_TOKEN, CK_SECOND_USER_TOKEN,
+# CK_INDEPENDENT_TOKEN, CK_CHANNEL. Optional: CK_APP_TOKEN.
+go run ./tools/acceptance/usability -live -strict -out /tmp/chatkeeper-live
+```
+
+The two user test credentials need `chat:write` and `reactions:write` for fixture messages/reactions; the independent reader needs channel history and `reactions:read`. These are test-fixture capabilities beyond the normal install.
+
+Live mode posts uniquely named four-message test threads and lets the real app delete them. The observer token must differ from all writer tokens; its paginated `conversations.replies` and `conversations.history` reads verify each timestamp. Archive checks use ChatKeeper's integrity-verifying storage read, then open the saved copy in the UI. Reaction removal, non-owner reactions, pre-install reactions, polling, process kill/restart, save-only and non-admin scenarios are reported separately. T7 injects revoked-token and lost-membership API responses, then follows the dashboard repair action; it does not revoke your credentials. Allow up to 40 minutes for real polling/undo windows; no window is shortened. Inputs and token-shaped text are masked before screenshots; app logs and API response bodies are never printed. The temporary home and credentials are removed after the run. Artifacts can contain test message text and workspace names; treat live output as private.

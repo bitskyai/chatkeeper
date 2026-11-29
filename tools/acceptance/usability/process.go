@@ -1,0 +1,205 @@
+//go:build !noslack
+
+package main
+
+import (
+	"bufio"
+	"bytes"
+	"crypto/rand"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"log"
+	"log/slog"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"net/http/httputil"
+	"net/url"
+	"os"
+	"os/exec"
+	"strings"
+	"time"
+
+	"github.com/bitskyai/chatkeeper/internal/web"
+	"github.com/chromedp/chromedp"
+	"github.com/zalando/go-keyring"
+)
+
+// childMain runs the real app in a killable process. File-backed credentials
+// are confined to the fresh home and survive SIGKILL; no OS keychain is touched.
+func childMain() {
+	slog.SetDefault(slog.New(slog.NewTextHandler(io.Discard, nil)))
+	keyring.MockInitWithError(errors.New("acceptance uses private file store"))
+	var b [24]byte
+	if _, e := rand.Read(b[:]); e != nil {
+		os.Exit(2)
+	}
+	client := &http.Client{Timeout: 20 * time.Second}
+	if p := os.Getenv("CK_HARNESS_PROXY"); p != "" {
+		u, e := url.Parse(p)
+		if e != nil || u.Hostname() != "127.0.0.1" {
+			os.Exit(2)
+		}
+		client.Transport = redirectTransport{u: u}
+	}
+	a, e := web.NewApp(web.Options{Home: os.Getenv("CHATKEEPER_HOME"), Mode: "desktop", Host: "127.0.0.1", LaunchToken: hex.EncodeToString(b[:]), HTTP: client})
+	if e != nil {
+		_ = json.NewEncoder(os.Stdout).Encode(map[string]string{"error": redact(e.Error())})
+		os.Exit(2)
+	}
+	defer a.Close()
+	listener, e := net.Listen("tcp", "127.0.0.1:0")
+	if e != nil {
+		os.Exit(2)
+	}
+	base := "http://" + listener.Addr().String()
+	_ = json.NewEncoder(os.Stdout).Encode(map[string]string{"base": base, "launch": a.LaunchURL(base)})
+	server := http.Server{Handler: a, ReadHeaderTimeout: 5 * time.Second}
+	_ = server.Serve(listener)
+}
+
+type redirectTransport struct{ u *url.URL }
+
+func (t redirectTransport) RoundTrip(r *http.Request) (*http.Response, error) {
+	c := r.Clone(r.Context())
+	u := *r.URL
+	u.Scheme = t.u.Scheme
+	u.Host = t.u.Host
+	c.URL = &u
+	c.Header.Set("X-CK-Upstream-Host", r.URL.Host)
+	return http.DefaultTransport.RoundTrip(c)
+}
+func (h *harness) start() error {
+	if h.proxy == nil {
+		h.proxy = httptest.NewServer(http.HandlerFunc(h.proxyHandler))
+	}
+	exe, e := os.Executable()
+	if e != nil {
+		return e
+	}
+	cmd := exec.CommandContext(h.ctx, exe)
+	for _, entry := range os.Environ() {
+		key, _, _ := strings.Cut(entry, "=")
+		if strings.HasPrefix(key, "CK_") || strings.HasPrefix(key, "CHATKEEPER_") || strings.HasPrefix(key, "SLACK_") || strings.HasPrefix(key, "THREADKEEP_") {
+			continue
+		}
+		cmd.Env = append(cmd.Env, entry)
+	}
+	cmd.Env = append(cmd.Env, "CK_HARNESS_CHILD=1", "CHATKEEPER_HOME="+h.home)
+	if h.proxy != nil {
+		cmd.Env = append(cmd.Env, "CK_HARNESS_PROXY="+h.proxy.URL)
+	}
+	cmd.Stderr = io.Discard
+	stdout, e := cmd.StdoutPipe()
+	if e != nil {
+		return e
+	}
+	if e = cmd.Start(); e != nil {
+		return e
+	}
+	h.process = cmd
+	ready := make(chan map[string]string, 1)
+	go func() {
+		s := bufio.NewScanner(stdout)
+		if s.Scan() {
+			var m map[string]string
+			if json.Unmarshal(s.Bytes(), &m) == nil {
+				ready <- m
+				return
+			}
+		}
+		ready <- nil
+	}()
+	select {
+	case m := <-ready:
+		if m == nil {
+			return errors.New("app process failed")
+		}
+		if m["error"] != "" {
+			return errors.New(m["error"])
+		}
+		h.base = m["base"]
+		return chromedp.Do(h.ctx, chromedp.Navigate(m["launch"]))
+	case <-time.After(20 * time.Second):
+		h.stop()
+		return fmt.Errorf("app process startup timeout")
+	}
+}
+func (h *harness) stop() {
+	if h.process != nil {
+		_ = h.process.Process.Kill()
+		_ = h.process.Wait()
+		h.process = nil
+	}
+}
+
+func (h *harness) proxyHandler(w http.ResponseWriter, r *http.Request) {
+	fault := h.fault.Load()
+	credential := r.Header.Get("Authorization")
+	if fault == 1 && credential == "Bearer "+h.bot || fault == 2 && credential == "Bearer "+h.user {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, `{"ok":false,"error":"token_revoked"}`)
+		return
+	}
+	if fault == 3 && strings.Contains(r.URL.Path, "conversations.") {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, `{"ok":false,"error":"not_in_channel"}`)
+		return
+	}
+
+	upstream := r.Header.Get("X-CK-Upstream-Host")
+	if upstream != "slack.com" && !strings.HasSuffix(upstream, ".slack.com") {
+		http.Error(w, "unexpected upstream", 400)
+		return
+	}
+	method := strings.TrimPrefix(r.URL.Path, "/api/")
+	timestamp := ""
+	if method == "chat.delete" {
+		body, e := io.ReadAll(io.LimitReader(r.Body, 1<<20))
+		if e != nil {
+			http.Error(w, "request unreadable", 400)
+			return
+		}
+		r.Body = io.NopCloser(bytes.NewReader(body))
+		var args map[string]string
+		_ = json.Unmarshal(body, &args)
+		timestamp = args["ts"]
+		h.traceMu.Lock()
+		if h.deleteCalls == nil {
+			h.deleteCalls = map[string]int{}
+		}
+		h.deleteCalls[timestamp]++
+		if h.deleteAt == nil {
+			h.deleteAt = map[string]time.Time{}
+		}
+		if _, ok := h.deleteAt[timestamp]; !ok {
+			h.deleteAt[timestamp] = time.Now()
+		}
+		h.traceMu.Unlock()
+	}
+	transport := h.client.Transport
+	if transport == nil {
+		transport = http.DefaultTransport
+	}
+	proxy := httputil.ReverseProxy{
+		Rewrite: func(p *httputil.ProxyRequest) {
+			c := p.Out
+			c.URL.Scheme = "https"
+			c.URL.Host = upstream
+			c.Host = upstream
+			c.Header.Del("X-CK-Upstream-Host")
+		},
+		Transport: transport,
+		ModifyResponse: func(r *http.Response) error {
+			if r.StatusCode == http.StatusSwitchingProtocols {
+				h.socketConnections.Add(1)
+			}
+			return nil
+		},
+		ErrorLog: log.New(io.Discard, "", 0),
+	}
+	proxy.ServeHTTP(w, r)
+}

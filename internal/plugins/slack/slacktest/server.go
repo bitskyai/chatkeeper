@@ -108,21 +108,33 @@ func (s *Server) SetThread(messages ...map[string]any) {
 
 func New(t testing.TB) *Server {
 	t.Helper()
+	s := NewServer()
+	t.Cleanup(s.Close)
+	return s
+}
+
+// NewServer constructs the same synthetic API for standalone acceptance tools.
+// The caller must call Close.
+func NewServer() *Server {
 	ctx, cancel := context.WithCancel(context.Background())
 	s := &Server{counts: map[string]int{}, ctx: ctx, cancel: cancel, Overrides: map[string]func(http.ResponseWriter, *http.Request){}}
 	s.server = httptest.NewServer(http.HandlerFunc(s.serve))
-	t.Cleanup(func() {
-		cancel()
-		s.mu.Lock()
-		c := s.conn
-		s.mu.Unlock()
-		if c != nil {
-			_ = c.CloseNow()
-		}
-		s.server.Close()
-	})
+
 	return s
 }
+
+// Close releases the fake API and its socket connection.
+func (s *Server) Close() {
+	s.cancel()
+	s.mu.Lock()
+	c := s.conn
+	s.mu.Unlock()
+	if c != nil {
+		_ = c.CloseNow()
+	}
+	s.server.Close()
+}
+
 func (s *Server) Mark(v bool) { s.mu.Lock(); s.marked = v; s.mu.Unlock() }
 
 // MarkReply puts the trigger reaction on the reply instead of the root.
