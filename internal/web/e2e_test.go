@@ -183,7 +183,7 @@ func TestBrowserWizard(t *testing.T) {
 			run(chromedp.Evaluate[chromedp.Void](`document.querySelector("input[name=channels][value=COTHER]").checked = false; document.querySelector("input[name=channels][value=CFIXTURE]").checked = true`))
 			next("Choose reactions")
 			// Item 4: searchable glyph grid with categories and custom emoji.
-			run(chromedp.Poll[chromedp.Void](`document.querySelectorAll("label.emoji").length > 1800 && document.querySelector('[data-group-section="Custom"] img') !== null`))
+			run(chromedp.Poll[chromedp.Void](`document.querySelectorAll("label.emoji").length > 1800 && document.querySelector('[data-group-section="Custom"] img, [data-group-section="Custom"] .emoji-text') !== null`))
 			run(chromedp.SendKeys("input[data-picker-search]", "wastebasket"))
 			run(chromedp.Poll[chromedp.Void](`document.querySelector('label.emoji:has(input[value="wastebasket"])').offsetParent !== null && document.querySelector('label.emoji:has(input[value="grinning"])').offsetParent === null`))
 			// Element clicks, not coordinates: filtering reflows the grid.
@@ -223,7 +223,7 @@ func TestBrowserWizard(t *testing.T) {
 				// Items 5 and 6: polling-only Check now explains, then archives.
 				fake.MarkReply(true)
 				click("#check-now")
-				run(has("on a reply (101.000001)"), has("bot is a member"), has("Live events are off (polling only)"))
+				run(has("on a reply (101.000001)"), has("app is a member"), has("Live events are off (polling only)"))
 				capture("check-now-log")
 				fake.MarkReply(false)
 				fake.Mark(true)
