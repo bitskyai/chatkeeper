@@ -10,6 +10,7 @@ import (
 	"errors"
 	"log/slog"
 
+	"github.com/bitskyai/chatkeeper/internal/core"
 	"github.com/bitskyai/chatkeeper/pkg/pluginapi"
 )
 
@@ -22,7 +23,11 @@ import (
 // completely under that rule (core.Runtime.OnScanned); a thread archived
 // from an unarmed channel is recorded in delete_baseline, and if it is
 // already approved when the workflow first sees it, it is saved but kept:
-// the reaction predates the rule. Installs that deleted before this gate
+// the reaction predates the rule. Archives follow the trigger only, so a
+// thread carrying just the approval is not archived by that scan: the scan
+// reports it and it joins the baseline before the channel arms (with
+// approvals anywhere in the thread, only a scan that read reply reactions
+// arms). Installs that deleted before this gate
 // existed start armed (migration 008) with no known capture view; the first
 // capture view reported starts a fresh epoch for them (see deleteView).
 //
@@ -231,10 +236,32 @@ func (a *App) keepArmingLocked(wid string, ep epochState, ws pluginapi.Workspace
 	return e == nil && !armed, e
 }
 
+// deleteUnbaselined reports whether channel is not armed under the current
+// rule: its next complete scan still baselines what it sees.
+func (a *App) deleteUnbaselined(ws pluginapi.Workspace, channel string) bool {
+	cur, ok := a.Manager.Entry(ws.ID)
+	if !ok || epochSignature(ws) != epochSignature(cur.Workspace) {
+		return false
+	}
+	a.epochMu.Lock()
+	defer a.epochMu.Unlock()
+	ep, on, e := a.syncEpochLocked(cur.Workspace)
+	if e != nil || !on || ep.all {
+		return false
+	}
+	armed, e := a.armedLocked(ws.ID, channel)
+	return e == nil && !armed
+}
+
 // deleteScanned arms channel once capture under the current rule and view
 // read it completely; "" arms every channel. A runtime still running an
-// older rule, or another view, arms nothing.
-func (a *App) deleteScanned(ws pluginapi.Workspace, channel, view string) {
+// older rule, or another view, arms nothing. Before a channel arms, every
+// thread the scan saw approved joins the baseline: archives only follow
+// the trigger, so a thread approved before Delete was turned on and
+// triggered later would otherwise delete on that old approval. When
+// approvals anywhere in the thread count, a scan that did not read reply
+// reactions arms nothing.
+func (a *App) deleteScanned(ws pluginapi.Workspace, channel, view string, scan core.Scan) {
 	cur, ok := a.Manager.Entry(ws.ID)
 	if !ok || epochSignature(ws) != epochSignature(cur.Workspace) {
 		return
@@ -272,11 +299,42 @@ func (a *App) deleteScanned(ws pluginapi.Workspace, channel, view string) {
 	if channel == "" {
 		_, e = a.db.Exec("UPDATE delete_epochs SET all_armed=1 WHERE workspace=?", ws.ID)
 	} else {
+		var armed bool
+		if armed, e = a.armedLocked(ws.ID, channel); e != nil || armed {
+			return
+		}
+		if cur.Workspace.ApprovalInThread() && !scan.RepliesRead {
+			return
+		}
+		if e = a.baselineApprovedLocked(ws.ID, channel, scan.Approved); e != nil {
+			slog.Warn("delete baseline not recorded; channel stays unarmed", "workspace", ws.ID, "error", errText(e))
+			return
+		}
 		_, e = a.db.Exec("INSERT OR IGNORE INTO delete_armed(workspace,channel,armed_at) VALUES(?,?,?)", ws.ID, channel, a.builtin.now().Unix())
 	}
 	if e != nil {
 		slog.Warn("delete channel not armed", "workspace", ws.ID, "error", errText(e))
 	}
+}
+
+// baselineApprovedLocked records the approved threads of channel a scan
+// saw before arming it, all or none.
+func (a *App) baselineApprovedLocked(wid, channel string, keys []pluginapi.Key) error {
+	tx, e := a.db.Begin()
+	if e != nil {
+		return e
+	}
+	defer func() { _ = tx.Rollback() }()
+	now := a.builtin.now().Unix()
+	for _, k := range keys {
+		if k.Channel != channel {
+			continue
+		}
+		if _, e = tx.Exec("INSERT OR IGNORE INTO delete_baseline(workspace,channel,root,at) VALUES(?,?,?,?)", wid, k.Channel, k.RootTS, now); e != nil {
+			return e
+		}
+	}
+	return tx.Commit()
 }
 
 // hasBaseline reports whether k was archived from an unarmed channel. The

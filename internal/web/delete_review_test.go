@@ -186,7 +186,7 @@ func TestCaptureViewChangeStartsEpoch(t *testing.T) {
 		t.Fatal("view change kept the polling epoch armed", id, old, view, armed)
 	}
 	// A scan under the other view arms nothing.
-	f.a.deleteScanned(ws, "CFIXTURE", core.ViewRoots)
+	f.a.deleteScanned(ws, "CFIXTURE", core.ViewRoots, core.Scan{RepliesRead: true})
 	_ = f.a.db.QueryRow("SELECT count(*) FROM delete_armed WHERE workspace='fixture'").Scan(&armed)
 	if armed != 0 {
 		t.Fatal("a polling scan armed a live-events epoch")

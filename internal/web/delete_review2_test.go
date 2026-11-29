@@ -77,7 +77,7 @@ func TestUnknownViewArmedEpochScanArmsNothing(t *testing.T) {
 	defer resume()
 	f.legacyEpoch(true)
 	old, _, _, _ := f.epochNow()
-	f.a.deleteScanned(f.workspace(), "", core.ViewThreads)
+	f.a.deleteScanned(f.workspace(), "", core.ViewThreads, core.Scan{RepliesRead: true})
 	id, _, all, armed := f.epochNow()
 	if id == old || all || armed != 0 {
 		t.Fatal("a scan armed an epoch of unknown view", id == old, all, armed)
@@ -98,7 +98,7 @@ func TestUnknownViewFreshEpochRecordsView(t *testing.T) {
 	f.legacyEpoch(false)
 	old, _, _, _ := f.epochNow()
 	f.a.deleteView(f.workspace(), core.ViewThreads)
-	f.a.deleteScanned(f.workspace(), "CFIXTURE", core.ViewThreads)
+	f.a.deleteScanned(f.workspace(), "CFIXTURE", core.ViewThreads, core.Scan{RepliesRead: true})
 	id, view, _, armed := f.epochNow()
 	if id != old || view != core.ViewThreads || armed != 1 {
 		t.Fatal("fresh epoch", id == old, view, armed)
@@ -185,7 +185,7 @@ func TestStaleSnapshotCannotConsumeRefreshedBaseline(t *testing.T) {
 		}
 		_ = store.Close()
 		f.a.deleteArchived("fixture", builtinKey)
-		f.a.deleteScanned(f.workspace(), "CFIXTURE", core.ViewThreads)
+		f.a.deleteScanned(f.workspace(), "CFIXTURE", core.ViewThreads, core.Scan{RepliesRead: true})
 	}
 	// Worker 1 read the old snapshot before the rescan.
 	f.a.builtinProcess(f.a.ctx, builtinItem{ws: "fixture", k: builtinKey})

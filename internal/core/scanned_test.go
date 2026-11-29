@@ -27,7 +27,7 @@ func TestOnScannedOnlyAfterCompleteRead(t *testing.T) {
 	now := time.Unix(100+3*86400, 0)
 	r.Env.Now = func() time.Time { return now }
 	scanned := []string{}
-	r.OnScanned = func(ch, _ string) { scanned = append(scanned, ch) }
+	r.OnScanned = func(ch, _ string, _ Scan) { scanned = append(scanned, ch) }
 	if _, e := r.Backfill(context.Background(), failingHistory{s}); e == nil || len(scanned) != 0 {
 		t.Fatal("a failed read reported the channel scanned", scanned, e)
 	}
@@ -70,7 +70,7 @@ func TestOnScannedWaitsForGaps(t *testing.T) {
 	now := time.Unix(100+3*86400, 0)
 	r.Env.Now = func() time.Time { return now }
 	scanned := []string{}
-	r.OnScanned = func(ch, _ string) { scanned = append(scanned, ch) }
+	r.OnScanned = func(ch, _ string, _ Scan) { scanned = append(scanned, ch) }
 	if _, e := r.Backfill(context.Background(), s); e != nil || len(scanned) != 0 {
 		t.Fatal("a channel with a gapped thread was reported scanned", scanned, e)
 	}
@@ -97,12 +97,53 @@ func TestOnViewBeforeArchive(t *testing.T) {
 			events := []string{}
 			r.OnView = func(v string) { events = append(events, "view:"+v) }
 			r.OnArchive = func(pluginapi.Key) { events = append(events, "archive") }
-			r.OnScanned = func(_, v string) { events = append(events, "scanned:"+v) }
+			r.OnScanned = func(_, v string, _ Scan) { events = append(events, "scanned:"+v) }
 			if _, e := r.Backfill(context.Background(), s); e != nil {
 				t.Fatal(e)
 			}
 			if len(events) < 3 || events[0] != "view:"+want || events[1] != "archive" || events[len(events)-1] != "scanned:"+want {
 				t.Fatal("view not reported before the scan archived", events)
+			}
+		})
+	}
+}
+
+// A complete scan reports the threads it saw approved, on the root and,
+// when approvals anywhere in the thread count and the host still baselines
+// the channel, on replies; those threads are not archived (only the
+// trigger archives), so the host baselines them before arming.
+func TestOnScannedReportsApprovals(t *testing.T) {
+	for _, tc := range []struct {
+		name               string
+		root, reply, unarm bool
+		want               int
+		repliesRead        bool
+	}{
+		{"root", true, false, true, 1, true},
+		{"reply", false, true, true, 1, true},
+		{"reply, channel armed", false, true, false, 0, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := &pollSession{fixtureSession: &fixtureSession{mode: "poll"}, name: "bin", replyMarked: tc.reply}
+			s.marked.Store(tc.root)
+			r := makeRuntime(t, s.fixtureSession, fixtureHooks{})
+			r.Workspace.Cleanup.Approval = &pluginapi.Trigger{Reactions: []string{"bin"}, Who: "owner", Owners: []string{"UOWNER"}}
+			r.Workspace.Workflow.Delete.Enabled, r.Workspace.Workflow.Delete.InThread = true, true
+			r.Env.Now = func() time.Time { return time.Unix(100+3*86400, 0) }
+			r.Unbaselined = func(string) bool { return tc.unarm }
+			var got *Scan
+			r.OnScanned = func(_, _ string, scan Scan) { got = &scan }
+			if _, e := r.Backfill(context.Background(), s); e != nil || got == nil {
+				t.Fatal("not scanned", e)
+			}
+			if len(got.Approved) != tc.want || got.RepliesRead != tc.repliesRead {
+				t.Fatal("scan", got)
+			}
+			if tc.want == 1 && got.Approved[0] != (pluginapi.Key{Channel: "CFIXTURE", RootTS: "100.000001"}) {
+				t.Fatal("key", got.Approved)
+			}
+			if keys, _ := r.Store.Keys(context.Background()); len(keys) != 0 {
+				t.Fatal("an approval alone archived a thread", keys)
 			}
 		})
 	}

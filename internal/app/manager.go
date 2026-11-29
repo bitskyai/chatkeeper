@@ -52,7 +52,10 @@ type Manager struct {
 	OnArchive func(string, pluginapi.Key)
 	// OnScanned runs, on the capture goroutine, after the runtime running
 	// workspace w read channel completely (see core.Runtime.OnScanned).
-	OnScanned func(w pluginapi.Workspace, channel, view string)
+	OnScanned func(w pluginapi.Workspace, channel, view string, scan core.Scan)
+	// Unbaselined reports whether channel of w is not armed for deletes
+	// yet (see core.Runtime.Unbaselined).
+	Unbaselined func(w pluginapi.Workspace, channel string) bool
 	// OnView runs, on the capture goroutine, when the runtime running w
 	// starts and before each scan (see core.Runtime.OnView).
 	OnView func(w pluginapi.Workspace, view string)
@@ -202,10 +205,13 @@ func (m *Manager) reload() (err error) {
 			}
 		}
 		scanned := entry.Workspace
-		r.Runtime.OnScanned = func(channel, view string) {
+		r.Runtime.OnScanned = func(channel, view string, scan core.Scan) {
 			if m.OnScanned != nil {
-				m.OnScanned(scanned, channel, view)
+				m.OnScanned(scanned, channel, view, scan)
 			}
+		}
+		r.Runtime.Unbaselined = func(channel string) bool {
+			return m.Unbaselined != nil && m.Unbaselined(scanned, channel)
 		}
 		r.Runtime.OnView = func(view string) {
 			if m.OnView != nil {

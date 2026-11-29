@@ -85,7 +85,7 @@ func TestDeleteEpochRuleChange(t *testing.T) {
 	if _, _, e := f.a.syncEpoch(ws); e != nil {
 		t.Fatal(e)
 	}
-	f.a.deleteScanned(ws, "CFIXTURE", core.ViewThreads)
+	f.a.deleteScanned(ws, "CFIXTURE", core.ViewThreads, core.Scan{RepliesRead: true})
 	f.a.deleteArchived("fixture", builtinKey)
 	if base, _ := f.a.hasBaseline("fixture", builtinKey); base {
 		t.Fatal("an armed channel recorded a baseline")
@@ -103,7 +103,7 @@ func TestDeleteEpochRuleChange(t *testing.T) {
 		t.Fatal("a rule change kept channels armed")
 	}
 	// A runtime still running the old rule arms nothing.
-	f.a.deleteScanned(changed, "CFIXTURE", core.ViewThreads)
+	f.a.deleteScanned(changed, "CFIXTURE", core.ViewThreads, core.Scan{RepliesRead: true})
 	_ = f.a.db.QueryRow("SELECT count(*) FROM delete_armed WHERE workspace='fixture'").Scan(&armed)
 	if armed != 0 {
 		t.Fatal("a scan under another rule armed the channel")

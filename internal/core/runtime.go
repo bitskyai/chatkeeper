@@ -30,8 +30,15 @@ type Runtime struct {
 	// OnScanned runs on the capture goroutine after a channel was read
 	// completely under view (history from the start, every candidate
 	// stored with no gaps, no read failure); "" means the session cannot
-	// read history at all.
-	OnScanned func(channel, view string)
+	// read history at all. The scan reports the threads it saw carrying
+	// the delete-approval reaction (see Scan).
+	OnScanned func(channel, view string, scan Scan)
+	// Unbaselined reports whether the host still records, for channel,
+	// the reactions made before its delete rule (the channel is not armed
+	// yet). Only then does a complete scan read reply reactions for
+	// approvals when approvals anywhere in the thread count. Nil means
+	// never.
+	Unbaselined func(channel string) bool
 	// OnView runs on the capture goroutine when the runtime starts and
 	// before each scan archives anything, with the reactions this session
 	// can see: ViewRoots or ViewThreads.
@@ -418,6 +425,18 @@ func viewOf(caps pluginapi.Capabilities) string {
 	return ViewRoots
 }
 
+// Scan is what a complete channel scan saw besides what it archived.
+type Scan struct {
+	// Approved lists threads carrying the delete-approval reaction, from
+	// anyone, on the root, or (when RepliesRead) on a reply. A thread
+	// approved only that way is not archived by the scan (the trigger is
+	// what archives), so the host baselines it here: adding the trigger
+	// later must not delete it on the old approval.
+	Approved []pluginapi.Key
+	// RepliesRead is set when approvals on replies were read too.
+	RepliesRead bool
+}
+
 func (r *Runtime) noteView(caps pluginapi.Capabilities) {
 	if r.OnView != nil {
 		r.OnView(viewOf(caps))
@@ -443,7 +462,7 @@ func (r *Runtime) backfill(ctx context.Context, s pluginapi.Session, trace *Chec
 	if !caps.ReadHistory {
 		// Nothing older can be read, so nothing older can match later.
 		if r.OnScanned != nil {
-			r.OnScanned("", viewOf(caps))
+			r.OnScanned("", viewOf(caps), Scan{})
 		}
 		return 0, nil
 	}
@@ -524,6 +543,16 @@ func (r *Runtime) backfill(ctx context.Context, s pluginapi.Session, trace *Chec
 			report.Scanned = len(roots)
 		}
 		set := map[pluginapi.Key]bool{}
+		approval := r.Workspace.CleanupApproval()
+		approval.Who, approval.Match = "any", "any"
+		scan := Scan{}
+		approvedSeen := map[pluginapi.Key]bool{}
+		noteApproved := func(k pluginapi.Key) {
+			if !approvedSeen[k] {
+				approvedSeen[k] = true
+				scan.Approved = append(scan.Approved, k)
+			}
+		}
 		for _, k := range roots {
 			if err := ctx.Err(); err != nil {
 				return changed, err
@@ -543,19 +572,48 @@ func (r *Runtime) backfill(ctx context.Context, s pluginapi.Session, trace *Chec
 				if matched {
 					set[pluginapi.Key{Channel: k.Channel, RootTS: k.RootTS}] = true
 				}
+				// Any approval counts here, whoever made it: a wider
+				// baseline only keeps more.
+				if ok, _ := Matches(approval, pluginapi.Root{TS: k.RootTS, Reactions: k.Reactions}); ok {
+					noteApproved(pluginapi.Key{Channel: k.Channel, RootTS: k.RootTS})
+				}
 			}
+		}
+		// Approvals on replies, when they count, while the host still
+		// baselines this channel: a complete scan only.
+		replyApprovals := oldest == "" && len(approval.Reactions) > 0 && r.Workspace.ApprovalInThread() &&
+			r.Unbaselined != nil && r.Unbaselined(channel)
+		inspectReplies := full && caps.Realtime
+		if replyApprovals {
+			scan.RepliesRead = replyInspector
+		}
+		trigger := map[string]bool{}
+		for _, n := range r.Workspace.Trigger.Reactions {
+			trigger[n] = true
+		}
+		isApproval := map[string]bool{}
+		for _, n := range approval.Reactions {
+			isApproval[n] = true
 		}
 
 		// A full pass repairs events missed while live capture was disconnected,
 		// including reply reactions. Re-read each candidate before authorizing save.
-		if full && caps.Realtime {
+		// The same read finds approvals on replies for the baseline.
+		if inspectReplies || replyApprovals {
 			if inspector, ok := s.(pluginapi.ReplyInspector); ok {
+				names := []string{}
+				if inspectReplies {
+					names = append(names, r.Workspace.Trigger.Reactions...)
+				}
+				if replyApprovals {
+					names = append(names, approval.Reactions...)
+				}
 				for _, root := range roots {
 					if root.Channel != channel || root.Replies <= 0 {
 						continue
 					}
 					replies, err := Call(ctx, r.HookTimeout, func(c context.Context) ([]pluginapi.ReplyReaction, error) {
-						return inspector.ReplyReactions(c, []pluginapi.RootRef{root}, r.Workspace.Trigger.Reactions)
+						return inspector.ReplyReactions(c, []pluginapi.RootRef{root}, names)
 					})
 					if fatal(err) {
 						return changed, err
@@ -568,6 +626,12 @@ func (r *Runtime) backfill(ctx context.Context, s pluginapi.Session, trace *Chec
 							continue
 						}
 						k := pluginapi.Key{Channel: channel, RootTS: reply.RootTS}
+						if replyApprovals && isApproval[reply.Name] {
+							noteApproved(k)
+						}
+						if !inspectReplies || !trigger[reply.Name] {
+							continue
+						}
 						ok, err := r.refresh(ctx, s, k, reply.TS)
 						if fatal(err) {
 							return changed, err
@@ -651,7 +715,7 @@ func (r *Runtime) backfill(ctx context.Context, s pluginapi.Session, trace *Chec
 			}
 		}
 		if !chErr && !gapped && oldest == "" && (full || !caps.Realtime || !replyInspector) && r.OnScanned != nil {
-			r.OnScanned(channel, viewOf(caps))
+			r.OnScanned(channel, viewOf(caps), scan)
 		}
 	}
 	if err := ctx.Err(); err != nil {
