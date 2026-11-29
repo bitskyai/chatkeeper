@@ -89,7 +89,7 @@ Optional cleanup. Needs a User OAuth Token (xoxp-) from a workspace admin or own
 
 ### Create the Slack app from the manifest
 
-1. Click **Create Slack app** here. A Slack tab opens. If Slack asks you to sign in, sign in to the workspace you want to archive, then click the button here again.
+1. Click **Create ChatKeeper in Slack** here. A Slack tab opens. If Slack asks you to sign in, sign in to the workspace you want to archive, then click the button here again.
 2. If Slack shows **Create from a manifest** with ChatKeeper's manifest already in the editor, go to the next step. If it shows **Create new app** instead, click **Paste a manifest**, then **Continue**; click **YAML** above the editor, select everything in it and paste the manifest you copy from this page (**App manifest (YAML)**).
 3. Under **Workspace**, open **Select a workspace** and choose your workspace.
 4. Click **Next**. Slack shows a summary of the permissions (step 2 of 2).

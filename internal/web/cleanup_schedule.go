@@ -84,7 +84,7 @@ func (a *App) applyScheduled(ctx context.Context, entry config.Entry) {
 		token, _, err := a.Secrets.Get(ws.Cleanup.TokenEnv)
 		if err == nil {
 			var driver pluginapi.CleanupDriver
-			driver, err = entry.Plugin.NewCleanupDriver(ctx, ws, pluginapi.Env{Credentials: pluginapi.Credentials{"cleanup_token": token}, HTTP: a.opts.HTTP})
+			driver, err = entry.Plugin.NewCleanupDriver(ctx, ws, pluginapi.Env{Credentials: pluginapi.Credentials{"cleanup_token": token, "bot_token": entry.Credentials["bot_token"]}, HTTP: a.opts.HTTP})
 			if err == nil {
 				report = cleanup.ApplyBoundProgress(ctx, ws, store, driver, preview, func(progress cleanup.Report) {
 					b, _ := json.Marshal(progress)

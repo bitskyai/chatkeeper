@@ -68,3 +68,4 @@ form .others-only{display:none}form:has(input[name=allow_others]:checked) .other
 .rule-form details { margin: 1rem 0; }
 .rule-form .consent { margin: 1.5rem 0; }
 .rule-form .consent button { margin: .25rem; }
+.connect-create .button{font-size:17px;padding:15px 28px;margin:4px 0 20px}.connect .perms{padding:0;border:0;box-shadow:none;background:none;margin:12px 0 0}.connect .perms>summary h2{display:inline;font-size:14px;font-weight:400;margin:0}.trouble .copy-list{margin-top:12px}

@@ -198,7 +198,7 @@ func (a *App) simpleRule(w http.ResponseWriter, r *http.Request, id, csrf string
 		}
 		switch {
 		case after != AfterArchiveDelete && after != AfterArchiveKeep:
-			pg.Error = "Choose Keep this on or Archive only."
+			pg.Error = "Choose Keep this on and continue, or Archive only."
 		case !workspacePattern.MatchString(v.Name):
 			pg.Error = "Use lowercase letters, numbers, underscores or hyphens for the workspace name."
 		case e != nil || !slices.Contains([]int{0, 1, 10, 60, 1440}, minutes):
@@ -389,10 +389,23 @@ func (a *App) simpleTry(w http.ResponseWriter, r *http.Request, csrf string, z *
 }
 
 func simpleTemplateFuncs() template.FuncMap {
-	return template.FuncMap{"minutes": func() []string { return []string{"0", "1", "10", "60", "1440"} }, "emoji": func(name string) string {
+	return template.FuncMap{"minutes": func() []string { return []string{"0", "1", "10", "60", "1440"} }, "delay": delayLabel, "emoji": func(name string) string {
 		if name == "file_cabinet" {
 			return "🗄️"
 		}
 		return ":" + name + ":"
 	}}
+}
+
+// delayLabel names an undo window in words: 1 minute, 10 minutes, 1 hour, 1 day.
+func delayLabel(minutes string) string {
+	switch minutes {
+	case "1":
+		return "1 minute"
+	case "60":
+		return "1 hour"
+	case "1440":
+		return "1 day"
+	}
+	return minutes + " minutes"
 }

@@ -62,12 +62,12 @@ var requiredScopes = []string{"channels:history", "channels:read", "groups:histo
 var optionalScopes = map[string]string{"emoji:read": "custom workspace emoji in the reaction picker", "chat:write": "optional cleanup of the bot’s own posts and built-in workflow replies", "reactions:write": "optional built-in workflow notify reaction"}
 
 const createBody = `Create the ChatKeeper app in Slack, then paste its two tokens here.
+In Slack: pick your workspace → Next → Create → Install to Workspace → Allow.`
 
-In Slack: pick your workspace → Next → Create → Install to Workspace → Allow.
-On OAuth & Permissions, copy the Bot User OAuth Token and User OAuth Token. Paste them together or one at a time, in any order. Your token lets ChatKeeper delete messages; Continue needs only ChatKeeper's token. Without your token ChatKeeper saves threads but can't delete them.
-
-If Slack shows Request to install, your workspace needs an admin to approve new apps. This page keeps your place; come back when it is approved.
-For a different screen, open the app manifest under What will ChatKeeper be able to do?, choose Paste a manifest, Continue, switch to YAML and paste it.`
+// createTrouble is shown collapsed under "Having trouble?" on the connect screen.
+const createTrouble = `Where are the tokens? In Slack, open OAuth & Permissions and copy the Bot User OAuth Token and the User OAuth Token. Paste them together or one at a time, in any order. Without the User OAuth Token ChatKeeper saves threads but can't delete them.
+Slack shows Request to install? Your workspace needs an admin to approve new apps. This page keeps your place; come back when it is approved.
+Slack shows a different screen? Choose Paste a manifest, Continue, switch to YAML and paste the app manifest below.`
 
 // Slack has no API that creates app-level tokens (apps.manifest.create returns
 // only the app id and OAuth credentials), so this step guides the user through
@@ -87,8 +87,8 @@ const appTokenUpgrade = "Make it instant"
 
 func (Plugin) SetupFlow() []pluginapi.SetupStep {
 	return []pluginapi.SetupStep{
-		{ID: "connect", Title: "Connect Slack", Kind: "form", Body: createBody,
-			Links:           []pluginapi.Link{{Label: "Create Slack app", URL: CreateAppURL(), Help: HelpCreateApp}},
+		{ID: "connect", Title: "Connect Slack", Kind: "form", Body: createBody, Trouble: createTrouble,
+			Links:           []pluginapi.Link{{Label: "Create ChatKeeper in Slack", URL: CreateAppURL(), Help: HelpCreateApp}},
 			Copy:            []pluginapi.CopyText{{Label: "App manifest (YAML)", Value: AppManifest}},
 			Help:            []string{HelpInstallApp, HelpCopyBotToken, HelpCopyUserToken, HelpBotScopes},
 			CredentialSlots: []pluginapi.CredentialSlot{{Key: "bot_token", Label: "ChatKeeper's token", Prefix: "xoxb-", Required: true}, {Key: "cleanup_token", Label: "Your token", Prefix: "xoxp-"}, {Key: "app_token", Label: "Instant mode · optional, add later", Prefix: "xapp-"}},

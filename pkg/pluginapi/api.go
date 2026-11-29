@@ -437,6 +437,10 @@ type SetupStep struct {
 	Prepare               func(context.Context, SetupState, Env) (StepResult, error)
 	Test                  func(context.Context, SetupState, json.RawMessage, Env) (StepResult, error)
 	Skip, SkipNote        string
+	// Trouble is fallback guidance (plain text, one paragraph per line) that
+	// the simple setup shows collapsed under "Having trouble?", so the step's
+	// Body can stay one or two short sentences.
+	Trouble string
 	// Help lists HelpTopic keys shown with this step (see SetupGuide). A
 	// schema property can also carry "x-help": "<key>" for a "?" by its field.
 	Help []string

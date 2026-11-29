@@ -132,7 +132,7 @@ func (a *App) cleanupPage(w http.ResponseWriter, r *http.Request, session, csrf 
 					http.Error(w, "Cannot resolve cleanup credential", http.StatusConflict)
 					return
 				}
-				d, e := entry.Plugin.NewCleanupDriver(a.ctx, ws, pluginapi.Env{Credentials: pluginapi.Credentials{"cleanup_token": token}, HTTP: a.opts.HTTP})
+				d, e := entry.Plugin.NewCleanupDriver(a.ctx, ws, pluginapi.Env{Credentials: pluginapi.Credentials{"cleanup_token": token, "bot_token": entry.Credentials["bot_token"]}, HTTP: a.opts.HTTP})
 				if e != nil {
 					http.Error(w, "Cleanup credential unavailable or invalid", http.StatusConflict)
 					return

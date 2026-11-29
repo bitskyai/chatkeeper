@@ -135,7 +135,7 @@ type page struct {
 	Links                                                        []pluginapi.Link
 	Copy                                                         []copyItem
 	BodyParts                                                    []bodyPart
-	Agent                                                        string
+	Agent, Trouble                                               string
 	StepID                                                       string
 	CredentialSlots                                              []pluginapi.CredentialSlot
 	CredentialAvailable                                          map[string]bool
@@ -625,6 +625,17 @@ func (a *App) persist(id string, z *wizard) {
 	_, _ = a.db.Exec("INSERT OR REPLACE INTO setup_sessions(id,platform,step,data,expires) VALUES(?,?,?,?,?)", id, z.Platform, z.Step, string(data), time.Now().Add(time.Hour).Unix())
 }
 func (a *App) setup(w http.ResponseWriter, r *http.Request, id, csrf string) {
+	if r.URL.Path == "/" && r.Method == "GET" {
+		// The logo and Dashboard links lead here; they resume a setup in
+		// progress instead of discarding its pasted tokens. Start over is /setup/.
+		a.mu.Lock()
+		z := a.wizards[id]
+		a.mu.Unlock()
+		if z != nil && time.Since(z.Started) <= time.Hour {
+			http.Redirect(w, r, "/setup/step", http.StatusSeeOther)
+			return
+		}
+	}
 	if (r.URL.Path == "/setup/" || r.URL.Path == "/") && r.Method == "GET" {
 		var available []pluginapi.Plugin
 		for _, p := range pluginapi.Plugins() {
@@ -830,6 +841,7 @@ func (a *App) setup(w http.ResponseWriter, r *http.Request, id, csrf string) {
 		pg := page{Simple: z.Simple, Title: step.Title, Kind: "step", Body: step.Body, BodyParts: parts, CSRF: csrf, Step: z.Step + 1, Steps: len(steps) + 2, Links: mergeLinks(step.Links, prepared.Links, result.Links), Copy: copies, Fields: schemaFields(step.Schema), CanBack: z.Step > 0, Skip: step.Skip, CanTest: step.Test != nil, CredentialSlots: step.CredentialSlots}
 		if z.Simple {
 			pg.Steps = 3
+			pg.Trouble = step.Trouble
 		}
 		pg.CredentialAvailable = map[string]bool{}
 		for _, slot := range step.CredentialSlots {
@@ -846,10 +858,9 @@ func (a *App) setup(w http.ResponseWriter, r *http.Request, id, csrf string) {
 		if z.Step == 0 {
 			if pg.Perms = help.permissions(p); pg.Perms != nil {
 				pg.Perms.Open = len(step.CredentialSlots) == 0
+				pg.Perms.Simple = z.Simple
 				if z.Simple {
-					pg.Perms.Simple = true
-					pg.Perms.Copy = pg.Copy
-					pg.Copy = nil
+					pg.Perms.Open = false
 				}
 			}
 		}

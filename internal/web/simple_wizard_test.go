@@ -30,13 +30,24 @@ func TestSimpleWizardThreeScreens(t *testing.T) {
 	jar, _ := cookiejar.New(nil)
 	c := &wizardClient{t: t, base: s.URL, http: &http.Client{Jar: jar}}
 	c.do("GET", "/login?token=synthetic-launch", nil)
-	c.expect("Connect Slack", `data-flow="simple"`)
+	c.expect("Connect Slack", `data-flow="simple"`, "Create ChatKeeper in Slack", "<summary>Having trouble?</summary>", "Request to install")
+	// Screen 1 is two short sentences; fallbacks live under Having trouble?.
+	intro := c.body[strings.Index(c.body, "<h1>"):strings.Index(c.body, `class="panel connect"`)]
+	if strings.Contains(intro, "Request to install") || strings.Contains(intro, "manifest") || strings.Count(intro, ". ")+strings.Count(intro, ".\n") > 2 {
+		t.Fatalf("screen 1 intro is not two short sentences: %s", intro)
+	}
 	c.do("POST", "/setup/step", url.Values{"bot_token": {"xoxb-synthetic"}, "action": {"continue"}})
-	c.expect("Your rule", "More options", "Without your token", "Save only", `value="fixture"`)
+	c.expect("Your rule", "More options", "Without your token", "Save only", `value="fixture"`, "your ChatKeeper folder", ">1 minute</option>", ">1 day</option>")
+	if strings.Contains(c.body, "minute(s)") || strings.Contains(c.body, `">`+filepath.Join(os.Getenv("HOME"), "ChatKeeper")) {
+		t.Fatal("rule sentence shows minute(s) or a raw folder path")
+	}
+	// The logo and Dashboard links resume setup rather than restarting it.
+	c.do("GET", "/", nil)
+	c.expect("Your rule", "Step 2 of 3")
 	c.do("POST", "/setup/step", url.Values{"after_archive": {"keep"}, "channel_mode": {"pick"}, "channels": {"CFIXTURE"}, "minutes": {"2"}})
 	c.expect("Your rule", `<option value="pick" selected>`, "Choose a listed number of minutes.")
 	c.do("POST", "/setup/step", url.Values{"after_archive": {"keep"}, "channels": {"auto"}, "reactions": {"file_cabinet"}, "save_file": {"on"}, "notify": {"on"}})
-	c.expect("Try it", "Post a test thread", "Done", `data-flow="simple"`)
+	c.expect("Try it", "Post a test thread", "Finish", `data-flow="simple"`)
 	if strings.Contains(c.body, "Connection ready") {
 		t.Fatal("legacy page")
 	}
