@@ -2,7 +2,9 @@
 
 Design for bitskyai/chatkeeper. Read against tag v0.1.0-rc.7, `origin/main` (7432c35, adds #47 Built-in workflow) and the in-progress workspace-view branch (pipeline card, Recent runs, channel picker). Evidence is the rc.7 acceptance page dumps.
 
-**The product in one sentence:** react to a thread, ChatKeeper saves the whole thread, checks the copy, and deletes the thread from Slack ten minutes later. People who do not want the delete turn it off.
+**The product in one sentence:** react to a thread, ChatKeeper saves the whole thread, checks the copy, and deletes the thread from Slack one minute later. People who do not want a step turn it off.
+
+**Owner decision (defaults):** every feature is on by default: archive, save thread file, notify (📥 reaction), and delete from Slack after 1 minute. Users turn individual features off; the delete delay is adjustable.
 
 **Two things I could not do in this session**
 - **Slack docs were unreachable** (`docs.slack.dev` and `api.slack.com` are blocked by the sandbox). Section 3.1 marks what rests on the repo's own tested help text and on rc7 evidence, and what still needs a live check. PR 1 carries that check.
@@ -39,7 +41,7 @@ Install to a working archive-and-delete in **three minutes or less**, with **two
 ### 2.2 One Rules page per workspace
 The whole configuration is one sentence with inline controls:
 
-> When **[you (@you) ▾]** react with **[🗄️ ▾]** in **[all channels ChatKeeper is in ▾]**, ChatKeeper saves the whole thread to **`~/ChatKeeper/Acme`** and deletes it from Slack after **[10 ▾]** minutes. **[● on]**
+> When **[you (@you) ▾]** react with **[🗄️ ▾]** in **[all channels ChatKeeper is in ▾]**, ChatKeeper saves the whole thread to **`~/ChatKeeper/Acme`** and deletes it from Slack after **[1 ▾]** minute. **[● on]**
 
 - **Who**: "you", "you and these people…" (member picker), or "anyone". With "anyone", a second clause appears: "…and deletes it only when the reaction is from you." Anyone can save; only owners can delete. There is no control that lets anyone delete.
 - **Emoji**: one emoji. The picker opens on click, not inline.
@@ -58,14 +60,14 @@ Below the sentence: **Recent** (the last 20 threads, section 5) and one collapse
 | Channels | every channel the bot is in | same |
 | Delete after archiving | **on** | off |
 | Delete approval | the same reaction, from an owner | separate 🗑️ |
-| Undo window | 10 minutes | 10 minutes (when on) |
+| Undo window | 1 minute (owner can change) | 10 minutes (when on) |
 | Minimum age | none | 24 hours |
 | What is deleted | the whole thread | choice of thread or messages |
 | Other people's messages | deleted when the installer is an admin or owner | off, separate opt-in |
 | Schedule | none; each thread deletes when its own window ends | optional batch every N hours |
 | Archive folder | `<home>/data/<workspace>` named from the Slack team | typed in the wizard |
 | Workspace name | the Slack team name, slugged | typed in the wizard |
-| Save thread file, Notify reply | off | off |
+| Save thread file, Notify (📥 reaction) | **on** (each can be turned off) | off |
 | "Deleting soon" marker | bot adds ⏳ to the first message during the undo window | none |
 
 ### 2.4 What is removed, hidden or moved
@@ -80,7 +82,7 @@ Below the sentence: **Recent** (the last 20 threads, section 5) and one collapse
 | Automatic cleanup schedule | **Removed** from the UI. Still honoured from YAML for existing configs. |
 | Workflow mode picker, Workflow Builder steps, DM confirm, manifest with steps | **Moved** to Settings > Integrations. Rules never mentions plans. |
 | Match any / all | **Hidden.** One emoji by default; "all" stays YAML-only. |
-| Save thread file, export folder, subfolder template, Notify | **More options**. |
+| Save thread file, export folder, subfolder template, Notify | On by default; settings under **More options**. |
 | Move archive | **Moved** to Settings > Advanced. |
 | "Recent capture events" raw log | **Moved** to Logs (already collapsed in the workspace-view PR). |
 | Permission card, "?" popovers | **Kept, collapsed.** The card moves behind "What will ChatKeeper be able to do?" on the connect screen. Popovers stay on the token box only. |
@@ -156,7 +158,7 @@ Kept, with no UI:
 4. **Journal**: every delete is recorded (`cleanup_runs`) and survives a crash.
 5. **Capture suspended and settings re-checked** at the moment of delete (`revalidateDeletion`); any change to the rule calls the delete off.
 6. **Workspace boundary**: the token's team must equal the archive's team.
-7. **Undo window**: 10 minutes. Removing the reaction cancels. So does **Keep in Slack** on the row.
+7. **Undo window**: 1 minute by default (owner can change it). Removing the reaction cancels. So does **Keep in Slack** on the row.
 
 Added, also invisible:
 
@@ -235,7 +237,7 @@ One card per workspace, three parts. This builds on the the workspace-view PR ca
 ```
 Acme                                            ● Working · instant
 When you react with 🗄️ in #general, #team-notes, ChatKeeper saves the
-whole thread and deletes it from Slack after 10 minutes.        [Edit rule]
+whole thread and deletes it from Slack after 1 minute.           [Edit rule]
 
 ⚠ ChatKeeper can't delete in #family: you're not in that channel.   [Fix]
 
@@ -343,7 +345,7 @@ Seven PRs, in order, after the workspace-view PR lands (its `workspace_view.go`,
 trigger:  {reactions: [file_cabinet], match: any, who: owner, owners: [U_INSTALLER]}
 cleanup:  {enabled: true, scope: thread, allow_others: true, min_age_hours: 0, allow_zero_age: true,
            approval: {who: owner, owners: [U_INSTALLER], reactions: [file_cabinet]}}
-workflow: {mode: builtin, delete: {enabled: true, undo_minutes: 10}}
+workflow: {mode: builtin, delete: {enabled: true, undo_minutes: 1}}
 ```
 
 ### Migration
