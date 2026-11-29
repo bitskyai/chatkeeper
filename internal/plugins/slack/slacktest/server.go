@@ -66,7 +66,7 @@ func (s *Server) Hold(method string) (release func()) {
 	return func() { once.Do(func() { close(ch) }) }
 }
 
-// Posts returns chat.postMessage and chat.update calls (Method, Token, Body).
+// Posts returns chat.postMessage, chat.update and reactions.add calls (Method, Token, Body).
 func (s *Server) Posts() []Completion {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -343,7 +343,7 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request) {
 		doc["url"] = "wss://socket.slack.com/socket"
 	case "conversations.members":
 		doc["members"] = []any{"UOWNER", "UBOT"}
-	case "chat.postMessage", "chat.update":
+	case "chat.postMessage", "chat.update", "reactions.add":
 		var body map[string]any
 		if r.Method != "POST" || json.NewDecoder(r.Body).Decode(&body) != nil {
 			doc["ok"] = false

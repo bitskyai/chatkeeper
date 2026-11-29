@@ -116,7 +116,7 @@ func (Plugin) HelpAssets() fs.FS {
 // HelpTopics is the "?" help for every action done on Slack's own pages.
 // Labels in ** match Slack's UI exactly.
 func (Plugin) HelpTopics() []pluginapi.HelpTopic {
-	return []pluginapi.HelpTopic{
+	topics := []pluginapi.HelpTopic{
 		{Key: HelpCreateApp, Title: "Create the Slack app from the manifest", Image: "create_app.png",
 			Alt:  "Slack's Create from a manifest dialog with the manifest editor (1) and the Workspace picker (2) highlighted.",
 			More: []pluginapi.HelpImage{{Image: "create_app_choose.png", Alt: "Slack's Create new app chooser with Paste a manifest highlighted."}},
@@ -301,4 +301,5 @@ func (Plugin) HelpTopics() []pluginapi.HelpTopic {
 				"Open the workflow > **Activity** to see each step. A ChatKeeper error message says what to fix.",
 			}},
 	}
+	return append(topics, builtinHelp...)
 }

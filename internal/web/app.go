@@ -53,6 +53,7 @@ type App struct {
 	cleanupJobs       sync.WaitGroup
 	actionJobs        sync.WaitGroup
 	actionSlots       chan struct{}
+	builtin           *builtinRunner
 	cleanupSettingsMu sync.Mutex
 	mu, authMu        sync.Mutex
 	viewerMu          sync.Mutex
@@ -164,7 +165,7 @@ func NewApp(o Options) (*App, error) {
 		return nil, e
 	}
 	ctx, cancel := context.WithCancel(context.Background())
-	a := &App{opts: o, db: db, ctx: ctx, cancel: cancel, launchToken: o.LaunchToken, attempts: map[string]attempts{}, wizards: map[string]*wizard{}, reports: map[string]*core.CheckReport{}, actionSlots: make(chan struct{}, maxActionJobs)}
+	a := &App{opts: o, db: db, ctx: ctx, cancel: cancel, launchToken: o.LaunchToken, attempts: map[string]attempts{}, wizards: map[string]*wizard{}, reports: map[string]*core.CheckReport{}, actionSlots: make(chan struct{}, maxActionJobs), builtin: newBuiltinRunner()}
 	if o.Mode == "desktop" {
 		_, _ = db.Exec("DELETE FROM sessions; DELETE FROM setup_sessions")
 	}
@@ -175,6 +176,7 @@ func NewApp(o Options) (*App, error) {
 	a.Manager.StateDir = func(id string) string { return filepath.Join(o.Home, "state", "plugins", fileSafe(id)) }
 	a.Manager.Vault = func(id string) pluginapi.Vault { return a.Secrets.Vault(id) }
 	a.protocol = a.newProtocol()
+	a.Manager.OnArchive = func(wid string, k pluginapi.Key) { a.builtin.enqueue(builtinItem{ws: wid, k: k}) }
 	a.Manager.OnCapture = func(wid string, k pluginapi.Key) {
 		_, _ = a.db.Exec("INSERT OR IGNORE INTO events(workspace,channel,root,at) VALUES(?,?,?,?)", wid, k.Channel, k.RootTS, time.Now().Unix())
 	}
@@ -225,8 +227,9 @@ func NewApp(o Options) (*App, error) {
 	_, _ = a.db.Exec("UPDATE cleanup_runs SET status='interrupted' WHERE status='running'")
 	a.maintenanceDone = make(chan struct{})
 	go a.maintain()
-	a.cleanupJobs.Add(1)
+	a.cleanupJobs.Add(2)
 	go func() { defer a.cleanupJobs.Done(); a.scheduleCleanup(a.ctx) }()
+	go func() { defer a.cleanupJobs.Done(); a.reconcileBuiltin(); a.runBuiltin(a.ctx) }()
 	return a, nil
 }
 func (a *App) Close() {

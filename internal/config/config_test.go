@@ -206,3 +206,50 @@ func TestCleanupZeroAgeRequiresExplicitOptIn(t *testing.T) {
 		t.Fatal(e)
 	}
 }
+
+func TestBuiltinWorkflowConfig(t *testing.T) {
+	t.Setenv("FIXTURE_BOT_TOKEN", "xoxb-synthetic")
+	approval := "    cleanup: {enabled: true, approval: {who: owner, owners: [UOWNER], reactions: [wastebasket]}}\n"
+	c, e := load(t, valid, true)
+	if e != nil {
+		t.Fatal(e)
+	}
+	ws := c.Workspaces[0].Workspace
+	if !ws.Builtin() || ws.WorkflowSteps || ws.Workflow.SaveFile.Enabled || ws.Workflow.Notify.Enabled || ws.Workflow.Delete.Enabled || ws.Workflow.SaveFile.Format != "markdown" || ws.Workflow.Delete.Undo != DefaultUndo {
+		t.Fatalf("defaults: %+v", ws.Workflow)
+	}
+	if c, e = load(t, valid+"    workflow_steps: true\n", true); e != nil || c.Workspaces[0].Workspace.Builtin() {
+		t.Fatal("legacy workflow_steps must keep builder mode", e)
+	}
+	full := valid + approval + "    workflow: {mode: builtin, save_file: {enabled: true, format: txt, folder: \"{channel}/{yyyy}\"}, notify: {enabled: true, reaction: inbox_tray}, delete: {enabled: true, undo_minutes: 2.5}}\n"
+	if c, e = load(t, full, true); e != nil {
+		t.Fatal(e)
+	}
+	wf := c.Workspaces[0].Workspace.Workflow
+	if wf.SaveFile.Format != "text" || wf.SaveFile.Folder != "{channel}/{yyyy}" || wf.Notify.Reaction != "inbox_tray" || !wf.Delete.Enabled || wf.Delete.Undo.Seconds() != 150 {
+		t.Fatalf("parsed: %+v", wf)
+	}
+	for name, s := range map[string]string{
+		"bad mode":           valid + "    workflow: {mode: zapier}\n",
+		"mode contradicts":   valid + "    workflow_steps: true\n    workflow: {mode: builtin}\n",
+		"unknown key":        valid + "    workflow: {archive: {}}\n",
+		"bad format":         valid + "    workflow: {save_file: {format: pdf}}\n",
+		"absolute folder":    valid + "    workflow: {save_file: {folder: /etc}}\n",
+		"parent folder":      valid + "    workflow: {save_file: {folder: \"a/../../b\"}}\n",
+		"deep folder":        valid + "    workflow: {save_file: {folder: a/b/c/d/e}}\n",
+		"drive folder":       valid + "    workflow: {save_file: {folder: \"C:/x\"}}\n",
+		"notify is trigger":  valid + "    workflow: {notify: {reaction: white_check_mark}}\n",
+		"notify is approval": valid + approval + "    workflow: {notify: {reaction: wastebasket}}\n",
+		"bad notify name":    valid + "    workflow: {notify: {reaction: \"has space\"}}\n",
+		"reply with delete":  valid + approval + "    workflow: {notify: {enabled: true, reply: true}, delete: {enabled: true}}\n",
+		"undo too long":      valid + "    workflow: {delete: {undo_minutes: 1441}}\n",
+		"undo negative":      valid + "    workflow: {delete: {undo_minutes: -1}}\n",
+		"enabled not bool":   valid + "    workflow: {delete: {enabled: yes}}\n",
+	} {
+		t.Run(name, func(t *testing.T) {
+			if _, e := load(t, s, true); e == nil {
+				t.Fatal("accepted invalid workflow")
+			}
+		})
+	}
+}
