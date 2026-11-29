@@ -15,7 +15,6 @@ import (
 	"github.com/bitskyai/chatkeeper/pkg/pluginapi"
 	"log/slog"
 	"path/filepath"
-	"reflect"
 	"strings"
 	"sync"
 	"time"
@@ -519,23 +518,6 @@ var (
 	errWorkflowChanged = errors.New("workflow settings changed before the delete ran; delete cancelled and checked again under the new settings")
 )
 
-// deleteConfig is the configuration a delete was scheduled under. A delete
-// runs only if the configuration at the moment of deletion is the same.
-type deleteConfig struct {
-	Builtin      bool
-	Workflow     pluginapi.BuiltinWorkflow
-	Trigger      pluginapi.Trigger
-	Cleanup      pluginapi.CleanupPolicy
-	Storage      string
-	ExportDir    string
-	Channels     []string
-	AutoChannels bool
-}
-
-func deleteConfigOf(ws pluginapi.Workspace) deleteConfig {
-	return deleteConfig{ws.Builtin(), ws.Workflow, ws.Trigger, ws.Cleanup, ws.Storage, ws.ExportDir, ws.Channels, ws.AutoChannels}
-}
-
 // deleteStep waits for an owner's approval, holds the undo window, then
 // deletes through every cleanup gate. Removing the approval (or trigger)
 // reaction before the window ends cancels it.
@@ -583,14 +565,13 @@ func (a *App) deleteStep(ctx context.Context, entry config.Entry, k pluginapi.Ke
 		return
 	}
 	// The guard runs with capture suspended, right before the deletion, on
-	// the exact archive the deletion is bound to. The configuration may have
-	// been reloaded since this job started (mode, Delete, owners, gates):
-	// anything changed calls the delete off. The saved file is brought up to
+	// the exact archive the deletion is bound to; deleteArchivedThread has
+	// already called the delete off if any deletion setting changed since
+	// this job started (revalidateDeletion). The saved file is brought up to
 	// that archive first, so what is deleted is what was exported.
-	scheduled := deleteConfigOf(ws)
 	guard := func(locked *pluginapi.Snapshot) error {
 		cur, ok := a.Manager.Entry(ws.ID)
-		if !ok || !reflect.DeepEqual(deleteConfigOf(cur.Workspace), scheduled) || !stepEnabled(cur.Workspace, stepDelete) || !cur.Workspace.Cleanup.Enabled {
+		if !ok {
 			return errWorkflowChanged
 		}
 		if locked == nil || len(locked.Messages) == 0 || !rootMatches(cur, locked.Messages[0]) || !approved(cur.Workspace, locked.Messages[0]) {

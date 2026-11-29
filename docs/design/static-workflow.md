@@ -100,8 +100,13 @@ re-reads the stored, verified snapshot and does the following.
 2. **Save thread file** (#46's `save_thread_file` code). The file goes to
    `<export_dir>/<expanded folder>/<YYYY-MM-DD title> <root>.<ext>`. The
    name is fixed by the first save: later saves (after the root, and so the
-   title, was edited) reuse the recorded path or the thread's existing file,
-   and remove copies an earlier build left under an older title. It is
+   title, was edited) reuse that file. ChatKeeper records every thread file
+   it writes (workspace, export folder, path, channel, root, SHA-256 of the
+   bytes) in its state database and only ever replaces or removes a file it
+   recorded for this very thread whose bytes are unchanged. A name taken by
+   any other file (another channel's thread at the same timestamp, the
+   user's notes, an export the user edited) is left alone, logged when it
+   was an edited export, and the new file gets ` (2)`, ` (3)`, … It is
    written through `os.Root` with `O_EXCL|O_NOFOLLOW` and a temp file plus
    rename, and each template segment is passed through `fileSafe`. The step is
    **idempotent**: the file name depends only on the thread, and the step

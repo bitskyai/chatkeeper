@@ -1,7 +1,6 @@
 package web
 
 import (
-	"bytes"
 	"context"
 	"crypto/rand"
 	"encoding/hex"
@@ -20,7 +19,6 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
-	"reflect"
 	"regexp"
 	"slices"
 	"strings"
@@ -314,9 +312,12 @@ type savedFile struct {
 // and writes it to sub (already sanitised, relative) inside the export
 // folder. Both workflow modes use it. The name is fixed by the first save,
 // "YYYY-MM-DD title ROOT_TS.ext": saving again (after the root was edited,
-// say) replaces that same file. prev is the path saved before, if known;
-// otherwise the folder is searched for the thread's earlier file. Earlier
-// copies of the same thread under other titles are removed.
+// say) replaces that same file. prev is the path saved before, if known.
+//
+// Only files ChatKeeper recorded as this thread's export, still unchanged on
+// disk, are replaced or removed (see export_files.go): a name taken by any
+// other file gets " (n)" added instead, and earlier copies of this thread
+// under other titles are removed only while unchanged.
 func (a *App) saveThreadFile(ws pluginapi.Workspace, t export.Thread, format, sub, prev string) (savedFile, error) {
 	ext := map[string]string{"": ".json", pluginapi.FormatJSON: ".json", pluginapi.FormatMarkdown: ".md", pluginapi.FormatText: ".txt"}[format]
 	if ext == "" {
@@ -324,64 +325,56 @@ func (a *App) saveThreadFile(ws pluginapi.Workspace, t export.Thread, format, su
 	}
 	render := map[string]func(export.Thread) string{".json": export.Thread.JSON, ".md": export.Thread.Markdown, ".txt": export.Thread.Text}[ext]
 	data := []byte(render(t))
+	failed := errors.New("the thread is archived, but ChatKeeper could not write the file; check the export folder in Settings > Workflow")
 	dir := a.exportDir(ws)
-	name := suggestedName(t) + " " + fileSafe(t.RootTS) + ext
-	earlier := threadFiles(dir, sub, t, ext)
-	if prev != "" && filepath.Dir(prev) == filepath.Join(dir, sub) && slices.Contains(earlier, filepath.Base(prev)) {
-		name = filepath.Base(prev)
-	} else if len(earlier) > 0 {
-		name = earlier[0]
+	k := pluginapi.Key{Channel: t.Channel, RootTS: t.RootTS}
+	if e := os.MkdirAll(dir, 0o700); e != nil {
+		return savedFile{}, failed
 	}
-	path, e := writeFile(dir, filepath.Join(sub, name), data)
-	if e != nil {
-		return savedFile{}, errors.New("the thread is archived, but ChatKeeper could not write the file; check the export folder in Settings > Workflow")
-	}
-	if root, e := os.OpenRoot(dir); e == nil {
-		for _, old := range earlier {
-			// Only a copy of this very thread: it names its channel too.
-			if b, e := root.ReadFile(filepath.Join(sub, old)); old != name && e == nil && bytes.Contains(b, []byte(t.Channel)) {
-				_ = root.Remove(filepath.Join(sub, old))
-			}
-		}
-		_ = root.Close()
-	}
-	return savedFile{Path: path, Name: name, Bytes: len(data)}, nil
-}
-
-// threadFiles lists, oldest name first, the regular files in sub that an
-// earlier save of t wrote: same date prefix, same " ROOT_TS.ext" suffix.
-func threadFiles(dir, sub string, t export.Thread, ext string) []string {
 	root, e := os.OpenRoot(dir)
 	if e != nil {
-		return nil
+		return savedFile{}, failed
 	}
 	defer root.Close()
-	folder := sub
-	if folder == "" {
-		folder = "."
-	}
-	f, e := root.Open(folder)
-	if e != nil {
-		return nil
-	}
-	entries, e := f.ReadDir(-1)
-	_ = f.Close()
-	if e != nil {
-		return nil
-	}
-	prefix, suffix := "", " "+fileSafe(t.RootTS)+ext
-	if len(t.Messages) > 0 && len(t.Messages[0].Time) >= 10 {
-		prefix = t.Messages[0].Time[:10] + " "
-	}
-	out := []string{}
-	for _, en := range entries {
-		n := en.Name()
-		if en.Type().IsRegular() && strings.HasPrefix(n, prefix) && strings.HasSuffix(n, suffix) && !strings.HasPrefix(n, ".") {
-			out = append(out, n)
+	if sub != "" && filepath.Clean(sub) != "." {
+		if e := root.MkdirAll(sub, 0o700); e != nil {
+			return savedFile{}, failed
 		}
 	}
-	slices.Sort(out)
-	return out
+	own := a.ownExports(root, ws.ID, dir, sub, ext, k)
+	rel := ""
+	if prev != "" {
+		if r, e := filepath.Rel(dir, prev); e == nil && slices.Contains(own, r) {
+			rel = r
+		}
+	}
+	if rel == "" && len(own) > 0 {
+		rel = own[0]
+	}
+	if rel == "" {
+		if rel, e = freeName(root, sub, suggestedName(t), " "+fileSafe(t.RootTS)+ext); e != nil {
+			return savedFile{}, failed
+		}
+	}
+	path, e := writeFile(dir, rel, data)
+	if e != nil {
+		return savedFile{}, failed
+	}
+	if e := a.recordExport(ws.ID, dir, rel, k, digest(data)); e != nil {
+		slog.Warn("thread file written but not recorded; ChatKeeper will not replace or remove it", "workspace", ws.ID, "channel", k.Channel, "root", k.RootTS)
+	}
+	for _, old := range own {
+		if old == rel {
+			continue
+		}
+		// Hash again right before removing: never remove a file edited since.
+		if h, ok := regularHash(root, old); ok && slices.ContainsFunc(a.exportRecords(ws.ID, dir, k), func(r exportRecord) bool { return r.rel == old && r.sha == h }) {
+			if root.Remove(old) == nil {
+				a.forgetExport(ws.ID, dir, old)
+			}
+		}
+	}
+	return savedFile{Path: path, Name: filepath.Base(rel), Bytes: len(data)}, nil
 }
 
 var unsafeName = regexp.MustCompile(`[^A-Za-z0-9._ -]+`)
@@ -510,16 +503,13 @@ func (a *App) deleteAction(ctx context.Context, entry config.Entry, req pluginap
 	if e := requireReadable(ctx, ws, req); e != nil {
 		return pluginapi.ActionResult{}, e
 	}
-	// The settings may have been reloaded while the person confirmed: the
-	// delete runs only if this workspace still uses workflow-builder steps
-	// with the same cleanup owners.
-	outputs, e := a.deleteArchivedThread(ctx, entry, k, "Workflow step", func(*pluginapi.Snapshot) error {
-		cur, ok := a.Manager.Entry(ws.ID)
-		if !ok || cur.Workspace.Builtin() || !cur.Workspace.Cleanup.Enabled || !reflect.DeepEqual(cur.Workspace.CleanupApproval(), approval) {
-			return errors.New("the workflow settings changed; nothing deleted, run the workflow again")
-		}
-		return nil
-	})
+	// The settings may have been reloaded while the person confirmed:
+	// deleteArchivedThread revalidates every deletion setting against entry
+	// right before deleting.
+	outputs, e := a.deleteArchivedThread(ctx, entry, k, "Workflow step", nil)
+	if errors.Is(e, errWorkflowChanged) {
+		return pluginapi.ActionResult{}, errors.New("the workflow settings changed; nothing deleted, run the workflow again")
+	}
 	if e != nil {
 		return pluginapi.ActionResult{}, e
 	}
@@ -533,7 +523,9 @@ func (a *App) deleteAction(ctx context.Context, entry config.Entry, req pluginap
 // every cleanup gate: cleanup enabled, one cleanup at a time, capture
 // suspended, archive complete with the owner's approval on the root, minimum
 // age, and a delete bound to its preview. Callers authorize the request
-// first. label prefixes the cleanup log entries. Outputs are status
+// first. entry is the configuration the request was authorized under: right
+// before deleting, revalidateDeletion calls the delete off (errWorkflowChanged)
+// if any deletion setting differs now. label prefixes the cleanup log entries. Outputs are status
 // (deleted, cleaned or deferred), deleted_count and archive_link; deferred
 // also sets eligible (RFC 3339) when known. guard, when set, runs with
 // capture suspended right before anything is deleted, on the archived
@@ -591,6 +583,10 @@ func (a *App) deleteArchivedThread(ctx context.Context, entry config.Entry, k pl
 	case "dry-run":
 	default:
 		return nil, threadError(thread)
+	}
+	if e := a.revalidateDeletion(ws); e != nil {
+		report.Reason = label + ": not deleted: " + errText(e)
+		return nil, e
 	}
 	if guard != nil {
 		if e := guard(snap); e != nil {

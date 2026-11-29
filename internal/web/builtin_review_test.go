@@ -118,7 +118,14 @@ func TestBuiltinSaveStableName(t *testing.T) {
 	path, proof := r.Steps[stepSave].Path, r.Steps[stepSave].Proof
 	legacy := filepath.Join(filepath.Dir(path), "2001-09-09 Older title "+builtinRoot+".md")
 	other := filepath.Join(filepath.Dir(path), "2001-09-09 Other channel "+builtinRoot+".md")
+	// legacy is an unchanged earlier copy ChatKeeper recorded as its own;
+	// notes merely names the channel and is the user's.
+	notes := filepath.Join(filepath.Dir(path), "2001-09-09 My notes "+builtinRoot+".md")
 	_ = os.WriteFile(legacy, []byte("# Older title\nCFIXTURE "+builtinRoot), 0600)
+	if e := f.a.recordExport("fixture", f.workspace().ExportDir, filepath.Base(legacy), builtinKey, digest([]byte("# Older title\nCFIXTURE "+builtinRoot))); e != nil {
+		t.Fatal(e)
+	}
+	_ = os.WriteFile(notes, []byte("notes on CFIXTURE "+builtinRoot), 0600)
 	_ = os.WriteFile(other, []byte("# Other\nCOTHER "+builtinRoot), 0600)
 	f.mu.Lock()
 	f.text = "Renamed release\nsecond line"
@@ -141,7 +148,10 @@ func TestBuiltinSaveStableName(t *testing.T) {
 	if _, e := os.Stat(other); e != nil {
 		t.Fatal("another channel's file removed", e)
 	}
-	if files := f.exports(); len(files) != 2 {
+	if _, e := os.Stat(notes); e != nil {
+		t.Fatal("user notes naming the channel removed", e)
+	}
+	if files := f.exports(); len(files) != 3 {
 		t.Fatal("export files", files)
 	}
 }
