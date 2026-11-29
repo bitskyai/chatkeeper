@@ -114,6 +114,9 @@ type stepState struct {
 	Marked bool `json:"marked,omitempty"`
 	// Released: a person let this delete through the brake.
 	Released bool `json:"released,omitempty"`
+	// Epoch is the delete epoch the delete was scheduled under; it only
+	// runs in that epoch.
+	Epoch string `json:"epoch,omitempty"`
 }
 
 type runState struct {
@@ -159,12 +162,31 @@ func (a *App) loadRun(ws string, k pluginapi.Key) (*runState, error) {
 }
 
 func (a *App) saveRun(ws string, k pluginapi.Key, r *runState, now time.Time) error {
+	return a.saveRunTx(ws, k, r, now, false)
+}
+
+// saveRunTx saves r and, when dropBaseline is set, removes k's baseline row
+// in the same transaction: the baseline is only forgotten once the run
+// state that acts on it (a kept delete above all) is stored.
+func (a *App) saveRunTx(ws string, k pluginapi.Key, r *runState, now time.Time, dropBaseline bool) error {
 	b, e := json.Marshal(r)
 	if e != nil {
 		return e
 	}
-	_, e = a.db.Exec("INSERT INTO builtin_workflow_runs(workspace,channel,root,state,due,created,updated) VALUES(?,?,?,?,?,?,?) ON CONFLICT(workspace,channel,root) DO UPDATE SET state=excluded.state,due=excluded.due,updated=excluded.updated", ws, k.Channel, k.RootTS, string(b), r.due(), now.Unix(), now.Unix())
-	return e
+	tx, e := a.db.Begin()
+	if e != nil {
+		return e
+	}
+	defer func() { _ = tx.Rollback() }()
+	if _, e = tx.Exec("INSERT INTO builtin_workflow_runs(workspace,channel,root,state,due,created,updated) VALUES(?,?,?,?,?,?,?) ON CONFLICT(workspace,channel,root) DO UPDATE SET state=excluded.state,due=excluded.due,updated=excluded.updated", ws, k.Channel, k.RootTS, string(b), r.due(), now.Unix(), now.Unix()); e != nil {
+		return e
+	}
+	if dropBaseline {
+		if _, e = tx.Exec("DELETE FROM delete_baseline WHERE workspace=? AND channel=? AND root=?", ws, k.Channel, k.RootTS); e != nil {
+			return e
+		}
+	}
+	return tx.Commit()
 }
 
 // stepEnabled reports which optional steps run for ws.
@@ -191,8 +213,22 @@ func (a *App) builtinReconcile(ctx context.Context, entry config.Entry) error {
 	now := a.builtin.now()
 	// Start (or keep) the delete epoch before reading the archive, so a
 	// thread is either listed below or recorded by the baseline.
-	if e := a.syncEpoch(ws); e != nil {
+	ep, on, e := a.syncEpoch(ws)
+	if e != nil {
 		return e
+	}
+	// Deletes still pending from an older epoch, or with Delete off, are
+	// called off: they were approved under another rule.
+	switch {
+	case !on:
+		if e := a.cancelPendingDeletes(ctx, entry, "", false, keptOff); e != nil {
+			return e
+		}
+	case a.sweptEpoch[ws.ID] != ep.id:
+		if e := a.cancelPendingDeletes(ctx, entry, ep.id, true, keptRule); e != nil {
+			return e
+		}
+		a.sweptEpoch[ws.ID] = ep.id
 	}
 	newly := []string{}
 	for _, step := range builtinSteps {
@@ -244,6 +280,48 @@ func (a *App) builtinReconcile(ctx context.Context, entry config.Entry) error {
 		}
 	}
 	slog.Info("built-in workflow steps turned on; existing threads skipped", "workspace", ws.ID, "steps", strings.Join(newly, ","), "threads", len(keys))
+	return nil
+}
+
+// cancelPendingDeletes keeps every pending delete of entry's workspace (only
+// those scheduled under another epoch than epoch when older is set) and
+// removes their undo-window markers. The caller holds builtin.mu.
+func (a *App) cancelPendingDeletes(ctx context.Context, entry config.Entry, epoch string, older bool, reason string) error {
+	wid := entry.Workspace.ID
+	q := "SELECT channel,root FROM builtin_workflow_runs WHERE workspace=? AND (" + pendingDelete + " OR coalesce(json_extract(state,'$.steps.delete.marked'),0)<>0)"
+	args := []any{wid}
+	if older {
+		q += " AND coalesce(json_extract(state,'$.steps.delete.epoch'),'')<>?"
+		args = append(args, epoch)
+	}
+	rows, e := a.db.Query(q, args...)
+	if e != nil {
+		return e
+	}
+	keys := []pluginapi.Key{}
+	for rows.Next() {
+		var k pluginapi.Key
+		if rows.Scan(&k.Channel, &k.RootTS) == nil {
+			keys = append(keys, k)
+		}
+	}
+	_ = rows.Close()
+	now := a.builtin.now()
+	for _, k := range keys {
+		run, e := a.loadRun(wid, k)
+		if e != nil || run == nil || run.Steps[stepDelete] == nil {
+			continue
+		}
+		s := run.Steps[stepDelete]
+		a.setMarker(ctx, entry, k, s, false)
+		if s.Status == statusScheduled || s.Status == statusHeld || s.Status == statusFailed && !s.Final {
+			*s = stepState{Status: statusSkipped, Error: reason, At: now.Unix()}
+		}
+		if e := a.saveRun(wid, k, run, now); e != nil {
+			return e
+		}
+		logStep(wid, k, stepDelete, s)
+	}
 	return nil
 }
 
@@ -427,11 +505,11 @@ func (a *App) builtinProcess(ctx context.Context, it builtinItem) {
 		return
 	}
 	ws, k := entry.Workspace, it.k
-	if !anyStep(ws) {
-		return
-	}
 	if e := a.builtinReconcile(ctx, entry); e != nil {
 		slog.Warn("built-in workflow baseline failed", "workspace", ws.ID, "error", errText(e))
+		return
+	}
+	if !anyStep(ws) {
 		return
 	}
 	snap, e := readSnapshot(ctx, ws, k)
@@ -447,8 +525,20 @@ func (a *App) builtinProcess(ctx context.Context, it builtinItem) {
 	matched := threadMatches(entry, snap.Messages)
 	// Gate 8: a thread first archived from a channel not yet read under
 	// the current rule, and already approved, was marked before delete was
-	// turned on. Save it, never delete it (nor notify about it).
-	if stepEnabled(ws, stepDelete) && a.takeBaseline(ws.ID, k) && matched && approved(ws, snap.Messages) {
+	// turned on. Save it, never delete it (nor notify about it). The
+	// baseline row goes only with the run state saved below, and stays
+	// while the archive has gaps: a message read later may carry an old
+	// reaction.
+	base := false
+	if stepEnabled(ws, stepDelete) {
+		if base, e = a.hasBaseline(ws.ID, k); e != nil {
+			slog.Warn("delete baseline unreadable", "workspace", ws.ID, "error", errText(e))
+			return
+		}
+	}
+	kept := base && matched && approved(ws, snap.Messages)
+	drop := base && (kept || len(snap.Manifest.Gaps) == 0)
+	if kept {
 		if run == nil {
 			run = &runState{Steps: map[string]*stepState{}}
 		}
@@ -463,17 +553,19 @@ func (a *App) builtinProcess(ctx context.Context, it builtinItem) {
 			run.Steps[stepNotify] = &stepState{Status: statusSkipped, Error: keptBefore, At: now.Unix()}
 		}
 	}
-	if run == nil {
-		if !matched {
+	if run == nil || run.Steps[stepDelete] != nil && run.Steps[stepDelete].Status == statusDone {
+		if run == nil && matched {
+			run = &runState{Steps: map[string]*stepState{}}
+		} else {
+			// Nothing to do: nothing to keep either.
+			if drop {
+				_, _ = a.db.Exec("DELETE FROM delete_baseline WHERE workspace=? AND channel=? AND root=?", ws.ID, k.Channel, k.RootTS)
+			}
 			return
 		}
-		run = &runState{Steps: map[string]*stepState{}}
-	}
-	if d := run.Steps[stepDelete]; d != nil && d.Status == statusDone {
-		return
 	}
 	defer func() {
-		if e := a.saveRun(ws.ID, k, run, now); e != nil {
+		if e := a.saveRunTx(ws.ID, k, run, now, drop); e != nil {
 			slog.Warn("built-in workflow state not saved", "workspace", ws.ID, "error", errText(e))
 		}
 	}()
@@ -605,6 +697,15 @@ func (a *App) deleteStep(ctx context.Context, entry config.Entry, k pluginapi.Ke
 		off(statusWaiting, "waiting for a cleanup owner's delete-approval reaction")
 		return
 	case s.Status == statusWaiting || s.Status == statusPending:
+		ep, on, e := a.syncEpoch(ws)
+		if e == nil && !on {
+			e = errWorkflowChanged
+		}
+		if e != nil {
+			fail(s, e, now)
+			return
+		}
+		s.Epoch = ep.id
 		queued, e := a.queuedDeletes(ws.ID, k)
 		if e != nil {
 			fail(s, e, now)
@@ -658,6 +759,11 @@ func (a *App) deleteStep(ctx context.Context, entry config.Entry, k pluginapi.Ke
 		}
 		if locked == nil || len(locked.Messages) == 0 || !threadMatches(cur, locked.Messages) || !approved(cur.Workspace, locked.Messages) {
 			return errDeleteCancelled
+		}
+		// The due refresh above may have started a new epoch or put the
+		// thread in the baseline: check again, under the epoch lock.
+		if e := a.deleteAllowedNow(cur.Workspace, k, s.Epoch); e != nil {
+			return e
 		}
 		if !stepEnabled(cur.Workspace, stepSave) {
 			return nil

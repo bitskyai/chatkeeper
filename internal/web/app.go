@@ -55,7 +55,10 @@ type App struct {
 	actionSlots      chan struct{}
 	builtin          *builtinRunner
 	// epochMu serialises the delete baseline (delete_safety.go).
-	epochMu           sync.Mutex
+	epochMu sync.Mutex
+	// sweptEpoch is the delete epoch whose older pending deletes were
+	// last called off, per workspace (builtin.mu).
+	sweptEpoch        map[string]string
 	cleanupSettingsMu sync.Mutex
 	mu, authMu        sync.Mutex
 	viewerMu          sync.Mutex
@@ -171,7 +174,7 @@ func NewApp(o Options) (*App, error) {
 		return nil, e
 	}
 	ctx, cancel := context.WithCancel(context.Background())
-	a := &App{opts: o, db: db, ctx: ctx, cancel: cancel, launchToken: o.LaunchToken, attempts: map[string]attempts{}, wizards: map[string]*wizard{}, reports: map[string]*core.CheckReport{}, actionSlots: make(chan struct{}, maxActionJobs), builtin: newBuiltinRunner()}
+	a := &App{opts: o, db: db, ctx: ctx, cancel: cancel, launchToken: o.LaunchToken, attempts: map[string]attempts{}, wizards: map[string]*wizard{}, reports: map[string]*core.CheckReport{}, actionSlots: make(chan struct{}, maxActionJobs), builtin: newBuiltinRunner(), sweptEpoch: map[string]string{}}
 	if o.Mode == "desktop" {
 		_, _ = db.Exec("DELETE FROM sessions; DELETE FROM setup_sessions")
 	}
@@ -187,6 +190,7 @@ func NewApp(o Options) (*App, error) {
 		a.builtin.enqueue(builtinItem{ws: wid, k: k})
 	}
 	a.Manager.OnScanned = a.deleteScanned
+	a.Manager.OnView = a.deleteView
 	a.Manager.OnCapture = func(wid string, k pluginapi.Key) {
 		_, _ = a.db.Exec("INSERT OR IGNORE INTO events(workspace,channel,root,at) VALUES(?,?,?,?)", wid, k.Channel, k.RootTS, time.Now().Unix())
 	}

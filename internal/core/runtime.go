@@ -27,9 +27,14 @@ type Runtime struct {
 	OnCapture func(pluginapi.Key)
 	OnArchive func(pluginapi.Key)
 	// OnScanned runs on the capture goroutine after a channel was read
-	// completely (history from the start, every candidate stored, no read
-	// failure); "" means the session cannot read history at all.
-	OnScanned                         func(channel string)
+	// completely under view (history from the start, every candidate
+	// stored with no gaps, no read failure); "" means the session cannot
+	// read history at all.
+	OnScanned func(channel, view string)
+	// OnView runs on the capture goroutine when the runtime starts and
+	// before each scan archives anything, with the reactions this session
+	// can see: ViewRoots or ViewThreads.
+	OnView                            func(view string)
 	Workspace                         pluginapi.Workspace
 	Plugin                            pluginapi.Plugin
 	Env                               pluginapi.Env
@@ -283,6 +288,28 @@ func (r *Runtime) captureWith(ctx context.Context, s pluginapi.Session, k plugin
 	}
 	return changed, nil
 }
+
+// Capture views: which reactions can archive a thread.
+const (
+	// ViewRoots: polling sees reactions on first messages only.
+	ViewRoots = "roots"
+	// ViewThreads: live events also archive on reactions to replies.
+	ViewThreads = "threads"
+)
+
+func viewOf(caps pluginapi.Capabilities) string {
+	if caps.Realtime {
+		return ViewThreads
+	}
+	return ViewRoots
+}
+
+func (r *Runtime) noteView(caps pluginapi.Capabilities) {
+	if r.OnView != nil {
+		r.OnView(viewOf(caps))
+	}
+}
+
 func fatal(e error) bool { return errors.Is(e, ErrPanic) || errors.Is(e, ErrTimeout) }
 func (r *Runtime) Backfill(ctx context.Context, s pluginapi.Session) (int, error) {
 	return r.backfill(ctx, s, nil)
@@ -298,10 +325,11 @@ func (r *Runtime) backfill(ctx context.Context, s pluginapi.Session, trace *Chec
 	if e != nil {
 		return 0, e
 	}
+	r.noteView(caps)
 	if !caps.ReadHistory {
 		// Nothing older can be read, so nothing older can match later.
 		if r.OnScanned != nil {
-			r.OnScanned("")
+			r.OnScanned("", viewOf(caps))
 		}
 		return 0, nil
 	}
@@ -484,10 +512,19 @@ func (r *Runtime) backfill(ctx context.Context, s pluginapi.Session, trace *Chec
 				changed++
 			}
 		}
-		// The whole channel was read and every candidate stored: tell the
-		// host, which uses it to tell reactions made before a rule from new ones.
-		if !chErr && oldest == "" && (full || !caps.Realtime || !replyInspector) && r.OnScanned != nil {
-			r.OnScanned(channel)
+		// The whole channel was read and every candidate stored whole: tell
+		// the host, which uses it to tell reactions made before a rule from
+		// new ones. A thread with gaps may hide an old reaction on a message
+		// not read yet, so its channel stays unarmed until it is repaired.
+		gapped := false
+		for k, gaps := range r.gaps {
+			if k.Channel == channel && len(gaps) > 0 {
+				gapped = true
+				break
+			}
+		}
+		if !chErr && !gapped && oldest == "" && (full || !caps.Realtime || !replyInspector) && r.OnScanned != nil {
+			r.OnScanned(channel, viewOf(caps))
 		}
 	}
 	if err := ctx.Err(); err != nil {
@@ -585,6 +622,7 @@ func (r *Runtime) runOnce(ctx context.Context) error {
 	r.mu.Lock()
 	r.health.Realtime = caps.Realtime
 	r.mu.Unlock()
+	r.noteView(caps)
 	r.state("running", "")
 	realtime := make(chan error, 1)
 	if caps.Realtime {

@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/bitskyai/chatkeeper/internal/core"
 	"github.com/bitskyai/chatkeeper/pkg/pluginapi"
 )
 
@@ -79,19 +80,19 @@ func TestBuiltinBaselineInitialScan(t *testing.T) {
 func TestDeleteEpochRuleChange(t *testing.T) {
 	f := newBuiltinFixture(t, `{delete: {enabled: true, undo_minutes: 0}}`)
 	ws := f.workspace()
-	if e := f.a.syncEpoch(ws); e != nil {
+	if _, _, e := f.a.syncEpoch(ws); e != nil {
 		t.Fatal(e)
 	}
-	f.a.deleteScanned(ws, "CFIXTURE")
+	f.a.deleteScanned(ws, "CFIXTURE", core.ViewThreads)
 	f.a.deleteArchived("fixture", builtinKey)
-	if f.a.takeBaseline("fixture", builtinKey) {
+	if base, _ := f.a.hasBaseline("fixture", builtinKey); base {
 		t.Fatal("an armed channel recorded a baseline")
 	}
 	changed := ws
 	approval := *ws.Cleanup.Approval
 	approval.Reactions = []string{"x"}
 	changed.Cleanup.Approval = &approval
-	if e := f.a.syncEpoch(changed); e != nil {
+	if _, _, e := f.a.syncEpoch(changed); e != nil {
 		t.Fatal(e)
 	}
 	var armed int
@@ -100,7 +101,7 @@ func TestDeleteEpochRuleChange(t *testing.T) {
 		t.Fatal("a rule change kept channels armed")
 	}
 	// A runtime still running the old rule arms nothing.
-	f.a.deleteScanned(changed, "CFIXTURE")
+	f.a.deleteScanned(changed, "CFIXTURE", core.ViewThreads)
 	_ = f.a.db.QueryRow("SELECT count(*) FROM delete_armed WHERE workspace='fixture'").Scan(&armed)
 	if armed != 0 {
 		t.Fatal("a scan under another rule armed the channel")
@@ -108,7 +109,7 @@ func TestDeleteEpochRuleChange(t *testing.T) {
 	// Turning Delete off drops the epoch.
 	off := ws
 	off.Workflow.Delete.Enabled = false
-	if e := f.a.syncEpoch(off); e != nil {
+	if _, _, e := f.a.syncEpoch(off); e != nil {
 		t.Fatal(e)
 	}
 	var n int

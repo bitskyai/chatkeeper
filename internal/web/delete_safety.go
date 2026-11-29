@@ -2,6 +2,7 @@ package web
 
 import (
 	"context"
+	"crypto/rand"
 	"crypto/sha256"
 	"database/sql"
 	"encoding/hex"
@@ -34,6 +35,8 @@ const (
 	keptBefore = "kept: reacted before delete was turned on"
 	keptAll    = "kept: you chose Keep them all"
 	keptOne    = "kept: you chose to keep it"
+	keptRule   = "kept: the delete rule or capture mode changed before it was deleted"
+	keptOff    = "kept: Delete was turned off before it was deleted"
 	// minAgeWait marks a delete waiting for the legacy minimum age; those
 	// are not part of the brake's queue.
 	minAgeWait = "waiting for the cleanup minimum age"
@@ -51,54 +54,73 @@ func epochSignature(ws pluginapi.Workspace) string {
 	return hex.EncodeToString(h[:])
 }
 
-// syncEpochLocked makes the stored epoch match ws and reports whether every
-// channel is armed. ok is false when Delete is off (the epoch is dropped).
-// The caller holds epochMu.
-func (a *App) syncEpochLocked(ws pluginapi.Workspace) (allArmed, ok bool, err error) {
+// epochState is the stored delete epoch of a workspace. id changes with
+// every new epoch, so a delete scheduled under an older one is recognised;
+// view is the capture view (core.ViewRoots or core.ViewThreads) channels were
+// armed under.
+type epochState struct {
+	id, view string
+	all      bool
+}
+
+func newEpochID() string {
+	b := make([]byte, 12)
+	_, _ = rand.Read(b)
+	return hex.EncodeToString(b)
+}
+
+// startEpochLocked starts a new epoch for ws: every channel is unarmed.
+func (a *App) startEpochLocked(wid, sig, view string) (epochState, error) {
+	ep := epochState{id: newEpochID(), view: view}
+	if _, e := a.db.Exec("DELETE FROM delete_armed WHERE workspace=?", wid); e != nil {
+		return epochState{}, e
+	}
+	_, e := a.db.Exec(`INSERT INTO delete_epochs(workspace,signature,since,all_armed,id,view) VALUES(?,?,?,0,?,?)
+		ON CONFLICT(workspace) DO UPDATE SET signature=excluded.signature, since=excluded.since, all_armed=0, id=excluded.id, view=excluded.view`,
+		wid, sig, a.builtin.now().Unix(), ep.id, view)
+	return ep, e
+}
+
+// syncEpochLocked makes the stored epoch match ws and returns it. on is
+// false when Delete is off (the epoch is dropped). The caller holds epochMu.
+func (a *App) syncEpochLocked(ws pluginapi.Workspace) (ep epochState, on bool, err error) {
 	if !stepEnabled(ws, stepDelete) {
 		if _, e := a.db.Exec("DELETE FROM delete_epochs WHERE workspace=?", ws.ID); e != nil {
-			return false, false, e
+			return ep, false, e
 		}
 		_, e := a.db.Exec("DELETE FROM delete_armed WHERE workspace=?", ws.ID)
-		return false, false, e
+		return ep, false, e
 	}
-	sig, now := epochSignature(ws), a.builtin.now().Unix()
+	sig := epochSignature(ws)
 	var cur string
-	e := a.db.QueryRow("SELECT signature, all_armed FROM delete_epochs WHERE workspace=?", ws.ID).Scan(&cur, &allArmed)
+	e := a.db.QueryRow("SELECT signature, all_armed, id, view FROM delete_epochs WHERE workspace=?", ws.ID).Scan(&cur, &ep.all, &ep.id, &ep.view)
 	switch {
 	case errors.Is(e, sql.ErrNoRows):
-		if _, e = a.db.Exec("DELETE FROM delete_armed WHERE workspace=?", ws.ID); e != nil {
-			return false, false, e
-		}
-		_, e = a.db.Exec("INSERT INTO delete_epochs(workspace,signature,since,all_armed) VALUES(?,?,?,0)", ws.ID, sig, now)
+		ep, e = a.startEpochLocked(ws.ID, sig, "")
 		if e == nil {
 			slog.Info("delete turned on; threads marked earlier are kept", "workspace", ws.ID)
 		}
-		return false, e == nil, e
+		return ep, e == nil, e
 	case e != nil:
-		return false, false, e
+		return ep, false, e
 	case cur == "":
 		// Deleting before upgrade: adopt the current rule, stay armed.
 		_, e = a.db.Exec("UPDATE delete_epochs SET signature=? WHERE workspace=?", sig, ws.ID)
-		return allArmed, e == nil, e
+		return ep, e == nil, e
 	case cur != sig:
-		if _, e = a.db.Exec("UPDATE delete_epochs SET signature=?, since=?, all_armed=0 WHERE workspace=?", sig, now, ws.ID); e != nil {
-			return false, false, e
-		}
-		_, e = a.db.Exec("DELETE FROM delete_armed WHERE workspace=?", ws.ID)
+		ep, e = a.startEpochLocked(ws.ID, sig, ep.view)
 		if e == nil {
 			slog.Info("delete rule changed; threads marked earlier are kept", "workspace", ws.ID)
 		}
-		return false, e == nil, e
+		return ep, e == nil, e
 	}
-	return allArmed, true, nil
+	return ep, true, nil
 }
 
-func (a *App) syncEpoch(ws pluginapi.Workspace) error {
+func (a *App) syncEpoch(ws pluginapi.Workspace) (epochState, bool, error) {
 	a.epochMu.Lock()
 	defer a.epochMu.Unlock()
-	_, _, e := a.syncEpochLocked(ws)
-	return e
+	return a.syncEpochLocked(ws)
 }
 
 // deleteArchived runs on the capture goroutine after every archive save,
@@ -111,16 +133,15 @@ func (a *App) deleteArchived(wid string, k pluginapi.Key) {
 	}
 	a.epochMu.Lock()
 	defer a.epochMu.Unlock()
-	all, on, e := a.syncEpochLocked(entry.Workspace)
+	ep, on, e := a.syncEpochLocked(entry.Workspace)
 	if e != nil {
 		slog.Warn("delete baseline unavailable", "workspace", wid, "error", errText(e))
 		return
 	}
-	if !on || all {
+	if !on || ep.all {
 		return
 	}
-	var n int
-	if e = a.db.QueryRow("SELECT count(*) FROM delete_armed WHERE workspace=? AND channel=?", wid, k.Channel).Scan(&n); e == nil && n > 0 {
+	if armed, e := a.armedLocked(wid, k.Channel); e == nil && armed {
 		return
 	}
 	if _, e = a.db.Exec("INSERT OR IGNORE INTO delete_baseline(workspace,channel,root,at) VALUES(?,?,?,?)", wid, k.Channel, k.RootTS, a.builtin.now().Unix()); e != nil {
@@ -128,19 +149,74 @@ func (a *App) deleteArchived(wid string, k pluginapi.Key) {
 	}
 }
 
-// deleteScanned arms channel once capture under the current rule read it
-// completely; "" arms every channel. A runtime still running an older rule
-// arms nothing.
-func (a *App) deleteScanned(ws pluginapi.Workspace, channel string) {
+func (a *App) armedLocked(wid, channel string) (bool, error) {
+	var n int
+	e := a.db.QueryRow("SELECT count(*) FROM delete_armed WHERE workspace=? AND channel=?", wid, channel).Scan(&n)
+	return n > 0, e
+}
+
+// Capture views and arming. A scan can only tell old reactions from new ones
+// among the reactions it can see. Polling (core.ViewRoots) sees reactions on
+// first messages only; live events (core.ViewThreads) also archive threads
+// on reactions to replies. When the Delete step counts reactions anywhere in
+// the thread (in_thread), a channel armed by a polling scan never had its
+// replies' reactions looked at, so switching to live events would let a
+// reply reaction made before Delete was turned on delete an old thread.
+// Reaction timestamps are not available from every platform, so instead the
+// epoch is tied to the view its channels were armed under: when the view
+// changes, a new epoch starts, every channel is unarmed, and the next
+// complete scan under the new view baselines every thread it archives
+// (deleteView runs before that scan archives anything).
+
+// deleteView runs on the capture goroutine when a runtime starts and before
+// each scan, with the view that runtime captures under.
+func (a *App) deleteView(ws pluginapi.Workspace, view string) {
 	cur, ok := a.Manager.Entry(ws.ID)
 	if !ok || epochSignature(ws) != epochSignature(cur.Workspace) {
 		return
 	}
 	a.epochMu.Lock()
 	defer a.epochMu.Unlock()
-	all, on, e := a.syncEpochLocked(cur.Workspace)
-	if e != nil || !on || all {
+	ep, on, e := a.syncEpochLocked(cur.Workspace)
+	if e != nil || !on || ep.view == view {
 		return
+	}
+	if ep.view == "" || !cur.Workspace.Workflow.Delete.InThread {
+		// First view seen, or only first-message reactions count: both
+		// views see those, so the channels armed so far stay armed.
+		_, e = a.db.Exec("UPDATE delete_epochs SET view=? WHERE workspace=?", view, ws.ID)
+	} else {
+		_, e = a.startEpochLocked(ws.ID, epochSignature(cur.Workspace), view)
+		if e == nil {
+			slog.Info("capture mode changed; threads marked earlier are kept", "workspace", ws.ID, "view", view)
+		}
+	}
+	if e != nil {
+		slog.Warn("delete capture view not recorded", "workspace", ws.ID, "error", errText(e))
+	}
+}
+
+// deleteScanned arms channel once capture under the current rule and view
+// read it completely; "" arms every channel. A runtime still running an
+// older rule, or another view, arms nothing.
+func (a *App) deleteScanned(ws pluginapi.Workspace, channel, view string) {
+	cur, ok := a.Manager.Entry(ws.ID)
+	if !ok || epochSignature(ws) != epochSignature(cur.Workspace) {
+		return
+	}
+	a.epochMu.Lock()
+	defer a.epochMu.Unlock()
+	ep, on, e := a.syncEpochLocked(cur.Workspace)
+	if e != nil || !on || ep.all {
+		return
+	}
+	if ep.view != view {
+		if ep.view != "" && cur.Workspace.Workflow.Delete.InThread {
+			return
+		}
+		if _, e = a.db.Exec("UPDATE delete_epochs SET view=? WHERE workspace=?", view, ws.ID); e != nil {
+			return
+		}
 	}
 	if channel == "" {
 		_, e = a.db.Exec("UPDATE delete_epochs SET all_armed=1 WHERE workspace=?", ws.ID)
@@ -152,23 +228,62 @@ func (a *App) deleteScanned(ws pluginapi.Workspace, channel string) {
 	}
 }
 
-// takeBaseline reports whether k was archived from an unarmed channel, and
-// forgets it.
-func (a *App) takeBaseline(ws string, k pluginapi.Key) bool {
-	res, e := a.db.Exec("DELETE FROM delete_baseline WHERE workspace=? AND channel=? AND root=?", ws, k.Channel, k.RootTS)
-	if e != nil {
-		return false
-	}
-	n, _ := res.RowsAffected()
-	return n > 0
+// hasBaseline reports whether k was archived from an unarmed channel. The
+// row is only removed together with the run state that acts on it
+// (saveRunTx), so a crash in between never loses the protection.
+func (a *App) hasBaseline(ws string, k pluginapi.Key) (bool, error) {
+	var n int
+	e := a.db.QueryRow("SELECT count(*) FROM delete_baseline WHERE workspace=? AND channel=? AND root=?", ws, k.Channel, k.RootTS).Scan(&n)
+	return n > 0, e
 }
 
+// deleteAllowedNow is the last epoch check, made with capture suspended
+// right before a delete: the delete must have been scheduled under the
+// current epoch, the channel must be armed, and the thread must not be in
+// the baseline. Otherwise the thread is kept (an *errKept).
+func (a *App) deleteAllowedNow(ws pluginapi.Workspace, k pluginapi.Key, epoch string) error {
+	a.epochMu.Lock()
+	defer a.epochMu.Unlock()
+	ep, on, e := a.syncEpochLocked(ws)
+	if e != nil {
+		return e
+	}
+	if !on {
+		return errWorkflowChanged
+	}
+	if ep.id != epoch {
+		return &errKept{reason: keptRule}
+	}
+	if base, e := a.hasBaseline(ws.ID, k); e != nil || base {
+		if e != nil {
+			return e
+		}
+		return &errKept{reason: keptBefore}
+	}
+	if !ep.all {
+		if armed, e := a.armedLocked(ws.ID, k.Channel); e != nil || !armed {
+			if e != nil {
+				return e
+			}
+			return &errKept{reason: keptBefore}
+		}
+	}
+	return nil
+}
+
+// pendingDelete selects the runs whose delete will still happen without a
+// new reaction: in the undo window, paused by the brake, or failed and
+// waiting for a retry.
+const pendingDelete = `(json_extract(state,'$.steps.delete.status') IN ('scheduled','held')
+		OR json_extract(state,'$.steps.delete.status')='failed' AND coalesce(json_extract(state,'$.steps.delete.final'),0)=0)`
+
 // queuedDeletes counts the other threads of ws waiting to be deleted that
-// count toward the brake.
+// count toward the brake: every pending delete (retries included) a person
+// has not let through and that does not wait for the legacy minimum age.
 func (a *App) queuedDeletes(ws string, k pluginapi.Key) (int, error) {
 	var n int
 	e := a.db.QueryRow(`SELECT count(*) FROM builtin_workflow_runs WHERE workspace=? AND NOT (channel=? AND root=?)
-		AND json_extract(state,'$.steps.delete.status') IN ('scheduled','held')
+		AND `+pendingDelete+`
 		AND coalesce(json_extract(state,'$.steps.delete.released'),0)=0
 		AND coalesce(json_extract(state,'$.steps.delete.error'),'')<>?`, ws, k.Channel, k.RootTS, minAgeWait).Scan(&n)
 	return n, e
@@ -211,7 +326,7 @@ func (a *App) decideBrake(ctx context.Context, wid, decision string) (int, error
 	if !ok {
 		return 0, errors.New("unknown workspace")
 	}
-	rows, e := a.db.Query("SELECT channel,root FROM builtin_workflow_runs WHERE workspace=? AND json_extract(state,'$.steps.delete.status') IN ('scheduled','held')", wid)
+	rows, e := a.db.Query("SELECT channel,root FROM builtin_workflow_runs WHERE workspace=? AND "+pendingDelete, wid)
 	if e != nil {
 		return 0, e
 	}
@@ -231,7 +346,7 @@ func (a *App) decideBrake(ctx context.Context, wid, decision string) (int, error
 			continue
 		}
 		s := run.Steps[stepDelete]
-		if s == nil || s.Released || s.Error == minAgeWait {
+		if s == nil || s.Released || s.Error == minAgeWait || s.Status == statusFailed && s.Final {
 			continue
 		}
 		if decision == brakeKeep {
