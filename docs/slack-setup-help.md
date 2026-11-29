@@ -2,6 +2,8 @@
 
 <!-- Generated from internal/plugins/slack/guide.go by TestSetupHelpDoc; do not edit. -->
 
+The three setup screens are **Connect Slack**, **Your rule**, and **Try it**. Your rule is a sentence describing who can react, the channels, the archive and deletion after **one minute**. Archive, thread file, 📥 notification and Delete start on. Turn Delete off on Your rule or Rules; turn thread files and notifications off under Rules > More options. Move archive lives under Settings > Advanced; Workflow Builder steps live under Settings > Integrations. Existing YAML schedules remain supported and can be stopped from Rules.
+
 The setup wizard shows the same content: the permission summary on its first step and in Settings, and each topic below behind a **?** next to the matching button or field.
 
 ## What ChatKeeper needs from Slack
@@ -63,7 +65,7 @@ Optional. The built-in workflow can add an emoji to an archived message. Include
 
 ### Workflow steps (Optional)
 
-Optional. Adds ChatKeeper steps to Slack Workflow Builder (paid plans). Turn it on in Settings > Workflow steps and replace the app manifest with the one shown there.
+Optional. Adds ChatKeeper steps to Slack Workflow Builder (paid plans). Turn it on in Settings > Integrations and replace the app manifest with the one shown there.
 
 | Permission | Where | Why |
 | --- | --- | --- |
@@ -168,7 +170,7 @@ Common mistakes:
 1. After reinstalling with User Token Scopes, open **OAuth & Permissions** (or **Install App**).
 2. Under **OAuth Tokens** there are now two tokens. Use the top one, labelled **User OAuth Token**.
 3. Click **Copy** next to **User OAuth Token**. It starts with **xoxp-**.
-4. On **Connect Slack**, paste it into the single token box; it checks automatically. In deletion Settings, use **Paste deletion token** and **Test**.
+4. On **Connect Slack**, paste it into the single token box; it checks automatically. To replace access later, reconnect from Settings.
 
 Common mistakes:
 
@@ -302,52 +304,4 @@ Common mistakes:
 
 ![Illustration: the workflow's Publish button (1) and its Activity list with a completed Export thread step (2). (illustration)](../internal/plugins/slack/help/workflow_publish.png)
 
-### Which mode should I use?
-
-1. **Built-in workflow** works on every Slack plan, including **Free**. ChatKeeper runs the steps below in this order whenever the archive reaction is used.
-2. **Workflow Builder steps** need a **paid Slack plan** (Slack: custom steps cannot be used on the Free plan). Use them to chain ChatKeeper with other apps such as Google Sheets.
-3. Not sure which plan you have? In Slack click your workspace name > **Tools & settings** > **Workspace settings**; the plan is shown under **Billing**. Slack's API does not report it, so ChatKeeper does not guess.
-
-![Illustration: the Built-in workflow mode (1), which works on every Slack plan, and the Workflow Builder steps mode (2), which needs a paid plan. (illustration)](../internal/plugins/slack/help/builtin_mode.png)
-
-### Choose the trigger reaction
-
-1. Pick one or more emoji. **Any** archives when one of them is used; **All** waits until every one is on the message.
-2. **Who** = **Owners only** ignores reactions from anyone else.
-3. Invite the ChatKeeper app to each channel: in the channel type **/invite @ChatKeeper**. **Channels** = auto captures every channel the app is in.
-
-![Illustration: the trigger reactions (1) and the Any/All choice (2). (illustration)](../internal/plugins/slack/help/builtin_trigger.png)
-
-### Where the archive is stored
-
-1. Every triggered thread is saved and verified in the archive folder. This step is always on.
-2. **Move archive** copies the folder, verifies every thread, then switches over. Capture pauses during the move; the old folder is kept until you delete it.
-
-![Illustration: the always-on archive step (1) and Move archive (2). (illustration)](../internal/plugins/slack/help/builtin_archive.png)
-
-### Save each thread as a file (e.g. Google Drive)
-
-1. Turn on **Save thread file** and choose **Markdown**, **JSON** or **Text**.
-2. Set **Export folder** to a folder your cloud drive syncs, for example **Google Drive for desktop**: /Users/you/Google Drive/My Drive/ChatKeeper.
-3. **Subfolder** can use {channel}, {workspace}, {yyyy}, {mm} and {dd}, for example {channel}/{yyyy}-{mm}.
-4. The file is rewritten when the thread gets new replies; it is never duplicated.
-
-![Illustration: Save thread file (1) and the Export folder (2). (illustration)](../internal/plugins/slack/help/builtin_save_file.png)
-
-### Tell people the thread is archived
-
-1. **Reaction** adds an emoji to the message, for example **inbox_tray**. It must differ from the trigger and delete-approval reactions. Needs the **reactions:write** bot scope: add it under **OAuth & Permissions** > **Bot Token Scopes** and **Reinstall to Workspace**.
-2. **Reply in thread** posts one short message with the archive link (needs **chat:write**). It cannot be combined with Delete, because the reply would be archived and deleted too.
-
-![Illustration: the notify Reaction (1) and Reply in thread (2). (illustration)](../internal/plugins/slack/help/builtin_notify.png)
-
-### Delete threads from Slack after archiving
-
-1. Off by default. First set up **Settings > Cleanup**: turn it on, choose the owners, the **delete-approval reaction** (for example **:wastebasket:**) and the deletion token.
-2. A thread is deleted only when an owner adds the delete-approval reaction, the archive is complete, and the **undo window** has passed.
-3. To undo, remove the delete-approval (or archive) reaction before the window ends.
-4. Threads that were archived before you turned Delete on are never deleted by this step.
-
-![Illustration: the Delete switch (1) and the conditions that must be met (2). (illustration)](../internal/plugins/slack/help/builtin_delete.png)
-
-Help keys: `app_token`, `bot_scopes`, `builtin.archive`, `builtin.delete`, `builtin.mode`, `builtin.notify`, `builtin.save_file`, `builtin.trigger`, `copy_bot_token`, `copy_user_token`, `create_app`, `find_admin`, `install_app`, `invite_bot`, `socket_mode`, `user_scopes`, `workflow.add_step`, `workflow.confirm`, `workflow.enable_steps`, `workflow.new_workflow`, `workflow.publish`, `workflow.use_outputs`. See [internal/plugins/slack/help/README.md](../internal/plugins/slack/help/README.md) to add one.
+Help keys: `app_token`, `bot_scopes`, `copy_bot_token`, `copy_user_token`, `create_app`, `find_admin`, `install_app`, `invite_bot`, `socket_mode`, `user_scopes`, `workflow.add_step`, `workflow.confirm`, `workflow.enable_steps`, `workflow.new_workflow`, `workflow.publish`, `workflow.use_outputs`. See [internal/plugins/slack/help/README.md](../internal/plugins/slack/help/README.md) to add one.

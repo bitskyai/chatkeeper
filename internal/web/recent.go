@@ -45,6 +45,8 @@ type recentItem struct {
 	k     pluginapi.Key
 	at    time.Time
 	steps map[string]*stepState
+	// sched is what a batch schedule last did with the thread, if anything.
+	sched *scheduledOutcome
 }
 
 // recentItems lists the workspace's most recent threads, newest first.
@@ -82,6 +84,19 @@ func (a *App) recentItems(ctx context.Context, running *app.Running, limit int) 
 					modified = postedAt(k.RootTS)
 				}
 				items[k] = &recentItem{k: k, at: modified}
+			}
+		}
+	}
+	// A thread the schedule deleted, kept or failed on is news from then.
+	if _, outcomes := a.scheduled(ws.ID); len(outcomes) > 0 {
+		for k, o := range outcomes {
+			it := items[k]
+			if it == nil {
+				continue
+			}
+			it.sched = o
+			if (o.kind == schedDeleted || o.kind == schedKept || o.kind == schedFailed && scheduleOn(ws)) && o.at.After(it.at) {
+				it.at = o.at
 			}
 		}
 	}
@@ -128,8 +143,25 @@ func (a *App) recentRows(ctx context.Context, running *app.Running, limit int) [
 				row.Pending = d.Status == statusScheduled || d.Status == statusHeld || d.Status == statusFailed && !d.Final
 				row.Retry = d.Status == statusFailed && d.Final
 				row.Deleted = d.Status == statusDone
-			} else if deleteOn(ws) {
+			} else if deleteOn(ws) && it.sched == nil {
 				row.Chips = append(row.Chips, recentChip{Text: "Deleting soon ⏳", State: "wait"})
+			}
+		}
+		// The batch schedule's result, unless the Delete step already
+		// says the thread is gone.
+		if it.sched != nil && !row.Deleted {
+			if c, ok := scheduledChip(platform, it.sched, scheduleOn(ws)); ok {
+				gone := it.sched.kind == schedDeleted || it.sched.kind == schedCleaned
+				if d := it.steps[stepDelete]; d != nil && ws.Builtin() {
+					if gone {
+						// Deleted after the step gave up or kept it.
+						row.Chips[len(row.Chips)-1] = c
+						row.Pending, row.Retry = false, false
+					}
+				} else {
+					row.Chips = append(row.Chips, c)
+				}
+				row.Deleted = gone
 			}
 		}
 		out = append(out, row)

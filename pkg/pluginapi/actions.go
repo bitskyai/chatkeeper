@@ -218,12 +218,8 @@ type ActionGuide struct {
 	Links                                       []Link
 	Steps                                       []ActionSpec
 	// Help lists HelpTopic keys (SetupGuide) with step-by-step guidance for
-	// each click in the platform's own UI, shown as "?" popovers. Keys with
-	// the prefix "builtin." belong to the built-in workflow settings.
+	// each click in the platform's own UI, shown as "?" popovers.
 	Help []string
-	// Builtin describes the built-in workflow on this platform (plans,
-	// requirements).
-	Builtin string
 }
 
 // Workflow modes. In WorkflowBuiltin the host runs a fixed sequence of steps

@@ -243,3 +243,23 @@ func TestCleanupRetriesFailuresAndReportsLeftovers(t *testing.T) {
 		t.Fatal("cleanup did not report only leftovers")
 	}
 }
+
+func TestProxyTracksPostsBehindCompressingUpstream(t *testing.T) {
+	// A forwarded Accept-Encoding makes the upstream answer in gzip, which the
+	// post tracker cannot read; the transport must negotiate compression itself.
+	h := &harness{channel: "CFIXTURE", client: &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		if r.Header.Get("Accept-Encoding") != "" {
+			return &http.Response{StatusCode: 200, Header: http.Header{"Content-Encoding": {"gzip"}}, Body: io.NopCloser(strings.NewReader("\x1f\x8b not json"))}, nil
+		}
+		return &http.Response{StatusCode: 200, Header: http.Header{}, Body: io.NopCloser(strings.NewReader(`{"ok":true,"ts":"100.000001"}`))}, nil
+	})}}
+	req := httptest.NewRequest("POST", "/api/chat.postMessage", strings.NewReader(`{"channel":"CFIXTURE","text":"fixture"}`))
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Accept-Encoding", "gzip")
+	req.Header.Set("Authorization", "Bearer xoxb-synthetic")
+	req.Header.Set("X-CK-Upstream-Host", "slack.com")
+	h.proxyHandler(httptest.NewRecorder(), req)
+	if len(h.posts) != 1 || h.posts[0].ts != "100.000001" || h.posts[0].token != "xoxb-synthetic" {
+		t.Fatal("post behind a compressing upstream was not tracked for cleanup")
+	}
+}

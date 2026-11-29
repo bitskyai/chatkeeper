@@ -34,13 +34,6 @@ type runRow struct {
 	// Pending: the delete has not happened and can still be kept;
 	// CanDeleteNow: it is in its undo window or paused by the brake.
 	Pending, CanDeleteNow bool
-	// Actions, when set, shows Keep and Delete now for a pending delete.
-	Actions *runActions
-}
-
-// runActions is what a recent run's Keep and Delete now forms post.
-type runActions struct {
-	CSRF, Workspace, Platform string
 }
 
 // when is a time shown relatively ("2 min ago") with the exact local time as

@@ -38,9 +38,6 @@ func (h *harness) tasks() {
 	h.fixture("finish-setup", h.finishSetup)
 	_ = h.homePage()
 	h.task("T2", func() (string, error) {
-		if h.pageFlow() == "legacy" {
-			return h.unavailable("dashboard rule sentence")
-		}
 		s := strings.ToLower(h.text())
 		for _, clue := range []string{"you", "react", "channel", "saves", "1", "minute"} {
 			if !strings.Contains(s, clue) {
@@ -138,14 +135,24 @@ func (h *harness) tasks() {
 		if e := h.click("checkbox", otherName); e != nil {
 			return "", e
 		}
-		info, e := h.api(h.bot, "conversations.info", map[string]string{"channel": otherID})
-		if e != nil {
-			return "", e
+		// The picker saves and joins in the background; a real workspace
+		// answers later than the synthetic one.
+		joined := false
+		for deadline := time.Now().Add(15 * time.Second); !joined && time.Now().Before(deadline); {
+			info, e := h.api(h.bot, "conversations.info", map[string]string{"channel": otherID})
+			if e != nil {
+				return "", e
+			}
+			var c struct {
+				Member bool `json:"is_member"`
+			}
+			if json.Unmarshal(info.Channel, &c) == nil && c.Member {
+				joined = true
+			} else if e = h.pause(250 * time.Millisecond); e != nil {
+				return "", e
+			}
 		}
-		var c struct {
-			Member bool `json:"is_member"`
-		}
-		if json.Unmarshal(info.Channel, &c) != nil || !c.Member {
+		if !joined {
 			return "", errors.New("selected public channel was not joined")
 		}
 		if e := h.click("checkbox", otherName); e != nil {
