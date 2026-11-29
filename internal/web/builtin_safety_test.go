@@ -52,7 +52,9 @@ func TestBuiltinBaselineInitialScan(t *testing.T) {
 		f.reactions["wastebasket"] = []string{"UOWNER"}
 	})
 	r := f.waitRun("kept", func(r *runState) bool { s := r.Steps[stepDelete]; return s != nil && s.Status == statusSkipped })
-	if r.Steps[stepDelete].Error != keptBefore || r.Steps[stepNotify] == nil || r.Steps[stepNotify].Status != statusSkipped {
+	// Capture starts with the app, so the initial scan may archive the
+	// thread before the step reconcile runs; either way it is kept.
+	if reason := r.Steps[stepDelete].Error; reason != keptBefore && reason != skippedBefore || r.Steps[stepNotify] == nil || r.Steps[stepNotify].Status != statusSkipped {
 		t.Fatal("initial-scan thread not kept", r.Steps[stepDelete], r.Steps[stepNotify])
 	}
 	var armed int

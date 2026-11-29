@@ -32,6 +32,9 @@ const (
 	stepDelete = "delete"
 )
 
+// skippedBefore marks a step turned on after the thread was archived.
+const skippedBefore = "archived before this step was turned on"
+
 // builtinSteps is the fixed order after the archive step.
 var builtinSteps = []string{stepSave, stepNotify, stepDelete}
 
@@ -267,7 +270,7 @@ func (a *App) builtinReconcile(ctx context.Context, entry config.Entry) error {
 		}
 		for _, step := range newly {
 			if s := r.Steps[step]; s == nil || s.Status != statusDone {
-				r.Steps[step] = &stepState{Status: statusSkipped, Error: "archived before this step was turned on", At: now.Unix()}
+				r.Steps[step] = &stepState{Status: statusSkipped, Error: skippedBefore, At: now.Unix()}
 			}
 		}
 		if e := a.saveRun(ws.ID, k, r, now); e != nil {
