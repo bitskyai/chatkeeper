@@ -137,6 +137,50 @@ func (h *harness) stop() {
 }
 
 func (h *harness) proxyHandler(w http.ResponseWriter, r *http.Request) {
+
+	upstream := r.Header.Get("X-CK-Upstream-Host")
+	if upstream != "slack.com" && !strings.HasSuffix(upstream, ".slack.com") {
+		http.Error(w, "unexpected upstream", 400)
+		return
+	}
+	method := strings.TrimPrefix(r.URL.Path, "/api/")
+	timestamp := ""
+	if isMutation(method) {
+		body, e := io.ReadAll(io.LimitReader(r.Body, (1<<20)+1))
+		if e != nil || len(body) > 1<<20 {
+			h.safetyFailures.Add(1)
+			http.Error(w, "request unreadable", 400)
+			return
+		}
+		r.Body = io.NopCloser(bytes.NewReader(body))
+		args, e := decodeArgs(body, r.Header.Get("Content-Type"))
+		if e != nil || r.URL.RawQuery != "" {
+			h.safetyFailures.Add(1)
+			http.Error(w, "invalid mutation request", http.StatusBadRequest)
+			return
+		}
+		channel := args["channel"]
+		if !h.allowedMutation(method, channel) {
+			h.safetyFailures.Add(1)
+			http.Error(w, "Slack mutation outside authorized channel", http.StatusForbidden)
+			return
+		}
+		if method == "chat.delete" {
+			timestamp = args["ts"]
+			h.traceMu.Lock()
+			if h.deleteCalls == nil {
+				h.deleteCalls = map[string]int{}
+			}
+			h.deleteCalls[timestamp]++
+			if h.deleteAt == nil {
+				h.deleteAt = map[string]time.Time{}
+			}
+			if _, ok := h.deleteAt[timestamp]; !ok {
+				h.deleteAt[timestamp] = time.Now()
+			}
+			h.traceMu.Unlock()
+		}
+	}
 	fault := h.fault.Load()
 	credential := r.Header.Get("Authorization")
 	if fault == 1 && credential == "Bearer "+h.bot || fault == 2 && credential == "Bearer "+h.user {
@@ -150,39 +194,6 @@ func (h *harness) proxyHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	upstream := r.Header.Get("X-CK-Upstream-Host")
-	if upstream != "slack.com" && !strings.HasSuffix(upstream, ".slack.com") {
-		http.Error(w, "unexpected upstream", 400)
-		return
-	}
-	method := strings.TrimPrefix(r.URL.Path, "/api/")
-	timestamp := ""
-	if method == "chat.delete" {
-		body, e := io.ReadAll(io.LimitReader(r.Body, 1<<20))
-		if e != nil {
-			http.Error(w, "request unreadable", 400)
-			return
-		}
-		r.Body = io.NopCloser(bytes.NewReader(body))
-		args, e := decodeArgs(body, r.Header.Get("Content-Type"))
-		if e != nil {
-			http.Error(w, "invalid delete request", http.StatusBadRequest)
-			return
-		}
-		timestamp = args["ts"]
-		h.traceMu.Lock()
-		if h.deleteCalls == nil {
-			h.deleteCalls = map[string]int{}
-		}
-		h.deleteCalls[timestamp]++
-		if h.deleteAt == nil {
-			h.deleteAt = map[string]time.Time{}
-		}
-		if _, ok := h.deleteAt[timestamp]; !ok {
-			h.deleteAt[timestamp] = time.Now()
-		}
-		h.traceMu.Unlock()
-	}
 	transport := h.client.Transport
 	if transport == nil {
 		transport = http.DefaultTransport
@@ -197,6 +208,18 @@ func (h *harness) proxyHandler(w http.ResponseWriter, r *http.Request) {
 		},
 		Transport: transport,
 		ModifyResponse: func(r *http.Response) error {
+			if method == "chat.postMessage" && r.StatusCode == http.StatusOK {
+				body, err := io.ReadAll(io.LimitReader(r.Body, 1<<20))
+				if err != nil {
+					return err
+				}
+				_ = r.Body.Close()
+				r.Body = io.NopCloser(bytes.NewReader(body))
+				var reply apiReply
+				if json.Unmarshal(body, &reply) == nil && reply.OK && reply.TS != "" {
+					h.trackPost(reply.TS, strings.TrimPrefix(credential, "Bearer "))
+				}
+			}
 			if r.StatusCode == http.StatusSwitchingProtocols {
 				h.socketConnections.Add(1)
 			}
@@ -205,4 +228,15 @@ func (h *harness) proxyHandler(w http.ResponseWriter, r *http.Request) {
 		ErrorLog: log.New(io.Discard, "", 0),
 	}
 	proxy.ServeHTTP(w, r)
+}
+
+func isMutation(method string) bool {
+	switch method {
+	case "chat.delete", "chat.postMessage", "reactions.add", "reactions.remove", "conversations.join":
+		return true
+	}
+	return false
+}
+func (h *harness) allowedMutation(method, channel string) bool {
+	return channel != "" && (channel == h.channel || (method == "conversations.join" && h.secondJoin.Load() && h.secondChannel != "" && channel == h.secondChannel))
 }

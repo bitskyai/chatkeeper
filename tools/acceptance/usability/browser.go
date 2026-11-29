@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"time"
 
@@ -94,6 +95,9 @@ func (h *harness) waitText(s string, timeout time.Duration) error {
 }
 func (h *harness) snapshot(label string) error {
 	h.step++
+	if regexp.MustCompile(`(?i)step\s+[1-3]\s+of\s+3\b`).MatchString(h.text()) || h.has("link", "Rules") {
+		h.newSurface = true
+	}
 	if title := h.heading(); title != "" && !h.seenScreens[title] {
 		h.seenScreens[title] = true
 		h.current.Screens++
@@ -123,11 +127,13 @@ func (h *harness) snapshot(label string) error {
 	// summary; Logs is exempt by its page heading, never by incidental link text.
 	var copy string
 	e := error(nil)
-	e = h.eval(`(()=>{const removed=[];for(const d of document.querySelectorAll('details')){if(/permission|What will ChatKeeper be able to do/i.test(d.querySelector('summary')?.innerText||'')){removed.push([d,d.style.display]);d.style.display='none'}}const s=document.body.innerText;for(const [d,v] of removed)d.style.display=v;return /^Logs$/i.test(document.querySelector('h1')?.innerText||'')?'':s})()`, &copy)
+	e = h.eval(`(()=>{const removed=[];for(const d of document.querySelectorAll('details')){if(d.matches('.perms')){removed.push([d,d.style.display]);d.style.display='none'}}const s=document.body.innerText;for(const [d,v] of removed)d.style.display=v;return /^\/logs\/?$/.test(location.pathname)?'':s})()`, &copy)
 	if e != nil {
 		return errors.New("visible copy inspection failed")
 	}
-	if v := violations(copy, simpleCopyPage(h.heading(), copy)); len(v) > 0 {
+	var route string
+	_ = h.eval(`location.pathname`, &route)
+	if v := violations(copy, simpleCopyPage(route, "")); len(v) > 0 {
 		if h.copySeen == nil {
 			h.copySeen = map[string]bool{}
 		}
@@ -167,4 +173,9 @@ func (h *harness) task(id string, fn func() (string, error)) bool {
 	h.report.Results = append(h.report.Results, r)
 	return r.Status == "PASS"
 }
-func (h *harness) unavailable(reason string) (string, error) { return missing + ": " + reason, nil }
+func (h *harness) unavailable(reason string) (string, error) {
+	if h.newSurface {
+		return "", errors.New(reason + " missing")
+	}
+	return missing + ": " + reason, nil
+}

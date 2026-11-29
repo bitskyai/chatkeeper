@@ -108,17 +108,19 @@ func (h *harness) tasks() {
 		}
 		otherName, otherID := "", ""
 		for _, c := range channels.Channels {
-			if !c.Member && !c.Private {
+			if c.ID == h.secondChannel && !c.Member && !c.Private {
 				otherName, otherID = c.Name, c.ID
 				break
 			}
 		}
 		if otherName == "" {
-			return "", errors.New("test workspace needs an additional public channel the bot has not joined")
+			return "", errors.New("CK_SECOND_CHANNEL must name an additional public channel the bot has not joined")
 		}
 		if !h.has("checkbox", otherName) {
 			return h.unavailable("public channel picker entry")
 		}
+		h.secondJoin.Store(true)
+		defer h.secondJoin.Store(false)
 		if e := h.click("checkbox", otherName); e != nil {
 			return "", e
 		}
@@ -131,6 +133,9 @@ func (h *harness) tasks() {
 		}
 		if json.Unmarshal(info.Channel, &c) != nil || !c.Member {
 			return "", errors.New("selected public channel was not joined")
+		}
+		if e := h.click("checkbox", otherName); e != nil {
+			return "", e
 		}
 		return "public channel selected and joined without leaving ChatKeeper", nil
 	})
@@ -194,11 +199,13 @@ func (h *harness) tasks() {
 }
 func (h *harness) rules() bool {
 	if strings.EqualFold(strings.TrimSpace(h.heading()), "Rules") {
+		h.newSurface = true
 		return true
 	}
 	if !h.has("link", "Rules") {
 		return false
 	}
+	h.newSurface = true
 	return h.click("link", "Rules") == nil
 }
 func (h *harness) heading() string {

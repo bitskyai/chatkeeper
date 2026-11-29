@@ -4,6 +4,7 @@ package main
 
 import (
 	"encoding/json"
+	"errors"
 	"net/url"
 	"strings"
 )
@@ -20,6 +21,9 @@ func decodeArgs(body []byte, contentType string) (map[string]string, error) {
 		return nil, e
 	}
 	for k, v := range values {
+		if len(v) != 1 {
+			return nil, errors.New("duplicate argument")
+		}
 		if len(v) > 0 {
 			args[k] = v[0]
 		}

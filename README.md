@@ -413,9 +413,11 @@ For live verification, use a **disposable workspace/channel**, an admin installe
 
 ```sh
 # Required environment: CK_BOT_TOKEN, CK_USER_TOKEN, CK_SECOND_USER_TOKEN,
-# CK_INDEPENDENT_TOKEN, CK_CHANNEL. Optional: CK_APP_TOKEN.
+# CK_INDEPENDENT_TOKEN, CK_CHANNEL. Optional: CK_APP_TOKEN and CK_SECOND_CHANNEL.
 go run ./tools/acceptance/usability -live -strict -out /tmp/chatkeeper-live
 ```
+
+Set CK_SECOND_CHANNEL to the ID of an unjoined disposable public channel to exercise T5. The proxy permits joining it only; all other mutations are restricted to CK_CHANNEL. The harness removes posted fixtures at the end and reports any leftovers.
 
 The two user test credentials need `chat:write` and `reactions:write` for fixture messages/reactions; the independent reader needs channel history and `reactions:read`. These are test-fixture capabilities beyond the normal install.
 

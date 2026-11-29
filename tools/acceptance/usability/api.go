@@ -55,6 +55,10 @@ type apiReply struct {
 
 func (h *harness) api(token, method string, args map[string]string) (apiReply, error) {
 	var out apiReply
+	if isMutation(method) && !h.allowedMutation(method, args["channel"]) {
+		h.safetyFailures.Add(1)
+		return out, errors.New("slack mutation outside authorized channel")
+	}
 	b, _ := json.Marshal(args)
 	req, e := http.NewRequestWithContext(h.ctx, "POST", "https://slack.com/api/"+method, strings.NewReader(string(b)))
 	if e != nil {
@@ -73,7 +77,15 @@ func (h *harness) api(token, method string, args map[string]string) (apiReply, e
 		req.GetBody = nil
 		req.URL.RawQuery = q.Encode()
 	}
-	resp, e := h.client.Do(req)
+	client := h.client
+	if h.proxy != nil {
+		u, err := url.Parse(h.proxy.URL)
+		if err != nil {
+			return out, errors.New("proxy unavailable")
+		}
+		client = &http.Client{Timeout: 20 * time.Second, Transport: redirectTransport{u: u}}
+	}
+	resp, e := client.Do(req)
 	if e != nil {
 		return out, errors.New("API transport failed")
 	}
@@ -86,6 +98,9 @@ func (h *harness) api(token, method string, args map[string]string) (apiReply, e
 	}
 	if !out.OK {
 		return out, errors.New("API refused operation")
+	}
+	if h.proxy == nil && method == "chat.postMessage" && out.TS != "" {
+		h.trackPost(out.TS, token)
 	}
 	return out, nil
 }
@@ -262,5 +277,44 @@ func (h *harness) pause(d time.Duration) error {
 		return context.Cause(h.ctx)
 	case <-timer.C:
 		return nil
+	}
+}
+
+type postedMessage struct{ ts, token string }
+
+func (h *harness) trackPost(ts, token string) {
+	h.postsMu.Lock()
+	defer h.postsMu.Unlock()
+	h.posts = append(h.posts, postedMessage{ts, token})
+}
+func (h *harness) cleanup() {
+	h.postsMu.Lock()
+	posts := h.posts
+	h.posts = nil
+	h.postsMu.Unlock()
+	if len(posts) == 0 {
+		return
+	}
+	h.fault.Store(0)
+	old := h.ctx
+	var cancel context.CancelFunc
+	h.ctx, cancel = context.WithTimeout(context.Background(), 2*time.Minute)
+	defer cancel()
+	defer func() { h.ctx = old }()
+	var leftovers []string
+	for i := len(posts) - 1; i >= 0; i-- {
+		p := posts[i]
+		r, err := h.api(p.token, "chat.delete", map[string]string{"channel": h.channel, "ts": p.ts})
+		if err != nil && r.Error != "message_not_found" {
+			leftovers = append(leftovers, p.ts)
+		}
+	}
+	if len(leftovers) > 0 {
+		detail := "Fixture cleanup failed; remaining timestamps: " + strings.Join(leftovers, ", ")
+		h.report.Results = append(h.report.Results, result{ID: "CLEANUP", Status: "FAIL", Detail: detail})
+		fmt.Fprintln(os.Stderr, detail)
+		if h.out != "" {
+			_ = h.report.write(h.out)
+		}
 	}
 }

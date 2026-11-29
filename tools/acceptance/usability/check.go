@@ -134,14 +134,13 @@ func (r report) write(dir string) error {
 	return os.WriteFile(filepath.Join(dir, "report.md"), []byte(md.String()), 0600)
 }
 
-func simpleCopyPage(title, body string) bool {
-	title = strings.ToLower(strings.TrimSpace(title))
-	for _, s := range []string{"rules", "home", "dashboard", "your threads, kept safe", "what would you like to connect?"} {
-		if title == s {
-			return true
-		}
-	}
-	return strings.Contains(body, "Connection setup") || strings.Contains(body, "Paste the tokens from the page") || strings.Contains(title, "first archive")
+func simpleCopyPage(route, _ string) bool {
+	return route == "/" || route == "/setup" || strings.HasPrefix(route, "/setup/") || route == "/rules" || strings.HasPrefix(route, "/rules/") || route == "/dashboard" || strings.HasPrefix(route, "/dashboard/")
 }
 
-func uiMissing(detail string) error { return fmt.Errorf("%s: %s", missing, detail) }
+func (h *harness) uiMissing(detail string) error {
+	if h.newSurface {
+		return fmt.Errorf("%s missing", detail)
+	}
+	return fmt.Errorf("%s: %s", missing, detail)
+}

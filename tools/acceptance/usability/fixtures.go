@@ -19,12 +19,12 @@ func (h *harness) deleteOn(want bool) error {
 		return e
 	}
 	if !h.rules() {
-		return uiMissing("Rules page")
+		return h.uiMissing("Rules page")
 	}
 	var state string
 	e := h.eval(fmt.Sprintf(`(()=>{%s const es=[...find('switch','Delete'),...find('checkbox','Delete')];if(es.length!==1)return 'missing';const e=es[0];return String(e.getAttribute('aria-checked')==='true'||e.checked===true)})()`, semantics), &state)
 	if e != nil || state == "missing" {
-		return uiMissing("delete toggle")
+		return h.uiMissing("delete toggle")
 	}
 	if (state == "true") != want {
 		if e = h.toggleDelete(); e != nil {
@@ -54,7 +54,7 @@ func (h *harness) ownerOnly() error {
 		return e
 	}
 	if !h.rules() {
-		return uiMissing("Rules page")
+		return h.uiMissing("Rules page")
 	}
 	label := "Who"
 	if !h.has("button", label) {

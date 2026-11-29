@@ -48,6 +48,12 @@ type harness struct {
 	configured                                        bool
 	instant                                           bool
 	socketConnections                                 atomic.Int64
+	secondChannel                                     string
+	safetyFailures                                    atomic.Int64
+	secondJoin                                        atomic.Bool
+	postsMu                                           sync.Mutex
+	posts                                             []postedMessage
+	newSurface                                        bool
 }
 
 func main() {
@@ -100,6 +106,7 @@ func run() int {
 		h.independent = os.Getenv("CK_INDEPENDENT_TOKEN")
 		h.appToken = os.Getenv("CK_APP_TOKEN")
 		h.channel = os.Getenv("CK_CHANNEL")
+		h.secondChannel = os.Getenv("CK_SECOND_CHANNEL")
 		if h.bot == "" || h.user == "" || h.second == "" || h.independent == "" || h.channel == "" || h.independent == h.bot || h.independent == h.user || h.independent == h.second {
 			fmt.Fprintln(os.Stderr, "live mode requires distinct CK_INDEPENDENT_TOKEN and CK_BOT_TOKEN, CK_USER_TOKEN, CK_SECOND_USER_TOKEN, CK_CHANNEL")
 			return 2
@@ -113,6 +120,7 @@ func run() int {
 	defer cancel()
 	defer func() {
 		h.stop()
+		h.cleanup()
 		if h.proxy != nil {
 			h.proxy.Close()
 		}
@@ -127,6 +135,11 @@ func run() int {
 		})
 	} else {
 		h.tasks()
+	}
+	h.stop()
+	h.cleanup()
+	if h.safetyFailures.Load() > 0 {
+		h.report.Results = append(h.report.Results, result{ID: "SAFETY", Status: "FAIL", Detail: "Blocked Slack mutation outside authorized channels"})
 	}
 	if e = h.report.write(*out); e != nil {
 		fmt.Fprintln(os.Stderr, "could not write artifacts")

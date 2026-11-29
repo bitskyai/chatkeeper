@@ -48,10 +48,10 @@ func TestBrowserEvidenceIsScoped(t *testing.T) {
 }
 
 func TestCopyVocabularyIsLimitedToSimplePages(t *testing.T) {
-	if !simpleCopyPage("Rules", "") || !simpleCopyPage("Connect", "Connection setup · Step 1") {
+	if !simpleCopyPage("/rules/", "") || !simpleCopyPage("/setup/step", "") {
 		t.Fatal("simple page not scanned")
 	}
-	if simpleCopyPage("A saved thread about workflow approvals", "") {
+	if simpleCopyPage("/view/thread", "") {
 		t.Fatal("saved content was classified as product copy")
 	}
 }

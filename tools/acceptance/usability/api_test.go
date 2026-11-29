@@ -142,7 +142,7 @@ func TestDeleteWindowEvidence(t *testing.T) {
 }
 
 func TestProxyRecordsFormDeletes(t *testing.T) {
-	h := &harness{client: &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+	h := &harness{channel: "CFIXTURE", client: &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
 		return &http.Response{StatusCode: 200, Header: http.Header{}, Body: io.NopCloser(strings.NewReader(`{"ok":true}`))}, nil
 	})}}
 	req := httptest.NewRequest("POST", "http://127.0.0.1:12345/api/chat.delete", strings.NewReader("channel=CFIXTURE&ts=100.000001"))
@@ -151,5 +151,70 @@ func TestProxyRecordsFormDeletes(t *testing.T) {
 	h.proxyHandler(httptest.NewRecorder(), req)
 	if h.deleteCalls["100.000001"] != 1 {
 		t.Fatal("form-encoded delete was not attributed to its timestamp")
+	}
+}
+
+func TestProxyRejectsMutationsOutsideDisposableChannels(t *testing.T) {
+	h := &harness{channel: "CFIXTURE", client: &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		return &http.Response{StatusCode: 200, Header: http.Header{}, Body: io.NopCloser(strings.NewReader(`{"ok":true}`))}, nil
+	})}}
+	for _, method := range []string{"chat.delete", "chat.postMessage", "reactions.add", "reactions.remove", "conversations.join"} {
+		req := httptest.NewRequest("POST", "/api/"+method, strings.NewReader(`{"channel":"COTHER"}`))
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("X-CK-Upstream-Host", "slack.com")
+		w := httptest.NewRecorder()
+		h.proxyHandler(w, req)
+		if w.Code == 200 {
+			t.Errorf("%s forwarded outside channel", method)
+		}
+	}
+}
+
+func TestProxySecondChannelOnlyAllowsJoin(t *testing.T) {
+	h := &harness{channel: "CFIXTURE", secondChannel: "CSECOND", client: &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		return &http.Response{StatusCode: 200, Header: http.Header{}, Body: io.NopCloser(strings.NewReader(`{"ok":true}`))}, nil
+	})}}
+	h.secondJoin.Store(true)
+	for _, tc := range []struct {
+		method, channel string
+		status          int
+	}{{"conversations.join", "CSECOND", 200}, {"chat.delete", "CSECOND", 403}, {"chat.postMessage", "CSECOND", 403}, {"chat.delete", "CFIXTURE", 200}, {"reactions.add", "", 403}} {
+		req := httptest.NewRequest("POST", "/api/"+tc.method, strings.NewReader(`{"channel":"`+tc.channel+`"}`))
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("X-CK-Upstream-Host", "slack.com")
+		w := httptest.NewRecorder()
+		h.proxyHandler(w, req)
+		if w.Code != tc.status {
+			t.Errorf("%s %s: got %d want %d", tc.method, tc.channel, w.Code, tc.status)
+		}
+	}
+}
+func TestCleanupDeletesPartialFixtureAfterContextCancellation(t *testing.T) {
+	f := slacktest.New(t)
+	h := &harness{ctx: context.Background(), client: f.Client(), fake: f, channel: "CFIXTURE", bot: "xoxb-synthetic", user: "xoxp-synthetic", second: "xoxp-second-synthetic", independent: "xoxp-observer-synthetic"}
+	h.configureFake()
+	r, e := h.api(h.bot, "chat.postMessage", map[string]string{"channel": h.channel, "text": "partial"})
+	if e != nil {
+		t.Fatal(e)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	h.ctx = ctx
+	h.cleanup()
+	h.ctx = context.Background()
+	if e = h.present([]message{{TS: r.TS}}, false); e != nil {
+		t.Fatal(e)
+	}
+}
+func TestMissingControlsFailOnceSurfaceDetected(t *testing.T) {
+	h := &harness{}
+	detail, err := h.unavailable("control")
+	if err != nil || !strings.HasPrefix(detail, missing) {
+		t.Fatal("absent surface must be incomplete")
+	}
+	h.newSurface = true
+	_, err = h.unavailable("control")
+	if err == nil {
+		t.Fatal("missing control must fail")
 	}
 }

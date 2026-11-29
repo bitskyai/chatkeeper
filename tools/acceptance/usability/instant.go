@@ -21,7 +21,7 @@ func (h *harness) enableInstant() error {
 		role, label = "button", "Make it instant"
 	}
 	if !h.has(role, label) {
-		return uiMissing("optional instant-mode card")
+		return h.uiMissing("optional instant-mode card")
 	}
 	if e := h.click(role, label); e != nil {
 		return e
