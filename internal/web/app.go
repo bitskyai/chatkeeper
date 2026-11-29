@@ -173,6 +173,7 @@ func NewApp(o Options) (*App, error) {
 	a.Manager.Search = search.New(o.Home)
 	a.Manager.Actions = func(id string) pluginapi.ActionDispatcher { return actionHost{a: a, id: id} }
 	a.Manager.StateDir = func(id string) string { return filepath.Join(o.Home, "state", "plugins", fileSafe(id)) }
+	a.Manager.Vault = func(id string) pluginapi.Vault { return a.Secrets.Vault(id) }
 	a.protocol = a.newProtocol()
 	a.Manager.OnCapture = func(wid string, k pluginapi.Key) {
 		_, _ = a.db.Exec("INSERT OR IGNORE INTO events(workspace,channel,root,at) VALUES(?,?,?,?)", wid, k.Channel, k.RootTS, time.Now().Unix())

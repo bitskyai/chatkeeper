@@ -341,6 +341,8 @@ type Session struct {
 	access   *stepAccess
 	// stateDir keeps waiting confirmations across restarts (Env.StateDir).
 	stateDir string
+	// vault keeps waiting steps' workflow tokens, sealed (Env.Vault).
+	vault pluginapi.Vault
 }
 
 // rootCache maps a reacted message to its thread root, bounded in size.

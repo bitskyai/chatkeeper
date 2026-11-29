@@ -69,9 +69,9 @@ func (s *Session) listen(ctx context.Context, sink pluginapi.EventSink) error {
 			return nil
 		}
 		if kind == "interactive" {
-			// Confirmation clicks; handled off the reader like steps.
-			payload := envelope["payload"]
-			_ = s.goStep(func() { s.interaction(ctx, payload) })
+			// Confirmation clicks have their own queue: the step pool may be
+			// full, and an acknowledged click must never be lost.
+			s.queueClick(ctx, envelope["payload"])
 			continue
 		}
 		if kind != "events_api" {
@@ -101,7 +101,9 @@ func (s *Session) Start(ctx context.Context, sink pluginapi.EventSink) error {
 	if s.appToken == "" {
 		return pluginapi.ErrUnsupported
 	}
-	go s.recoverPending(context.WithoutCancel(ctx))
+	// Recovery (load, re-arm, expire) finishes before any event is read, so
+	// a new confirmation can never overwrite records not yet loaded.
+	s.recoverPending(context.WithoutCancel(ctx))
 	delay := time.Second
 	for ctx.Err() == nil {
 		e := s.listen(ctx, sink)

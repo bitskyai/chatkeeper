@@ -2,7 +2,11 @@ package slack
 
 import (
 	"context"
+	"crypto/aes"
+	"crypto/cipher"
 	"crypto/rand"
+	"crypto/sha256"
+	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -54,9 +58,10 @@ const (
 // now is the clock for confirmations; tests move it.
 var now = time.Now
 
-// pendingRecord is what survives a restart. It holds no token: a recovered
-// step is completed with the bot token, which functions.complete* accepts
-// (workflow tokens are a subset of bot tokens and expire after 15 minutes).
+// pendingRecord is what survives a restart. It holds no token: the step's
+// workflow token (xwfp-) is sealed into the credential store (Env.Vault)
+// under tokenName(nonce) and deleted once the step leaves the waiting list.
+// Without a vault entry a recovered step is completed with the bot token.
 type pendingRecord struct {
 	Nonce       string    `json:"nonce"`
 	Execution   string    `json:"function_execution_id"`
@@ -88,6 +93,9 @@ type pendingStep struct {
 	client   *Client
 	timer    *time.Timer
 	file     string
+	vault    pluginapi.Vault
+	// queued marks a click waiting in clickQueue (one per confirmation).
+	queued bool
 }
 
 // pending outlives sessions: a click may arrive on a reconnected session.
@@ -109,7 +117,65 @@ func takePending(nonce string, match func(*pendingStep) bool) *pendingStep {
 		p.timer.Stop()
 	}
 	savePendingLocked(p.file, p.client)
+	// The completer holds the token in memory from here on.
+	forgetToken(p.vault, nonce, p.client)
 	return p
+}
+
+// tokenName is the vault entry holding a waiting step's sealed token.
+func tokenName(nonce string) string { return "wftoken_" + nonce }
+
+func forgetToken(v pluginapi.Vault, nonce string, c *Client) {
+	if v == nil {
+		return
+	}
+	if e := v.Delete(tokenName(nonce)); e != nil && c != nil && c.log != nil {
+		c.log.Warn("workflow token not removed from the credential store", "error", e.Error())
+	}
+}
+
+// sealKey derives the AES key protecting saved workflow tokens from the bot
+// token, so a copied credential store entry alone does not reveal them.
+func sealKey(bot string) []byte {
+	k := sha256.Sum256([]byte("chatkeeper workflow token v1\x00" + bot))
+	return k[:]
+}
+
+// sealToken encrypts token with AES-GCM bound to the step's execution id.
+func sealToken(bot, execution, token string) (string, error) {
+	block, e := aes.NewCipher(sealKey(bot))
+	if e != nil {
+		return "", e
+	}
+	gcm, e := cipher.NewGCM(block)
+	if e != nil {
+		return "", e
+	}
+	iv := make([]byte, gcm.NonceSize())
+	if _, e = rand.Read(iv); e != nil {
+		return "", e
+	}
+	return base64.RawURLEncoding.EncodeToString(gcm.Seal(iv, iv, []byte(token), []byte(execution))), nil
+}
+
+func openToken(bot, execution, sealed string) (string, bool) {
+	raw, e := base64.RawURLEncoding.DecodeString(sealed)
+	if e != nil {
+		return "", false
+	}
+	block, e := aes.NewCipher(sealKey(bot))
+	if e != nil {
+		return "", false
+	}
+	gcm, e := cipher.NewGCM(block)
+	if e != nil || len(raw) < gcm.NonceSize() {
+		return "", false
+	}
+	plain, e := gcm.Open(nil, raw[:gcm.NonceSize()], raw[gcm.NonceSize():], []byte(execution))
+	if e != nil || !validToken(string(plain), "xwfp-") {
+		return "", false
+	}
+	return string(plain), true
 }
 
 // savePendingLocked rewrites file with every confirmation it owns. The
@@ -194,22 +260,40 @@ func expirePending(nonce, reason string) {
 // recoverPending reloads confirmations saved by an earlier run, once per
 // process and workspace: live ones get their timer back (their buttons keep
 // working), expired or undeliverable ones are failed and their message
-// marked expired.
+// marked expired. Start runs it to completion before reading any event, and
+// loading merges into pending under its lock, so no save can drop a record
+// that was not loaded yet.
 func (s *Session) recoverPending(ctx context.Context) {
 	file := s.pendingPath()
 	if file == "" {
 		return
 	}
+	s.initSteps()
 	pending.Lock()
 	if pending.recovered[file] {
 		pending.Unlock()
 		return
 	}
 	pending.recovered[file] = true
+	expired := s.loadPendingLocked(file)
 	pending.Unlock()
+	var wg sync.WaitGroup
+	for _, nonce := range expired {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			expirePending(nonce, "the confirmation expired while ChatKeeper was restarting; nothing was done")
+		}()
+	}
+	wg.Wait()
+}
+
+// loadPendingLocked merges file's records into pending and returns the
+// nonces to expire. The caller holds pending.
+func (s *Session) loadPendingLocked(file string) []string {
 	b, e := os.ReadFile(file)
 	if e != nil {
-		return
+		return nil
 	}
 	var doc struct {
 		Pending []pendingRecord `json:"pending"`
@@ -218,16 +302,25 @@ func (s *Session) recoverPending(ctx context.Context) {
 		if s.client.log != nil {
 			s.client.log.Warn("workflow confirmations unreadable; ignored")
 		}
-		return
+		return nil
 	}
-	s.initSteps()
 	expired := []string{}
-	pending.Lock()
 	for _, r := range doc.Pending {
 		if !executionPattern.MatchString(r.Execution) || len(r.Nonce) != 32 || pending.m[r.Nonce] != nil || r.Team != s.team || !id(r.Actor, "user") {
+			if len(r.Nonce) == 32 && pending.m[r.Nonce] == nil {
+				forgetToken(s.vault, r.Nonce, s.client)
+			}
 			continue
 		}
-		p := &pendingStep{rec: r, access: s.access, complete: s.stepCompleter(r.Execution, s.client.token), dispatch: s.actions, client: s.client, file: file}
+		token := s.client.token
+		if s.vault != nil {
+			if sealed, e := s.vault.Get(tokenName(r.Nonce)); e == nil && sealed != "" {
+				if t, ok := openToken(s.client.token, r.Execution, sealed); ok {
+					token = t
+				}
+			}
+		}
+		p := &pendingStep{rec: r, access: s.access, complete: s.stepCompleter(r.Execution, token), dispatch: s.actions, client: s.client, file: file, vault: s.vault}
 		pending.m[r.Nonce] = p
 		if left := r.Deadline.Sub(now()); left <= 0 || r.DMChannel == "" || s.actions == nil {
 			expired = append(expired, r.Nonce)
@@ -236,10 +329,7 @@ func (s *Session) recoverPending(ctx context.Context) {
 		}
 	}
 	savePendingLocked(file, s.client)
-	pending.Unlock()
-	for _, nonce := range expired {
-		expirePending(nonce, "the confirmation expired while ChatKeeper was restarting; nothing was done")
-	}
+	return expired
 }
 
 // approvals remembers confirmations for steps other than delete, keyed by
@@ -289,6 +379,9 @@ type stepMeta struct {
 	// carries workflow_execution_id but no workflow id, so an approval
 	// covers the rest of that run, never another workflow.
 	workflow string
+	// token is the step's workflow token (xwfp-), "" when only the bot
+	// token is known. It is sealed into the vault while the step waits.
+	token string
 }
 
 // confirming wraps a step's completion: a ConfirmError from the host turns
@@ -331,11 +424,24 @@ func (s *Session) askConfirmation(ctx context.Context, req pluginapi.ActionReque
 		return errors.New("could not start the confirmation")
 	}
 	nonce := hex.EncodeToString(raw[:])
+	// Records saved by an earlier run must be loaded before this one is
+	// saved (Start already did this; a no-op then).
+	s.recoverPending(ctx)
+	if s.vault != nil && meta.token != "" {
+		sealed, e := sealToken(s.client.token, meta.execution, meta.token)
+		if e == nil {
+			e = s.vault.Set(tokenName(nonce), sealed)
+		}
+		if e != nil && s.client.log != nil {
+			s.client.log.Warn("workflow token not saved; a restart completes this step with the bot token", "error", e.Error())
+		}
+	}
 	rec := pendingRecord{Nonce: nonce, Execution: meta.execution, Workflow: meta.workflow, Team: s.team, Actor: req.Actor, Action: req.Action, Channel: req.Thread.Channel, RootTS: req.Thread.RootTS, Query: req.Query, Format: req.Format, Folder: req.Folder, Limit: req.Limit, OutputLimit: req.OutputLimit, Deadline: now().Add(confirmWait)}
-	p := &pendingStep{rec: rec, access: req.Access, complete: complete, dispatch: s.actions, client: s.client, file: s.pendingPath()}
+	p := &pendingStep{rec: rec, access: req.Access, complete: complete, dispatch: s.actions, client: s.client, file: s.pendingPath(), vault: s.vault}
 	pending.Lock()
 	if len(pending.m) >= maxPending {
 		pending.Unlock()
+		forgetToken(s.vault, nonce, s.client)
 		return errors.New("too many steps are waiting for confirmation; try again later")
 	}
 	pending.m[nonce] = p
@@ -441,7 +547,7 @@ func (s *Session) interaction(ctx context.Context, raw json.RawMessage) {
 	if req.Action != pluginapi.ActionDeleteThread {
 		approve(p.rec.Team, p.rec.Workflow, ev.User.ID, req.Thread.Channel)
 	}
-	p.dispatch.Dispatch(req, s.confirming(req, stepMeta{p.rec.Execution, p.rec.Workflow}, p.complete))
+	p.dispatch.Dispatch(req, s.confirming(req, stepMeta{execution: p.rec.Execution, workflow: p.rec.Workflow}, p.complete))
 }
 
 // postJSON calls a write method with the bot token.
@@ -516,4 +622,72 @@ func (a *stepAccess) Member(ctx context.Context, user, channel string) (bool, er
 	a.member[channel] = cached[map[string]bool]{members, time.Now()}
 	a.mu.Unlock()
 	return members[user], nil
+}
+
+// clickQueue carries confirmation clicks off the Socket Mode reader on its
+// own workers, never through the step pool: an acknowledged Confirm or Cancel
+// is never dropped. The reader admits only a click on a waiting confirmation
+// by its own person, and at most one per confirmation (pendingStep.queued),
+// so the queue never holds more than maxPending clicks and sending to it
+// never blocks.
+var clickQueue = struct {
+	once sync.Once
+	ch   chan clickJob
+}{}
+
+const clickWorkers = 2
+
+type clickJob struct {
+	s       *Session
+	ctx     context.Context
+	payload json.RawMessage
+	nonce   string
+}
+
+func startClickWorkers() {
+	clickQueue.once.Do(func() {
+		clickQueue.ch = make(chan clickJob, maxPending)
+		for i := 0; i < clickWorkers; i++ {
+			go func() {
+				for job := range clickQueue.ch {
+					pending.Lock()
+					if p := pending.m[job.nonce]; p != nil {
+						p.queued = false
+					}
+					pending.Unlock()
+					job.s.interaction(job.ctx, job.payload)
+				}
+			}()
+		}
+	})
+}
+
+// queueClick runs on the Socket Mode reader: it only parses and checks
+// memory, then hands the click to the click workers.
+func (s *Session) queueClick(ctx context.Context, payload json.RawMessage) {
+	var ev blockActions
+	if json.Unmarshal(payload, &ev) != nil || ev.Type != "block_actions" || ev.Team.ID != s.team || len(ev.Actions) != 1 {
+		return
+	}
+	act := ev.Actions[0]
+	if act.ActionID != confirmAction && act.ActionID != cancelAction {
+		return
+	}
+	startClickWorkers()
+	pending.Lock()
+	defer pending.Unlock()
+	p := pending.m[act.Value]
+	if p == nil || p.rec.Actor != ev.User.ID || p.queued {
+		return
+	}
+	select {
+	case clickQueue.ch <- clickJob{s: s, ctx: context.WithoutCancel(ctx), payload: payload, nonce: act.Value}:
+		p.queued = true
+	default:
+		// Unreachable while queued clicks <= maxPending. The record and its
+		// buttons stay, so the person can click again.
+		if s.client.log != nil {
+			s.client.log.Warn("workflow confirmation click deferred: click queue full")
+		}
+	}
 }

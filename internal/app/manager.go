@@ -50,7 +50,9 @@ type Manager struct {
 	// Actions returns the dispatcher for a workspace that enables workflow steps.
 	Actions func(workspace string) pluginapi.ActionDispatcher
 	// StateDir returns a private folder a workspace's plugin may keep state in.
-	StateDir   func(workspace string) string
+	StateDir func(workspace string) string
+	// Vault returns the workspace's credential-store vault for plugins.
+	Vault      func(workspace string) pluginapi.Vault
 	Search     *search.Service
 	suspended  map[string]int
 	paused     map[string]bool
@@ -171,6 +173,9 @@ func (m *Manager) reload() (err error) {
 		env := pluginapi.Env{Credentials: entry.Credentials, HTTP: m.HTTP}
 		if m.StateDir != nil {
 			env.StateDir = m.StateDir(entry.Workspace.ID)
+		}
+		if m.Vault != nil {
+			env.Vault = m.Vault(entry.Workspace.ID)
 		}
 		if entry.Workspace.WorkflowSteps && m.Actions != nil {
 			env.Actions = m.Actions(entry.Workspace.ID)

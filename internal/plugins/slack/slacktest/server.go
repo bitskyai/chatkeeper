@@ -40,6 +40,17 @@ type Server struct {
 	completions    []Completion
 	posts          []Completion
 	gates          map[string]chan struct{}
+	rejected       map[string]string
+}
+
+// RejectToken makes step completions with token fail with code (recorded).
+func (s *Server) RejectToken(token, code string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.rejected == nil {
+		s.rejected = map[string]string{}
+	}
+	s.rejected[token] = code
 }
 
 // Hold makes calls to method wait until release is called.
@@ -355,9 +366,15 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request) {
 			doc["error"] = "invalid_arguments"
 			break
 		}
+		token := strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")
 		s.mu.Lock()
-		s.completions = append(s.completions, Completion{Method: method, Token: strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer "), Body: body})
+		s.completions = append(s.completions, Completion{Method: method, Token: token, Body: body})
+		code := s.rejected[token]
 		s.mu.Unlock()
+		if code != "" {
+			doc["ok"] = false
+			doc["error"] = code
+		}
 	case "download":
 		w.Header().Set("Content-Type", "application/octet-stream")
 		_, _ = w.Write([]byte("\x00test"))

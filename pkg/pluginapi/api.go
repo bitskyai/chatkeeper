@@ -101,6 +101,17 @@ type Env struct {
 	Now         func() time.Time
 	// Actions is set when the workspace enables workflow steps.
 	Actions ActionDispatcher
+	// Vault, when set, keeps short-lived secrets in the app's credential
+	// store (keychain or the private secrets file), scoped to the workspace.
+	Vault Vault
+}
+
+// Vault stores secrets a plugin must keep across a restart, never in its
+// state folder. Names match [A-Za-z0-9_]+; Get returns "" for a missing name.
+type Vault interface {
+	Get(name string) (string, error)
+	Set(name, value string) error
+	Delete(name string) error
 }
 type Identity struct{ TeamID, UserID string }
 type Channel struct{ ID, Name string }

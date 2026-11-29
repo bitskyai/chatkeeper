@@ -104,7 +104,7 @@ const workflowInstructions = `1. In ChatKeeper, turn on Workflow steps below and
 
 const workflowRequirements = `Custom workflow steps need a paid Slack plan (they cannot be developed or used on the Free plan); on Enterprise Grid the app must be installed at the organization level. Steps only run while ChatKeeper is running and connected: Slack waits for a result and a step's token expires after 15 minutes, so run the workflow again if ChatKeeper was offline.
 Text outputs are capped at 39,000 bytes so they fit in a Slack message; for longer threads, later messages are left out, Truncated is true, and the Full JSON link (or Save thread file) has everything.
-Slack does not tell a step who ran the workflow (the Person input is whatever the workflow's builder chose), and guests can run workflows too. So ChatKeeper never trusts the Person alone: every step sends that person a direct message with a Confirm button and runs only when they click it within 10 minutes and are a member of the thread's channel, public or private. One click also approves that workflow run's other ChatKeeper steps in the same channel for 24 hours; Delete thread from Slack always asks again. Search only returns channels the confirming person is a member of. Waiting confirmations survive a ChatKeeper restart.
+Slack does not tell a step who ran the workflow (the Person input is whatever the workflow's builder chose), and guests can run workflows too. So ChatKeeper never trusts the Person alone: every step sends that person a direct message with a Confirm button and runs only when they click it within 10 minutes and are a member of the thread's channel, public or private. One click also approves that workflow run's other ChatKeeper steps in the same channel for 24 hours; Delete thread from Slack always asks again. Search only returns channels the confirming person is a member of. Waiting confirmations survive a ChatKeeper restart; their step tokens are kept encrypted in the credential store, never in the state folder, and removed once the step finishes.
 Delete thread from Slack also keeps every cleanup safety check: cleanup must be on, the thread must already be archived and complete, and the archived root must carry that owner's delete-approval reaction (make the workflow's emoji your delete-approval reaction).`
 
 // ActionSetup implements pluginapi.ActionSetup.
@@ -342,6 +342,9 @@ func (s *Session) functionExecuted(ctx context.Context, raw pluginapi.Message) {
 		req.Thread = pluginapi.Key{Channel: channel, RootTS: root}
 	}
 	meta := stepMeta{execution: ev.ExecutionID}
+	if token != s.client.token {
+		meta.token = token
+	}
 	if executionPattern.MatchString(ev.WorkflowRun) {
 		meta.workflow = ev.WorkflowRun
 	}
@@ -350,13 +353,20 @@ func (s *Session) functionExecuted(ctx context.Context, raw pluginapi.Message) {
 
 // stepCompleter reports a step result with the execution's function-scoped
 // token. It does not depend on the session: a delete stops the session first.
+//
+// Slack's functions.completeSuccess/completeError pages list no token type
+// ("No scopes required"); workflow tokens are "a subset of bot tokens" that
+// expire 15 minutes after issue or when the step completes
+// (https://docs.slack.dev/authentication/tokens#workflow). So the workflow
+// token is used whenever it is known, and if Slack rejects it as expired or
+// of the wrong type the bot token is tried once.
 func (s *Session) stepCompleter(execution, token string) pluginapi.ActionComplete {
-	client, log := s.client.http, s.client.log
+	client, log, bot := s.client.http, s.client.log, s.client.token
 	return func(ctx context.Context, result pluginapi.ActionResult, err error) {
 		method, body := "functions.completeSuccess", map[string]any{"function_execution_id": execution}
 		if err != nil {
 			method = "functions.completeError"
-			body["error"] = "ChatKeeper: " + pluginapi.Redact(err.Error(), token)
+			body["error"] = "ChatKeeper: " + pluginapi.Redact(err.Error(), token, bot)
 		} else {
 			outputs := result.Outputs
 			if outputs == nil {
@@ -364,11 +374,19 @@ func (s *Session) stepCompleter(execution, token string) pluginapi.ActionComplet
 			}
 			body["outputs"] = outputs
 		}
-		if e := postStep(ctx, client, method, token, body); e != nil && log != nil {
-			log.Warn("workflow step completion failed", "method", method, "error", pluginapi.Redact(e.Error(), token))
+		e := postStep(ctx, client, method, token, body)
+		var api apiError
+		if e != nil && token != bot && errors.As(e, &api) && tokenRejected[api.code] {
+			e = postStep(ctx, client, method, bot, body)
+		}
+		if e != nil && log != nil {
+			log.Warn("workflow step completion failed", "method", method, "error", pluginapi.Redact(e.Error(), token, bot))
 		}
 	}
 }
+
+// tokenRejected are Slack errors that blame the token, not the request.
+var tokenRejected = map[string]bool{"invalid_auth": true, "not_authed": true, "token_expired": true, "token_revoked": true, "not_allowed_token_type": true}
 
 func postStep(ctx context.Context, client *http.Client, method, token string, body map[string]any) error {
 	return postStepDoc(ctx, client, method, token, body, nil)
