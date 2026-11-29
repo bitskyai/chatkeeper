@@ -180,7 +180,7 @@ func TestWizardBackTestSkipPickerAndCheckNow(t *testing.T) {
 	fake.MarkReply(true)
 	waitRunning(t, a)
 	c.do("POST", "/setup/check", nil)
-	c.expect("Try your first archive", "#fixture", "app is a member", "thread scanned", "on a reply (101.000001)", "Polling only reads reactions on the first message of a thread", "Live events are off (polling only)", "first message of each thread only")
+	c.expect("Try your first archive", "#fixture", "app is a member", "thread scanned", "on a reply in the thread from", "Polling only reads reactions on the first message of a thread", "Live events are off (polling only)", "first message of each thread only")
 	fake.MarkReply(false)
 	fake.Mark(true)
 	c.do("POST", "/setup/check", nil)

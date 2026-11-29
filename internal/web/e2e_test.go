@@ -223,7 +223,7 @@ func TestBrowserWizard(t *testing.T) {
 				// Items 5 and 6: polling-only Check now explains, then archives.
 				fake.MarkReply(true)
 				click("#check-now")
-				run(has("on a reply (101.000001)"), has("app is a member"), has("Live events are off (polling only)"))
+				run(has("on a reply in the thread from"), has("app is a member"), has("Live events are off (polling only)"))
 				capture("check-now-log")
 				fake.MarkReply(false)
 				fake.Mark(true)
