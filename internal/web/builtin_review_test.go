@@ -26,20 +26,11 @@ func TestBuiltinSettingsWithTriggerOwners(t *testing.T) {
 		}
 		f.waitConnected()
 	}
-	if got := f.workspace().Trigger.Owners; len(got) != 1 || got[0] != "UOWNER" {
-		t.Fatal("owners not saved", got)
-	}
-	// An invalid save re-renders the form with the posted owners.
-	bad := url.Values{}
-	for k, v := range form {
-		bad[k] = v
-	}
-	bad["save_folder"] = []string{"../outside"}
-	if w := send("POST", "/settings/integrations", bad); w.Code != http.StatusBadRequest || !strings.Contains(w.Body.String(), "UOWNER") {
-		t.Fatal("invalid save", w.Code)
+	if got := f.workspace().Trigger.Owners; len(got) != 0 {
+		t.Fatal("Integrations changed trigger owners", got)
 	}
 	dest := filepath.Join(f.home, "moved", "archive")
-	if w := send("POST", "/settings/integrations", url.Values{"csrf": {csrf}, "workspace": {"fixture"}, "action": {"move_archive"}, "archive_path": {dest}}); w.Code != http.StatusSeeOther {
+	if w := send("POST", "/settings/advanced", url.Values{"csrf": {csrf}, "workspace": {"fixture"}, "action": {"move_archive"}, "archive_path": {dest}}); w.Code != http.StatusSeeOther {
 		t.Fatal("move", w.Code, w.Body.String())
 	}
 }
@@ -170,7 +161,7 @@ func TestArchiveMoveSymlinkMissingParent(t *testing.T) {
 	send := f.session()
 	csrf := csrfOf(t, send("GET", "/settings/integrations?workspace=fixture", nil).Body.String())
 	for _, dest := range []string{filepath.Join(link, "new", "archive"), filepath.Join(link, "archive2")} {
-		w := send("POST", "/settings/integrations", url.Values{"csrf": {csrf}, "workspace": {"fixture"}, "action": {"move_archive"}, "archive_path": {dest}})
+		w := send("POST", "/settings/advanced", url.Values{"csrf": {csrf}, "workspace": {"fixture"}, "action": {"move_archive"}, "archive_path": {dest}})
 		if w.Code != http.StatusBadRequest || !strings.Contains(w.Body.String(), "outside the current archive folder") {
 			t.Fatal("move into the archive through a symlink", dest, w.Code)
 		}
@@ -193,7 +184,7 @@ func TestArchiveMoveSyncsBeforeSwitch(t *testing.T) {
 	send := f.session()
 	csrf := csrfOf(t, send("GET", "/settings/integrations?workspace=fixture", nil).Body.String())
 	move := func(dest string) int {
-		return send("POST", "/settings/integrations", url.Values{"csrf": {csrf}, "workspace": {"fixture"}, "action": {"move_archive"}, "archive_path": {dest}}).Code
+		return send("POST", "/settings/advanced", url.Values{"csrf": {csrf}, "workspace": {"fixture"}, "action": {"move_archive"}, "archive_path": {dest}}).Code
 	}
 	cfgPath := filepath.Join(f.home, "config.yaml")
 	orig := syncDir

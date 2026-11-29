@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"os"
 	"regexp"
 	"strings"
 	"testing"
@@ -208,17 +209,34 @@ func TestRulesLegacySettings(t *testing.T) {
 	}
 }
 
-// Old pages redirect to Rules; their handlers stay callable.
+// Old pages and form posts redirect to Rules without running old actions.
 func TestOldPagesRedirectToRules(t *testing.T) {
 	f := newBuiltinFixture(t, "")
 	send := f.session()
-	for _, path := range []string{"/settings/cleanup?workspace=fixture", "/settings/workflow?workspace=fixture", "/cleanup/?workspace=fixture"} {
-		w := send("GET", path, nil)
-		if w.Code != http.StatusSeeOther || w.Header().Get("Location") != "/rules?workspace=fixture" {
-			t.Fatal(path, w.Code, w.Header())
+	before, err := os.ReadFile(f.a.opts.Config)
+	if err != nil {
+		t.Fatal(err)
+	}
+	csrf := csrfOf(t, send("GET", "/rules?workspace=fixture", nil).Body.String())
+	for _, method := range []string{"GET", "POST"} {
+		for _, path := range []string{"/settings/cleanup?workspace=fixture", "/settings/workflow?workspace=fixture", "/cleanup/?workspace=fixture", "/legacy/settings/cleanup?workspace=fixture", "/legacy/settings/workflow?workspace=fixture", "/legacy/cleanup/?workspace=fixture", "/cleanup/preview?workspace=fixture", "/cleanup/apply?workspace=fixture"} {
+			w := send(method, path, url.Values{"csrf": {csrf}, "workspace": {"fixture"}, "action": {"disable"}})
+			if w.Code != http.StatusSeeOther || w.Header().Get("Location") != "/rules?workspace=fixture" {
+				t.Fatal(path, w.Code, w.Header())
+			}
 		}
 	}
-	for _, path := range []string{"/settings/integrations?workspace=fixture", "/legacy/settings/cleanup?workspace=fixture", "/legacy/cleanup/?workspace=fixture"} {
+
+	after, err := os.ReadFile(f.a.opts.Config)
+	if err != nil || string(before) != string(after) {
+		t.Fatal("old route changed configuration", err)
+	}
+	var runs int
+	if err := f.a.db.QueryRow("SELECT COUNT(*) FROM cleanup_runs").Scan(&runs); err != nil || runs != 0 {
+		t.Fatal("old route started cleanup", runs, err)
+	}
+
+	for _, path := range []string{"/settings/integrations?workspace=fixture", "/settings/advanced?workspace=fixture"} {
 		if w := send("GET", path, nil); w.Code != 200 {
 			t.Fatal(path, w.Code)
 		}

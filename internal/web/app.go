@@ -58,19 +58,21 @@ type App struct {
 	epochMu sync.Mutex
 	// sweptEpoch is the delete epoch whose older pending deletes were
 	// last called off, per workspace (builtin.mu).
-	sweptEpoch        map[string]string
-	cleanupSettingsMu sync.Mutex
-	installMu         sync.Mutex
-	mu, authMu        sync.Mutex
-	viewerMu          sync.Mutex
-	attempts          map[string]attempts
-	launchToken       string
-	existingConfig    bool
-	protocol          http.Handler
-	wizards           map[string]*wizard
-	reportMu          sync.Mutex
-	checks            map[string]*checkState
-	labels            labelCache
+	sweptEpoch map[string]string
+	// schedCache keeps the parsed scheduled runs per workspace (scheduled.go).
+	schedMu        sync.Mutex
+	schedCache     map[string]*scheduledCache
+	installMu      sync.Mutex
+	mu, authMu     sync.Mutex
+	viewerMu       sync.Mutex
+	attempts       map[string]attempts
+	launchToken    string
+	existingConfig bool
+	protocol       http.Handler
+	wizards        map[string]*wizard
+	reportMu       sync.Mutex
+	checks         map[string]*checkState
+	labels         labelCache
 	// probeMu guards the dashboard probes and the Rules choices.
 	probeMu sync.Mutex
 	probes  map[string]*probeState
@@ -114,20 +116,21 @@ type card struct {
 	Ready    bool
 }
 type workspaceRow struct {
-	Platform, Storage, RulesURL                              string
-	Status                                                   status
-	Sentence                                                 sentenceView
-	Problems                                                 []problemCard
-	Recent                                                   []recentRow
-	ID, State, Error, Transport, CleanupTitle, WorkflowSteps string
-	LastCapture                                              when
-	Paused                                                   bool
-	Fields                                                   []field
-	Activity                                                 []activityRow
-	Check                                                    *checkView
-	Upgrades                                                 []pluginapi.Link
-	Runs                                                     []runRow
-	CSRF                                                     string
+	Platform, Storage, RulesURL                string
+	Status                                     status
+	Sentence                                   sentenceView
+	Problems                                   []problemCard
+	Recent                                     []recentRow
+	Scheduled                                  []scheduledRunRow
+	ID, State, Error, Transport, WorkflowSteps string
+	LastCapture                                when
+	Paused                                     bool
+	Fields                                     []field
+	Activity                                   []activityRow
+	Check                                      *checkView
+	Upgrades                                   []pluginapi.Link
+	Runs                                       []runRow
+	CSRF                                       string
 }
 type page struct {
 	Simple                                                       bool
@@ -401,17 +404,10 @@ func (a *App) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		a.serveViewer(w, r, "")
 		return
 	}
-	// The pages Rules replaced stay reachable under /legacy until the old UI
-	// is removed (simple setup PR 6); their old URLs redirect to Rules.
-	if rest, ok := strings.CutPrefix(r.URL.Path, "/legacy/"); ok && (r.Method == "GET" || r.Method == "HEAD") {
-		switch {
-		case rest == "settings/cleanup":
-			a.cleanupSettings(w, r, csrf, false)
-		case rest == "settings/workflow":
-			a.workflowSettings(w, r, csrf)
-		case strings.HasPrefix(rest, "cleanup/"):
-			a.cleanupPage(w, r, id, csrf)
-		default:
+	if rest, ok := strings.CutPrefix(r.URL.Path, "/legacy/"); ok {
+		if rest == "settings/cleanup" || rest == "settings/workflow" || strings.HasPrefix(rest, "cleanup/") {
+			redirectToRules(w, r)
+		} else {
 			http.NotFound(w, r)
 		}
 		return
@@ -428,13 +424,7 @@ func (a *App) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case r.URL.Path == "/rules" || strings.HasPrefix(r.URL.Path, "/rules/"):
 		a.rules(w, r, csrf)
 	case strings.HasPrefix(r.URL.Path, "/cleanup/"):
-		// The Cleanup page is replaced by Rules; its actions stay callable
-		// until the old UI is removed.
-		if r.Method == "GET" || r.Method == "HEAD" {
-			redirectToRules(w, r)
-			return
-		}
-		a.cleanupPage(w, r, id, csrf)
+		redirectToRules(w, r)
 	case strings.HasPrefix(r.URL.Path, "/setup/"):
 		a.setup(w, r, id, csrf)
 	case strings.HasPrefix(r.URL.Path, "/settings/"):

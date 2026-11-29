@@ -119,8 +119,7 @@ func (Plugin) ActionSetup(actions []pluginapi.ActionSpec) pluginapi.ActionGuide 
 		Instructions: workflowInstructions,
 		Requirements: workflowRequirements,
 		Manifest:     WorkflowManifest(actions),
-		Help:         append(append([]string{}, workflowHelp...), builtinHelpKeys()...),
-		Builtin:      builtinRequirements,
+		Help:         workflowHelp,
 		Links: []pluginapi.Link{
 			{Label: "Your Slack apps", URL: "https://api.slack.com/apps"},
 			{Label: "Slack: custom workflow steps", URL: "https://docs.slack.dev/workflows/workflow-steps"},
@@ -295,7 +294,7 @@ func (s *Session) functionExecuted(ctx context.Context, raw pluginapi.Message) {
 		complete(c, pluginapi.ActionResult{}, errors.New(message))
 	}
 	if s.actions == nil {
-		fail("Workflow steps are turned off. Turn on Settings > Workflow steps in ChatKeeper.")
+		fail("Workflow steps are turned off. In ChatKeeper, turn on Run workflow steps in Settings > Integrations.")
 		return
 	}
 	known := false

@@ -38,9 +38,6 @@ func (h *harness) tasks() {
 	h.fixture("finish-setup", h.finishSetup)
 	_ = h.homePage()
 	h.task("T2", func() (string, error) {
-		if h.pageFlow() == "legacy" {
-			return h.unavailable("dashboard rule sentence")
-		}
 		s := strings.ToLower(h.text())
 		for _, clue := range []string{"you", "react", "channel", "saves", "1", "minute"} {
 			if !strings.Contains(s, clue) {

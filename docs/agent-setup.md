@@ -158,3 +158,5 @@ what to run next.
 
 Configuration itself is done with `chatkeeper setup`, not over MCP. HTTP MCP
 (`/mcp`) does not offer these tools.
+
+The browser setup is Connect → Your rule → Try it. Rules shows the editable sentence. New browser setup enables archive, thread files, 📥 notification and deletion after one minute, with consent. Turn Delete off on Your rule or Rules; turn files and notifications off under Rules > More options. Move archive is in Settings > Advanced; Workflow Builder steps are in Settings > Integrations. Existing YAML schedules remain honoured; Rules can stop a schedule. CLI agents must still ask the human to choose `--after-archive delete|keep`.
