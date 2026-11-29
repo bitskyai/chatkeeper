@@ -5,6 +5,7 @@ package web
 import (
 	"context"
 	"github.com/chromedp/chromedp"
+	"github.com/chromedp/chromedp/kb"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
@@ -71,9 +72,10 @@ func TestBrowserBuiltinWorkflow(t *testing.T) {
 				t.Error("settings page scrolls horizontally at", size.w)
 			}
 			capture("builtin")
-			var opened bool
-			run(browserEvaluate(`var d = document.querySelector('[id^="help-builtin-delete-"]'); d.open = true; d.scrollIntoView(); true`, &opened), has("To undo, remove"))
+			run(chromedp.Click(chromedp.CSS(`[data-help] .help-toggle[data-help-key="builtin.delete"]`)), has("To undo, remove"))
 			capture("help")
+			// Close the popover so it does not cover the mode controls at narrow widths.
+			run(chromedp.KeyEvent(kb.Escape))
 			save := func(mode, want string) {
 				t.Helper()
 				run(chromedp.Click(chromedp.CSS(`input[name=mode][value=` + mode + `]`)))
