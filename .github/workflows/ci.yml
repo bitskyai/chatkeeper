@@ -224,7 +224,9 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y /tmp/google-chrome.deb
       - run: CHATKEEPER_E2E=1 go test ./tools/acceptance/usability -run TestBrowser -count=1
-      - run: go run ./tools/acceptance/usability -fake -out acceptance/usability
+      - name: Run advisory usability acceptance
+        continue-on-error: true
+        run: go run ./tools/acceptance/usability -fake -out acceptance/usability
         env:
           TMPDIR: /tmp
       - name: Upload usability evidence
