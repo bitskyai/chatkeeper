@@ -15,8 +15,8 @@ import (
 )
 
 func (h *harness) tasks() {
-	// Missing forthcoming UI is detected from what is visible, not the branch,
-	// release number or expected URL. Never bypass the wizard by writing config.
+	// The app declares its flow independently of the controls under test.
+	// Never bypass the wizard by writing config.
 	h.baseline, _ = h.thread()
 	if len(h.baseline) == 4 {
 		_ = h.react(h.user, h.baseline[0].TS, true)
@@ -199,13 +199,11 @@ func (h *harness) tasks() {
 }
 func (h *harness) rules() bool {
 	if strings.EqualFold(strings.TrimSpace(h.heading()), "Rules") {
-		h.newSurface = true
 		return true
 	}
 	if !h.has("link", "Rules") {
 		return false
 	}
-	h.newSurface = true
 	return h.click("link", "Rules") == nil
 }
 func (h *harness) heading() string {

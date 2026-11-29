@@ -298,13 +298,28 @@ func (h *harness) cleanup() {
 	h.fault.Store(0)
 	old := h.ctx
 	var cancel context.CancelFunc
-	h.ctx, cancel = context.WithTimeout(context.Background(), 2*time.Minute)
+	h.ctx, cancel = context.WithTimeout(context.Background(), 15*time.Minute)
 	defer cancel()
 	defer func() { h.ctx = old }()
 	var leftovers []string
 	for i := len(posts) - 1; i >= 0; i-- {
 		p := posts[i]
-		r, err := h.api(p.token, "chat.delete", map[string]string{"channel": h.channel, "ts": p.ts})
+		overall := h.ctx
+		postCtx, postCancel := context.WithTimeout(overall, time.Minute)
+		h.ctx = postCtx
+		var r apiReply
+		var err error
+		for attempt := 0; attempt < 3; attempt++ {
+			r, err = h.api(p.token, "chat.delete", map[string]string{"channel": h.channel, "ts": p.ts})
+			if err == nil || r.Error == "message_not_found" || postCtx.Err() != nil {
+				break
+			}
+			if h.pause(250*time.Millisecond) != nil {
+				break
+			}
+		}
+		postCancel()
+		h.ctx = overall
 		if err != nil && r.Error != "message_not_found" {
 			leftovers = append(leftovers, p.ts)
 		}

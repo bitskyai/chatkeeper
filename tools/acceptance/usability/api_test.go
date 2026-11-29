@@ -4,6 +4,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -216,5 +217,29 @@ func TestMissingControlsFailOnceSurfaceDetected(t *testing.T) {
 	_, err = h.unavailable("control")
 	if err == nil {
 		t.Fatal("missing control must fail")
+	}
+}
+
+func TestCleanupRetriesFailuresAndReportsLeftovers(t *testing.T) {
+	attempts := map[string]int{}
+	h := &harness{ctx: context.Background(), channel: "CFIXTURE", client: &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		var args map[string]string
+		_ = json.NewDecoder(r.Body).Decode(&args)
+		ts := args["ts"]
+		attempts[ts]++
+		reply := `{"ok":true}`
+		if ts == "failed" || (ts == "retry" && attempts[ts] == 1) {
+			reply = `{"ok":false,"error":"temporary"}`
+		}
+		return &http.Response{StatusCode: 200, Header: http.Header{}, Body: io.NopCloser(strings.NewReader(reply))}, nil
+	})}}
+	h.trackPost("retry", "xoxb-synthetic")
+	h.trackPost("failed", "xoxb-synthetic")
+	h.cleanup()
+	if attempts["retry"] < 2 || attempts["failed"] < 2 {
+		t.Fatal("cleanup did not retry failed deletes")
+	}
+	if len(h.report.Results) != 1 || !strings.Contains(h.report.Results[0].Detail, "failed") || strings.Contains(h.report.Results[0].Detail, "retry") {
+		t.Fatal("cleanup did not report only leftovers")
 	}
 }

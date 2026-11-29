@@ -53,7 +53,7 @@ type harness struct {
 	secondJoin                                        atomic.Bool
 	postsMu                                           sync.Mutex
 	posts                                             []postedMessage
-	newSurface                                        bool
+	newSurface, flowKnown                             bool
 }
 
 func main() {

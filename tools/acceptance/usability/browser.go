@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"regexp"
 	"strings"
 	"time"
 
@@ -95,8 +94,19 @@ func (h *harness) waitText(s string, timeout time.Duration) error {
 }
 func (h *harness) snapshot(label string) error {
 	h.step++
-	if regexp.MustCompile(`(?i)step\s+[1-3]\s+of\s+3\b`).MatchString(h.text()) || h.has("link", "Rules") {
-		h.newSurface = true
+	var flow string
+	if e := h.eval(`document.documentElement.getAttribute('data-flow') || ''`, &flow); e != nil {
+		return errors.New("flow signal inspection failed")
+	}
+	switch flow {
+	case "simple":
+		h.newSurface, h.flowKnown = true, true
+	case "legacy":
+		h.flowKnown = true
+	default:
+		if !h.flowKnown {
+			return errors.New("app flow signal missing or unknown")
+		}
 	}
 	if title := h.heading(); title != "" && !h.seenScreens[title] {
 		h.seenScreens[title] = true
