@@ -552,7 +552,14 @@ func strconvInt(v any) (int, error) {
 	}
 	return 0, ErrIntegrity
 }
+
+// comparison renders the normalized content Save uses to decide whether a
+// refresh changed anything. Verbatim transport responses (raw/) are compared
+// separately by dropRepeatedRaw: plugins key them by their digest, and a source
+// API's response bytes vary between reads of an unchanged thread (reaction user
+// order, regenerated block ids, cache metadata).
 func comparison(v pluginapi.Snapshot) ([]byte, error) {
+	v.Documents, v.RawDocuments = nil, nil
 	b, e := Canonical(v.Messages)
 	if e != nil {
 		return nil, e
@@ -673,6 +680,9 @@ func (s *Folder) Save(ctx context.Context, k pluginapi.Key, v pluginapi.Snapshot
 		if e != nil {
 			return false, e
 		}
+		// Keep every raw response that carries information; drop only those
+		// repeating one already archived (see rawInformation).
+		newRaw := dropRepeatedRaw(old, &v)
 		v, e = Prepare(v)
 		if e != nil {
 			return false, e
@@ -688,7 +698,7 @@ func (s *Folder) Save(ctx context.Context, k pluginapi.Key, v pluginapi.Snapshot
 		if e != nil {
 			return false, e
 		}
-		if bytes.Equal(a, b) {
+		if bytes.Equal(a, b) && newRaw == 0 {
 			return false, nil
 		}
 
@@ -791,4 +801,17 @@ func rawUsers(v pluginapi.Snapshot) map[string]any {
 		users[id] = user
 	}
 	return users
+}
+
+// Modified is when k's archive was last written: the time of its manifest.
+// An unchanged refresh does not write, so this is the last real change.
+func (s *Folder) Modified(k pluginapi.Key) (time.Time, error) {
+	if !validKey(k) {
+		return time.Time{}, ErrIntegrity
+	}
+	info, e := s.root.Lstat("archive/" + k.Channel + "/" + k.RootTS + "/manifest.json")
+	if e != nil {
+		return time.Time{}, e
+	}
+	return info.ModTime(), nil
 }

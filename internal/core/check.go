@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"github.com/bitskyai/chatkeeper/pkg/pluginapi"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -30,7 +31,15 @@ type CheckReport struct {
 	Replies            []pluginapi.ReplyReaction
 	Error              string
 	Hints              []string
+	// Findings are Hints with a kind: "problem" (something to fix), "tip"
+	// (why a thread did not archive) or "info" (how capture works now).
+	Findings []Finding
 }
+
+// Finding is one explained check result. Text names channels and threads the
+// way people know them; Channel and RootTS carry the ids for tooltips, links
+// and the technical log.
+type Finding struct{ Kind, Text, Channel, RootTS string }
 
 // ChannelCheck is the per-channel part of a CheckReport.
 type ChannelCheck struct {
@@ -170,7 +179,7 @@ func (r *Runtime) check(parent context.Context, s pluginapi.Session, req checkRe
 		report.Error = "Some reads failed: " + e.Error()
 	}
 	report.hints()
-	r.record("check", fmt.Sprintf("Check now: %d channels, %d hints", len(report.Channels), len(report.Hints)))
+	r.record("check", fmt.Sprintf("Check now finished: %s, %s", Plural(len(report.Channels), "channel", "channels"), Plural(len(report.Hints), "finding", "findings")))
 	return report, e
 }
 
@@ -198,10 +207,13 @@ func (r *Runtime) inspectChannels(ctx context.Context, s pluginapi.Session, chan
 	if e != nil {
 		return
 	}
+	found := []pluginapi.Channel{}
 	for _, st := range statuses {
 		ch := trace.channel(st.ID)
 		ch.Name, ch.Member, ch.MemberKnown, ch.Problem = st.Name, st.Member, true, st.Problem
+		found = append(found, pluginapi.Channel{ID: st.ID, Name: st.Name})
 	}
+	r.setNames(found)
 }
 
 func (r *Runtime) inspectReplies(ctx context.Context, s pluginapi.Session, roots []pluginapi.RootRef, trace *CheckReport) {
@@ -284,7 +296,19 @@ func colons(names []string) string {
 }
 
 func (c *CheckReport) hints() {
-	add := func(format string, args ...any) { c.Hints = append(c.Hints, fmt.Sprintf(format, args...)) }
+	c.Hints, c.Findings = nil, nil
+	kind := "problem"
+	where := Finding{}
+	add := func(format string, args ...any) {
+		defer func() { kind, where = "problem", Finding{} }()
+		text := fmt.Sprintf(format, args...)
+		c.Hints = append(c.Hints, text)
+		c.Findings = append(c.Findings, Finding{Kind: kind, Text: text, Channel: where.Channel, RootTS: where.RootTS})
+	}
+	names := map[string]string{}
+	for _, ch := range c.Channels {
+		names[ch.ID] = ch.Name
+	}
 	if c.Error != "" {
 		add("%s", c.Error)
 	}
@@ -304,17 +328,17 @@ func (c *CheckReport) hints() {
 		required[n] = true
 	}
 	for _, ch := range c.Channels {
-		label := ch.ID
-		if ch.Name != "" {
-			label = "#" + ch.Name + " (" + ch.ID + ")"
-		}
+		label := channelPhrase(ch.Name)
 		if ch.MemberKnown && !ch.Member {
+			where = Finding{Channel: ch.ID}
 			add("ChatKeeper is not a member of %s. Invite it to the channel, then check again.", label)
 		}
 		if ch.Problem != "" {
+			where = Finding{Channel: ch.ID}
 			add("%s: %s", label, ch.Problem)
 		}
 		if ch.Error != "" {
+			where = Finding{Channel: ch.ID}
 			add("Could not read history in %s: %s", label, ch.Error)
 		}
 		for _, root := range ch.Roots {
@@ -330,11 +354,13 @@ func (c *CheckReport) hints() {
 			if has {
 				triggered = true
 				if !root.Matched {
-					add("Thread %s in %s has some trigger reactions, but the rule needs %s.", root.RootTS, label, rule)
+					kind, where = "tip", Finding{Channel: ch.ID, RootTS: root.RootTS}
+					add("%s in %s has some trigger reactions, but the rule needs %s.", capital(threadPhrase(root.RootTS)), label, rule)
 				}
 			}
 			if strings.HasPrefix(root.Result, "archive failed") || strings.HasPrefix(root.Result, "not archived") || strings.HasPrefix(root.Result, "archived; ") {
-				add("Thread %s in %s: %s", root.RootTS, label, root.Result)
+				kind, where = "problem", Finding{Channel: ch.ID, RootTS: root.RootTS}
+				add("%s in %s: %s", capital(threadPhrase(root.RootTS)), label, root.Result)
 			}
 		}
 	}
@@ -348,13 +374,16 @@ func (c *CheckReport) hints() {
 		if matchedRoots[reply.Channel+"/"+reply.RootTS] {
 			continue
 		}
+		kind, where = "tip", Finding{Channel: reply.Channel, RootTS: reply.RootTS}
+		in := threadPhrase(reply.RootTS) + " in " + channelPhrase(names[reply.Channel])
 		if c.Realtime {
-			add("Found :%s: on a reply (%s) in thread %s. Live events archive reply reactions as they arrive. Full scans also recover reply reactions added while live events were disconnected.", reply.Name, reply.TS, reply.RootTS)
+			add("Found :%s: on a reply in %s. Live events archive reply reactions as they arrive. Full scans also recover reply reactions added while live events were disconnected.", reply.Name, in)
 		} else {
-			add("Found :%s: on a reply (%s) in thread %s. Polling only reads reactions on the first message of a thread; add it there, or enable live events to archive from reply reactions.", reply.Name, reply.TS, reply.RootTS)
+			add("Found :%s: on a reply in %s. Polling only reads reactions on the first message of a thread; add it there, or enable live events to archive from reply reactions.", reply.Name, in)
 		}
 	}
 	if !triggered && len(c.Channels) > 0 && len(c.Replies) == 0 {
+		kind = "tip"
 		if len(otherNames) > 0 {
 			names := []string{}
 			for n := range otherNames {
@@ -366,15 +395,58 @@ func (c *CheckReport) hints() {
 			add("No reactions found on thread roots in the watched channels. Add %s to the first message of a thread.", rule)
 		}
 	}
+	kind = "info"
+	every := Every(c.Interval)
 	if !c.Realtime {
 		next := ""
 		if !c.NextPoll.IsZero() {
 			next = fmt.Sprintf(" The last automatic check ran at %s; the next is due around %s.", c.LastPoll.UTC().Format(time.TimeOnly+" UTC"), c.NextPoll.UTC().Format(time.TimeOnly+" UTC"))
 		}
-		add("Live events are off (polling only): automatic checks run every %s and read reactions on the first message of each thread only.%s Check now scans immediately.", c.Interval, next)
+		add("Live events are off (polling only): automatic checks run every %s and read reactions on the first message of each thread only.%s Check now scans immediately.", every, next)
 	} else if !c.RealtimeConnected && c.RealtimeDetail != "" {
-		add("Live events are configured but not connected: %s Polling still runs every %s (first-message reactions only).", c.RealtimeDetail, c.Interval)
+		add("Live events are configured but not connected: %s A backup check still runs every %s (first-message reactions only).", c.RealtimeDetail, every)
 	} else {
-		add("Live events are connected: a trigger reaction on any message in a thread, including replies, archives it as soon as it is added. Polling every %s re-checks first-message reactions; full scans also recover missed reply reactions.", c.Interval)
+		add("Live events are connected: a trigger reaction on any message in a thread, including replies, archives it as soon as it is added. A backup check every %s re-reads first-message reactions; full scans also recover missed reply reactions.", every)
 	}
+}
+
+// channelPhrase names a channel for people: "#name", or "a channel" while the
+// name is unknown (the id is kept on the Finding, never in the text).
+func channelPhrase(name string) string {
+	if name != "" {
+		return "#" + name
+	}
+	return "a channel"
+}
+
+// threadPhrase names a thread by when it was posted: "the thread from 2 Jan
+// 2026 15:04 UTC", or "a thread" when the id is not a time.
+func threadPhrase(ts string) string {
+	sec, _, _ := strings.Cut(ts, ".")
+	if n, e := strconv.ParseInt(sec, 10, 64); e == nil && n > 0 {
+		return "the thread from " + time.Unix(n, 0).UTC().Format("2 Jan 2006 15:04 UTC")
+	}
+	return "a thread"
+}
+
+func capital(s string) string {
+	if s == "" {
+		return s
+	}
+	return strings.ToUpper(s[:1]) + s[1:]
+}
+
+// Every renders a poll interval for people: "2 minutes", "30 seconds", "1 hour".
+func Every(d time.Duration) string {
+	switch {
+	case d <= 0:
+		return "2 minutes"
+	case d%time.Hour == 0:
+		return Plural(int(d/time.Hour), "hour", "hours")
+	case d%time.Minute == 0:
+		return Plural(int(d/time.Minute), "minute", "minutes")
+	case d >= time.Second:
+		return Plural(int(d.Round(time.Second)/time.Second), "second", "seconds")
+	}
+	return d.String()
 }

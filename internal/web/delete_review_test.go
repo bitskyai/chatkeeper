@@ -191,8 +191,12 @@ func TestCaptureViewChangeStartsEpoch(t *testing.T) {
 	if armed != 0 {
 		t.Fatal("a polling scan armed a live-events epoch")
 	}
-	// Without in_thread only first-message reactions count, which both
-	// views see: the view is recorded and nothing is unarmed.
+}
+
+// Without in_thread only first-message reactions count, which both views
+// see: a view change is recorded and nothing is unarmed.
+func TestCaptureViewChangeRootOnly(t *testing.T) {
+	var armed int
 	g := newBuiltinFixture(t, `{delete: {enabled: true, undo_minutes: 0}}`)
 	g.waitArmed()
 	if _, e := g.a.db.Exec("UPDATE delete_epochs SET view=? WHERE workspace='fixture'", core.ViewRoots); e != nil {

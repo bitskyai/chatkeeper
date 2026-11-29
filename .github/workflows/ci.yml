@@ -105,6 +105,13 @@ jobs:
           name: help-popovers
           path: /tmp/help-popovers
           if-no-files-found: warn
+      - name: Upload workspace view screenshots
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: workspace-view-screenshots
+          path: /tmp/help-popovers/workspace-view
+          if-no-files-found: warn
   packaging:
     runs-on: ubuntu-latest
     steps:

@@ -531,6 +531,12 @@ func Event(raw pluginapi.Message) pluginapi.Event {
 	kind := str(raw["type"])
 	var channel, ts, typ string
 	switch kind {
+	case "channel_rename", "group_rename":
+		ch, _ := raw["channel"].(map[string]any)
+		if c := str(ch["id"]); id(c, "channel") {
+			return pluginapi.Event{Channel: c, Kind: pluginapi.EventChannel}
+		}
+		return pluginapi.Event{}
 	case "reaction_added", "reaction_removed":
 		item, ok := raw["item"].(map[string]any)
 		if !ok || item["type"] != "message" {
