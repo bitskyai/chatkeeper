@@ -5,6 +5,7 @@ package web
 import (
 	"net/http"
 	"net/url"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -189,5 +190,39 @@ func TestRulesYouIsTokenOwnerNotArchiveOwner(t *testing.T) {
 	rulesPost(t, f, url.Values{"delete": {"on"}, "who_changed": {"1"}, "owners_consent": {"1"}, "who": {"owner"}})
 	if deleters() != "UOWNER" || strings.Contains(strings.Join(f.workspace().Trigger.Owners, ","), "UANA") {
 		t.Fatal("You resolved to someone other than the token owner", deleters(), f.workspace().Trigger.Owners)
+	}
+}
+
+// Owners the people list leaves out (a bot, a removed account) stay on the
+// page, ticked, and a save keeps them until someone unticks them.
+func TestRulesKeepsOwnersMissingFromPeopleList(t *testing.T) {
+	f := newBuiltinFixtureWith(t, simpleWorkflow, func(f *builtinFixture) {
+		ownerToken(t, f)
+		f.trigger = "{reactions: [file_cabinet], match: any, who: owner, owners: [UOWNER, UANA, UAPP]}"
+		f.cleanup = "{enabled: true, token_env: WORKFLOW_DELETE_TOKEN, scope: thread, min_age_hours: 0, allow_zero_age: true, approval: {who: owner, owners: [UOWNER, UANA, UAPP], reactions: [file_cabinet]}}"
+	})
+	f.a.probeMu.Lock()
+	f.a.dirs = map[string]*ruleDirectory{"fixture": {at: time.Now(), people: []pluginapi.Choice{{ID: "UOWNER", Label: "Owner"}, {ID: "UANA", Label: "Ana"}, {ID: "UCAT", Label: "Cat"}}}}
+	f.a.probeMu.Unlock()
+	trigger := func() string { return strings.Join(f.workspace().Trigger.Owners, ",") }
+	deleters := func() string { return strings.Join(f.workspace().CleanupApproval().Owners, ",") }
+	ticked := regexp.MustCompile(`name="owners" value="([^"]+)" checked`)
+	page := f.session()("GET", "/rules?workspace=fixture", nil).Body.String()
+	if !strings.Contains(page, `name="owners" value="UAPP" checked`) || !strings.Contains(visible(page), "UAPP (not a person; untick to remove)") {
+		t.Fatal("configured owner missing from the page", visible(page))
+	}
+	// Save what the page shows ticked, as the browser does.
+	form := url.Values{"delete": {"on"}, "who_changed": {"1"}, "who": {"people"}}
+	for _, m := range ticked.FindAllStringSubmatch(page, -1) {
+		form.Add("owners", m[1])
+	}
+	page = rulesPost(t, f, form)
+	if trigger() != "UOWNER,UANA,UAPP" || deleters() != "UOWNER,UANA,UAPP" || strings.Contains(page, "will be able to delete") {
+		t.Fatal("save dropped a configured owner", trigger(), deleters(), visible(page))
+	}
+	// Unticking it removes it, and it leaves the list.
+	page = rulesPost(t, f, url.Values{"delete": {"on"}, "who_changed": {"1"}, "who": {"people"}, "owners": {"UANA"}})
+	if trigger() != "UOWNER,UANA" || deleters() != "UOWNER,UANA" || strings.Contains(page, "UAPP") {
+		t.Fatal("unticked owner kept", trigger(), deleters())
 	}
 }

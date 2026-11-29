@@ -16,6 +16,7 @@ import (
 	"github.com/bitskyai/chatkeeper/pkg/pluginapi"
 	"html/template"
 	"maps"
+	"net"
 	"net/http"
 	"net/url"
 	"os"
@@ -196,7 +197,8 @@ func NewApp(o Options) (*App, error) {
 	}
 	if len(o.AllowedHosts) == 0 {
 		o.AllowedHosts = []string{o.Host}
-		if config.Loopback(o.Host) {
+		// localhost reaches a loopback listener and one on every interface.
+		if ip := net.ParseIP(o.Host); config.Loopback(o.Host) || ip != nil && ip.IsUnspecified() {
 			o.AllowedHosts = append(o.AllowedHosts, "localhost")
 		}
 	}
