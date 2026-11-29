@@ -126,7 +126,7 @@ func channelChoices(ctx context.Context, c *Client, team string) []pluginapi.Cho
 				choice.ID, choice.Keywords = cid, str(ch["name"])
 				choice.Label = "#" + str(ch["name"])
 				if str(ch["name"]) == "" {
-					choice.Label = cid
+					choice.Label, choice.Title = "a channel", cid
 				}
 				if method == "users.conversations" || ch["is_member"] == true {
 					choice.Group = "member"

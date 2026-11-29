@@ -56,7 +56,7 @@ type workflowSettingsPage struct {
 
 // channelChoice is one channel in the trigger's channel picker.
 type channelChoice struct {
-	ID, Label        string
+	ID, Label, Title string
 	Member, Selected bool
 }
 
@@ -75,25 +75,32 @@ func channelPicker(options []pluginapi.Choice, selected []string, running *app.R
 		}
 		seen[o.ID] = true
 		label := o.Label
-		if label == "" {
+		if label == "" || label == o.ID {
 			label = channelLabel(running, o.ID)
 		}
-		out = append(out, channelChoice{ID: o.ID, Label: label, Member: o.Group == "member", Selected: chosen[o.ID]})
+		out = append(out, channelChoice{ID: o.ID, Label: label, Title: channelTitle(o.ID), Member: o.Group == "member", Selected: chosen[o.ID]})
 	}
 	for _, id := range selected {
 		if !seen[id] {
 			seen[id] = true
-			out = append(out, channelChoice{ID: id, Label: channelLabel(running, id), Member: true, Selected: true})
+			// Not listed by the platform: a private channel the app cannot
+			// see (or one since removed), unless the runtime knows its name.
+			label := channelLabel(running, id)
+			if label == "a channel" {
+				label = "private channel"
+			}
+			out = append(out, channelChoice{ID: id, Label: label, Title: channelTitle(id), Member: true, Selected: true})
 		}
 	}
 	return out
 }
 
-// personLabel never shows an empty handle such as "Name (@)".
+// personLabel never shows an empty handle such as "Name (@)" nor a raw id:
+// an unnamed member is "a member" (the id is the choice's tooltip).
 func personLabel(label, id string) string {
 	label = strings.TrimSpace(strings.ReplaceAll(label, "(@)", ""))
-	if label == "" || label == "@" {
-		return id
+	if label == "" || label == "@" || label == id {
+		return "a member"
 	}
 	return label
 }
@@ -132,7 +139,7 @@ func (a *App) fillBuiltin(pg *workflowSettingsPage, entry config.Entry, setup pl
 	pg.Reactions = field{Name: "trigger_reactions", Title: "Trigger reactions", Widget: "reaction-picker", Value: strings.Join(ws.Trigger.Reactions, ","), Options: setup.Reactions}
 	members := make([]pluginapi.Choice, 0, len(setup.Members))
 	for _, m := range setup.Members {
-		m.Label = personLabel(m.Label, m.ID)
+		m.Label, m.Title = personLabel(m.Label, m.ID), "Member id "+m.ID
 		members = append(members, m)
 	}
 	pg.Owners = field{Name: "trigger_owners", Title: "Owners (when only owners may trigger)", Multiple: true, Options: members, Selected: map[string]bool{}}

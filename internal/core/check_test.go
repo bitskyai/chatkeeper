@@ -112,9 +112,9 @@ func TestCheckNowExplainsNoMatch(t *testing.T) {
 		marked, reply, out bool
 		want               string
 	}{
-		{name: "not member", out: true, want: "not a member of #fixture (CFIXTURE)"},
+		{name: "not member", out: true, want: "not a member of #fixture. Invite"},
 		{name: "wrong reaction", reaction: "heart", marked: true, want: "Found reactions :heart:, but none is in your trigger list (:mark:)"},
-		{name: "reply", reaction: "mark", reply: true, want: "Found :mark: on a reply (101.000001) in thread 100.000001"},
+		{name: "reply", reaction: "mark", reply: true, want: "Found :mark: on a reply in the thread from 1 Jan 1970 00:01 UTC in #fixture."},
 		{name: "nothing", reaction: "mark", want: "No reactions found on thread roots"},
 	}
 	for _, tc := range cases {
@@ -125,6 +125,14 @@ func TestCheckNowExplainsNoMatch(t *testing.T) {
 			report, _ := r.check(context.Background(), s, checkRequest{ctx: context.Background()})
 			if got := strings.Join(report.Hints, "\n"); !strings.Contains(got, tc.want) {
 				t.Fatalf("missing %q in\n%s", tc.want, got)
+			}
+			for _, f := range report.Findings {
+				if strings.Contains(f.Text, "CFIXTURE") || strings.Contains(f.Text, "100.000001") || strings.Contains(f.Text, "101.000001") {
+					t.Fatalf("finding shows a raw id: %q", f.Text)
+				}
+				if (tc.out && strings.Contains(f.Text, "not a member") || tc.reply && strings.Contains(f.Text, "on a reply")) && f.Channel != "CFIXTURE" {
+					t.Fatalf("finding lost its channel id for the tooltip: %+v", f)
+				}
 			}
 		})
 	}

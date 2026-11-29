@@ -22,7 +22,9 @@ import (
 // pipelineStep is one step of the workflow summary.
 type pipelineStep struct {
 	Name, Summary string
-	On            bool
+	// Title is a tooltip with technical detail (channel ids).
+	Title string
+	On    bool
 }
 
 // runChip is one step's status in a recent run: done, waiting, skipped or
@@ -34,6 +36,7 @@ type runChip struct {
 // runRow is one triggered thread.
 type runRow struct {
 	URL, Label string
+	Title      string
 	Channel    string
 	Root       string
 	Steps      []runChip
@@ -98,14 +101,29 @@ func colonList(names []string) string {
 	return strings.Join(out, " ")
 }
 
-// channelLabel is "#name" from the running capture's cache, or the id.
+// channelLabel is "#name" from the running capture's cache, or "a channel"
+// while the name is unknown. Asking queues a background name refresh; the id
+// itself is only ever shown as a tooltip (see channelTitle).
 func channelLabel(running *app.Running, id string) string {
 	if running != nil && running.Runtime != nil {
 		if n := running.Runtime.ChannelName(id); n != "" {
 			return "#" + n
 		}
 	}
-	return id
+	return "a channel"
+}
+
+// channelTitle is the tooltip for a channel label: its id.
+func channelTitle(id string) string {
+	if id == "" {
+		return ""
+	}
+	return "Channel id " + id
+}
+
+// threadTitle is the tooltip for a thread label: channel and thread ids.
+func threadTitle(k pluginapi.Key) string {
+	return "Channel id " + k.Channel + " · thread " + k.RootTS
 }
 
 // channelsSummary describes the trigger's channels by name.
@@ -124,6 +142,15 @@ func channelsSummary(running *app.Running) string {
 	return strings.Join(names, ", ")
 }
 
+// channelIDs is the tooltip listing the trigger's channel ids.
+func channelIDs(running *app.Running) string {
+	ws := running.Entry.Workspace
+	if ws.AutoChannels || len(ws.Channels) == 0 {
+		return ""
+	}
+	return "Channel ids " + strings.Join(ws.Channels, ", ")
+}
+
 // pipeline summarizes the workspace's workflow steps.
 func (a *App) pipeline(running *app.Running) []pipelineStep {
 	ws := running.Entry.Workspace
@@ -137,7 +164,7 @@ func (a *App) pipeline(running *app.Running) []pipelineStep {
 		match = " (" + matchMode(ws.Trigger) + " of these)"
 	}
 	steps := []pipelineStep{
-		{Name: "Trigger", On: true, Summary: colonList(ws.Trigger.Reactions) + match + " · " + who + " · " + channelsSummary(running)},
+		{Name: "Trigger", On: true, Summary: colonList(ws.Trigger.Reactions) + match + " · " + who + " · " + channelsSummary(running), Title: channelIDs(running)},
 		{Name: "Archive", On: true, Summary: "Always on · " + ws.Storage},
 	}
 	if !ws.Builtin() {
@@ -361,7 +388,7 @@ func (a *App) recentRuns(ctx context.Context, running *app.Running, limit int) [
 	platform := running.Entry.Plugin.Manifest().Name
 	out := []runRow{}
 	for _, it := range list {
-		row := runRow{URL: viewURL(ws.ID, it.k), Label: a.threadLabel(ctx, running, it.k), Channel: it.k.Channel, Root: it.k.RootTS, When: at(it.at, now)}
+		row := runRow{URL: viewURL(ws.ID, it.k), Label: a.threadLabel(ctx, running, it.k), Title: threadTitle(it.k), Channel: it.k.Channel, Root: it.k.RootTS, When: at(it.at, now)}
 		row.Steps = append(row.Steps, runChip{Step: "Archive", Status: statusDone, Reason: "Saved and verified in " + ws.Storage})
 		if ws.Builtin() {
 			row.Steps = append(row.Steps,
@@ -399,19 +426,22 @@ type checkView struct {
 }
 
 type channelCheckView struct {
-	Label, Membership, Error string
-	Summary                  string
-	Member                   bool
-	Scanned, Omitted         int
-	Roots                    []rootCheckView
+	Label, Title      string
+	Membership, Error string
+	Summary           string
+	Member            bool
+	Scanned, Omitted  int
+	Roots             []rootCheckView
 }
 
 type rootCheckView struct {
-	Label, URL, Reactions, Result string
+	Label, Title, URL, Reactions, Result string
 }
 
 type findingView struct {
 	Kind, Title, Text string
+	// Tip is a tooltip with the ids the finding is about.
+	Tip string
 }
 
 var findingTitles = map[string]string{
@@ -452,7 +482,7 @@ func (a *App) newCheckView(ctx context.Context, running *app.Running, r *core.Ch
 		v.Connection = "Live events not connected · backup check every " + core.Every(r.Interval)
 	}
 	for _, ch := range r.Channels {
-		cv := channelCheckView{Label: ch.ID, Error: ch.Error, Scanned: ch.Scanned, Omitted: ch.Omitted, Member: ch.Member}
+		cv := channelCheckView{Title: channelTitle(ch.ID), Error: ch.Error, Scanned: ch.Scanned, Omitted: ch.Omitted, Member: ch.Member}
 		if ch.Name != "" {
 			cv.Label = "#" + ch.Name
 		} else {
@@ -469,7 +499,7 @@ func (a *App) newCheckView(ctx context.Context, running *app.Running, r *core.Ch
 		cv.Summary = cv.Membership + " · " + core.Plural(ch.Scanned, "thread", "threads") + " scanned · " + core.Plural(len(ch.Roots)+ch.Omitted, "with reactions", "with reactions")
 		for _, root := range ch.Roots {
 			k := pluginapi.Key{Channel: ch.ID, RootTS: root.RootTS}
-			rv := rootCheckView{Reactions: strings.Join(root.Reactions, " "), Result: root.Result}
+			rv := rootCheckView{Title: threadTitle(k), Reactions: strings.Join(root.Reactions, " "), Result: root.Result}
 			if running != nil {
 				rv.Label = a.threadLabel(ctx, running, k)
 				if strings.HasPrefix(root.Result, "archived") || strings.HasPrefix(root.Result, "already archived") {
@@ -478,7 +508,7 @@ func (a *App) newCheckView(ctx context.Context, running *app.Running, r *core.Ch
 			} else if t := postedAt(root.RootTS); !t.IsZero() {
 				rv.Label = "thread from " + t.Local().Format("2 Jan 2006 15:04")
 			} else {
-				rv.Label = "thread " + root.RootTS
+				rv.Label = "a thread"
 			}
 			cv.Roots = append(cv.Roots, rv)
 		}
@@ -494,7 +524,14 @@ func (a *App) newCheckView(ctx context.Context, running *app.Running, r *core.Ch
 		if f.Text == r.Error && r.Error != "" {
 			continue // shown as the error line
 		}
-		v.Findings = append(v.Findings, findingView{Kind: f.Kind, Title: findingTitles[f.Kind], Text: f.Text})
+		fv := findingView{Kind: f.Kind, Title: findingTitles[f.Kind], Text: f.Text}
+		switch {
+		case f.RootTS != "":
+			fv.Tip = threadTitle(pluginapi.Key{Channel: f.Channel, RootTS: f.RootTS})
+		case f.Channel != "":
+			fv.Tip = channelTitle(f.Channel)
+		}
+		v.Findings = append(v.Findings, fv)
 	}
 	return v
 }

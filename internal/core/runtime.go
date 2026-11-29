@@ -9,6 +9,7 @@ import (
 	"github.com/bitskyai/chatkeeper/internal/storage"
 	"github.com/bitskyai/chatkeeper/pkg/pluginapi"
 	"log/slog"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -52,6 +53,9 @@ type Runtime struct {
 	// names caches channel display names reported by the plugin.
 	names     map[string]string
 	lastNames time.Time
+	// wantNames are channel ids shown without a name, queued for refresh.
+	wantNames   map[string]bool
+	lastNameTry time.Time
 }
 
 func New(ws pluginapi.Workspace, p pluginapi.Plugin, env pluginapi.Env, store storage.Store) *Runtime {
@@ -65,11 +69,41 @@ func New(ws pluginapi.Workspace, p pluginapi.Plugin, env pluginapi.Env, store st
 }
 func (r *Runtime) Health() Health { r.mu.RLock(); defer r.mu.RUnlock(); return r.health }
 
-// ChannelName is the cached display name of a channel ("" when unknown).
+// NameTTL is how long cached channel names are trusted before a refresh, so a
+// renamed channel shows its new name within the hour even without an event.
+const NameTTL = time.Hour
+
+// nameRetry throttles refreshes caused by an unknown or renamed channel.
+const nameRetry = time.Minute
+
+// ChannelName is the cached display name of a channel ("" when unknown). An
+// unknown id is queued for the next background name refresh.
 func (r *Runtime) ChannelName(id string) string {
 	r.mu.RLock()
-	defer r.mu.RUnlock()
-	return r.names[id]
+	n, known := r.names[id]
+	queued := r.wantNames[id]
+	r.mu.RUnlock()
+	if (!known || n == "") && id != "" && !queued {
+		r.mu.Lock()
+		if r.wantNames == nil {
+			r.wantNames = map[string]bool{}
+		}
+		r.wantNames[id] = true
+		r.mu.Unlock()
+	}
+	return n
+}
+
+// renamed queues a channel whose name changed for the next refresh; the old
+// name stays visible until then.
+func (r *Runtime) renamed(id string) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.wantNames == nil {
+		r.wantNames = map[string]bool{}
+	}
+	r.wantNames[id] = true
+	r.lastNameTry = time.Time{}
 }
 
 func (r *Runtime) setNames(channels []pluginapi.Channel) {
@@ -82,11 +116,13 @@ func (r *Runtime) setNames(channels []pluginapi.Channel) {
 		if ch.Name != "" {
 			r.names[ch.ID] = ch.Name
 		}
+		delete(r.wantNames, ch.ID)
 	}
 	r.lastNames = r.now()
 }
 
-// label renders a channel for activity text: "#name", or the id when unknown.
+// label renders a channel for the technical activity log: "#name", or the id
+// when the name is not known yet (which also queues a name refresh).
 func (r *Runtime) label(id string) string {
 	if n := r.ChannelName(id); n != "" {
 		return "#" + n
@@ -94,26 +130,41 @@ func (r *Runtime) label(id string) string {
 	return id
 }
 
-// refreshNames asks the plugin for missing channel names at most hourly.
+// refreshNames asks the plugin for channel names when the cache is older than
+// NameTTL, or (at most once a minute) when a channel's name is unknown or was
+// invalidated by a rename event.
 func (r *Runtime) refreshNames(ctx context.Context, s pluginapi.Session, channels []string) {
 	inspector, ok := s.(pluginapi.ChannelInspector)
-	if !ok || len(channels) == 0 {
+	if !ok {
 		return
 	}
-	r.mu.RLock()
-	missing := false
+	now := r.now()
+	r.mu.Lock()
+	ids := slices.Clone(channels)
+	missing := len(r.wantNames) > 0
+	for id := range r.wantNames {
+		if !slices.Contains(ids, id) {
+			ids = append(ids, id)
+		}
+	}
 	for _, id := range channels {
 		if r.names[id] == "" {
 			missing = true
 		}
 	}
-	recent := !r.lastNames.IsZero() && r.now().Sub(r.lastNames) < time.Hour
-	r.mu.RUnlock()
-	if !missing || recent {
+	stale := r.lastNames.IsZero() || now.Sub(r.lastNames) >= NameTTL
+	retry := r.lastNameTry.IsZero() || now.Sub(r.lastNameTry) >= nameRetry
+	due := len(ids) > 0 && (stale || missing) && retry
+	if due {
+		r.lastNameTry = now
+	}
+	r.mu.Unlock()
+	if !due {
 		return
 	}
+	sort.Strings(ids)
 	statuses, e := Call(ctx, r.HookTimeout, func(c context.Context) ([]pluginapi.ChannelStatus, error) {
-		return inspector.InspectChannels(c, channels)
+		return inspector.InspectChannels(c, ids)
 	})
 	if e != nil {
 		return
@@ -392,7 +443,7 @@ func (r *Runtime) backfill(ctx context.Context, s pluginapi.Session, trace *Chec
 	if trace != nil {
 		trace.Full = full
 		r.inspectChannels(ctx, s, channels, trace)
-	} else if full {
+	} else {
 		r.refreshNames(ctx, s, channels)
 	}
 	scanned, fresh, unchanged := 0, 0, 0
@@ -766,6 +817,14 @@ func (s Supervisor) Run(ctx context.Context) {
 }
 
 func (r *Runtime) enqueue(e pluginapi.Event) bool {
+	if e.Kind == pluginapi.EventChannel {
+		// A rename never archives anything: the next check (at most one poll
+		// interval away) reads the new name.
+		if e.Channel != "" {
+			r.renamed(e.Channel)
+		}
+		return true
+	}
 	ok := r.Queue.Push(e)
 	if !ok {
 		r.logger().Warn("capture queue overflow; full repair scheduled")

@@ -15,7 +15,7 @@ import (
 
 // churnSession returns the same thread on every read, but the verbatim
 // transport response differs byte-for-byte each time (as a source API does when
-// it reorders reaction users or regenerates block ids). The plugin keys raw
+// it reorders reaction users, regenerates block ids or rewrites cache metadata). The plugin keys raw
 // responses by their digest, so each read carries a new raw document.
 type churnSession struct {
 	*fixtureSession
@@ -29,7 +29,11 @@ func (s *churnSession) Snapshot(ctx context.Context, ch string, root pluginapi.R
 	}
 	s.reads++
 	v.Documents = nil
-	raw := []byte(fmt.Sprintf("{\"ok\":true,\"read\":%d}\n", s.reads))
+	users := `"UOWNER","UOTHER"`
+	if s.reads%2 == 0 {
+		users = `"UOTHER","UOWNER"`
+	}
+	raw := []byte(fmt.Sprintf("{\"ok\":true,\"messages\":[{\"ts\":\"100.000001\",\"blocks\":[{\"type\":\"rich_text\",\"block_id\":\"b%d\"}],\"reactions\":[{\"name\":\"white_check_mark\",\"users\":[%s]}]}],\"response_metadata\":{\"cache\":%d}}\n", s.reads, users, s.reads))
 	v.RawDocuments = map[string][]byte{fmt.Sprintf("raw/replies-%064d.json", s.reads): raw}
 	return v, nil
 }

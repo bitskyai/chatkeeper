@@ -208,3 +208,66 @@ func TestRawResponsesSurviveRefresh(t *testing.T) {
 		t.Fatal("lost verbatim response during refresh")
 	}
 }
+
+// A re-read of an unchanged thread whose raw response differs only in
+// transport churn (cache metadata, reaction user order, rich-text block ids)
+// is not a change and does not add a raw file.
+func TestRepeatedRawResponseIsNoop(t *testing.T) {
+	v := fixture(t)
+	v.Documents = nil
+	first := []byte(`{"ok":true,"messages":[{"ts":"100.000001","latest_reply":"100.000002","blocks":[{"type":"rich_text","block_id":"aaa"}],"reactions":[{"name":"white_check_mark","users":["UOWNER","UOTHER"]}]}],"response_metadata":{"next_cursor":""},"cache_ts":"1"}` + "\n")
+	again := []byte(`{"cache_ts":"2","ok":true,"messages":[{"ts":"100.000001","latest_reply":"100.000003","blocks":[{"type":"rich_text","block_id":"bbb"}],"reactions":[{"users":["UOTHER","UOWNER"],"name":"white_check_mark"}]}],"response_metadata":{"warnings":["x"]}}` + "\n")
+	st, e := Open(t.TempDir())
+	if e != nil {
+		t.Fatal(e)
+	}
+	defer st.Close()
+	v.RawDocuments = map[string][]byte{"raw/replies-first.json": first}
+	if changed, e := st.Save(ctx, key, v); e != nil || !changed {
+		t.Fatal(changed, e)
+	}
+	v.RawDocuments = map[string][]byte{"raw/replies-again.json": again}
+	if changed, e := st.Save(ctx, key, v); e != nil || changed {
+		t.Fatal("identical re-read was written", changed, e)
+	}
+	saved, e := st.Read(ctx, key)
+	if e != nil {
+		t.Fatal(e)
+	}
+	if _, ok := saved.Documents["raw/replies-again.json"]; ok || !bytes.Equal(saved.Documents["raw/replies-first.json"], first) {
+		t.Fatal("raw union changed on a repeated read")
+	}
+}
+
+// A raw response with new information is kept, and the save is a change, even
+// when the normalized messages are identical.
+func TestNewRawInformationKeptWhenNormalizedUnchanged(t *testing.T) {
+	v := fixture(t)
+	v.Documents = nil
+	first := []byte(`{"ok":true,"messages":[{"ts":"100.000001","text":"hello"}]}` + "\n")
+	richer := []byte(`{"ok":true,"messages":[{"ts":"100.000001","text":"hello","x_new_source_field":{"value":42}}]}` + "\n")
+	st, e := Open(t.TempDir())
+	if e != nil {
+		t.Fatal(e)
+	}
+	defer st.Close()
+	v.RawDocuments = map[string][]byte{"raw/replies-first.json": first}
+	if _, e = st.Save(ctx, key, v); e != nil {
+		t.Fatal(e)
+	}
+	v.RawDocuments = map[string][]byte{"raw/replies-richer.json": richer}
+	if changed, e := st.Save(ctx, key, v); e != nil || !changed {
+		t.Fatal("new raw information was dropped", changed, e)
+	}
+	saved, e := st.Read(ctx, key)
+	if e != nil {
+		t.Fatal(e)
+	}
+	if !bytes.Equal(saved.Documents["raw/replies-first.json"], first) || !bytes.Equal(saved.Documents["raw/replies-richer.json"], richer) {
+		t.Fatal("raw union lost a response")
+	}
+	v.RawDocuments = map[string][]byte{"raw/replies-richer2.json": richer}
+	if changed, e := st.Save(ctx, key, v); e != nil || changed {
+		t.Fatal("repeat of known raw information was written", changed, e)
+	}
+}
