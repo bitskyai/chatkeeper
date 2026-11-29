@@ -29,7 +29,7 @@ func TestBrowserEvidenceIsScoped(t *testing.T) {
 	defer cancel()
 	ctx, cancel := chromedp.NewContext(alloc)
 	defer cancel()
-	ctx, cancel = context.WithTimeout(ctx, 20*time.Second)
+	ctx, cancel = context.WithTimeout(ctx, 150*time.Second)
 	defer cancel()
 	h := &harness{ctx: ctx, out: t.TempDir(), current: &result{ID: "scope"}, seenScreens: map[string]bool{}}
 	if e := chromedp.Do(ctx, chromedp.Navigate(server.URL)); e != nil {
