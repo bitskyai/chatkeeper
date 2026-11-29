@@ -408,6 +408,53 @@ func Name(user pluginapi.Message) string {
 	return "unknown"
 }
 
+// distinct puts the message text first and keeps only the collected texts
+// that add to it. A message's blocks normally repeat its text piece by piece
+// (runs of rich text, a link's address and label, a mention, an emoji name),
+// so a piece the text already contains, or one already kept, is left out.
+func distinct(text string, texts []string) []string {
+	out := []string{}
+	if text != "" {
+		out = append(out, text)
+	}
+	// The text escapes &, < and > and may label a mention; blocks do neither.
+	plain := mentionPattern.ReplaceAllString(text, "<@$1>")
+	plain += "\n" + strings.NewReplacer("&lt;", "<", "&gt;", ">", "&amp;", "&").Replace(plain)
+	seen := map[string]bool{}
+	for _, s := range texts {
+		if seen[s] || contains(text, s) || contains(plain, s) {
+			continue
+		}
+		seen[s] = true
+		out = append(out, s)
+	}
+	return out
+}
+
+// contains reports whether part occurs in text as whole words, so a short
+// piece that only happens to sit inside a longer word is not mistaken for a
+// repeat and stays searchable.
+func contains(text, part string) bool {
+	if part == "" {
+		return true
+	}
+	word := func(b byte) bool {
+		return b == '_' || '0' <= b && b <= '9' || 'a' <= b && b <= 'z' || 'A' <= b && b <= 'Z'
+	}
+	for from := 0; ; {
+		i := strings.Index(text[from:], part)
+		if i < 0 {
+			return false
+		}
+		i += from
+		end := i + len(part)
+		if (i == 0 || !word(part[0]) || !word(text[i-1])) && (end == len(text) || !word(part[len(part)-1]) || !word(text[end])) {
+			return true
+		}
+		from = i + 1
+	}
+}
+
 type Hooks struct{}
 
 func (Hooks) Author(_ context.Context, user pluginapi.Message) (string, error) {
@@ -419,10 +466,7 @@ func (Hooks) Text(_ context.Context, m pluginapi.Message, users map[string]plugi
 		// Extraction limits affect only this item; preserve any text already found.
 		texts = append(texts, "[unrendered: "+pluginapi.Redact(e.Error())+"]")
 	}
-	if text := str(m["text"]); text != "" {
-		texts = append([]string{text}, texts...)
-	}
-	out := strings.Join(texts, "\n")
+	out := strings.Join(distinct(str(m["text"]), texts), "\n")
 	out = mentionPattern.ReplaceAllStringFunc(out, func(token string) string {
 		id := mentionPattern.FindStringSubmatch(token)[1]
 		if user := users[id]; user != nil {

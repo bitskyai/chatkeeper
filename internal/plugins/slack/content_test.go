@@ -120,3 +120,28 @@ func TestRenderingNotesIncludeUnknownAndTruncatedContent(t *testing.T) {
 		}
 	}
 }
+
+// Live acceptance: a message's rich text block repeats its text, and the
+// saved thread file showed every line twice. Text keeps what blocks and
+// attachments add and nothing the text already says.
+func TestTextDoesNotRepeatBlocks(t *testing.T) {
+	users := map[string]pluginapi.Message{"UFIXTURE": msg(`{"id":"UFIXTURE","name":"fixture"}`)}
+	for name, tc := range map[string]struct{ raw, want string }{
+		"plain reply":       {`{"blocks":[{"block_id":"K/O","elements":[{"elements":[{"text":"[ck-live8] Neo reply","type":"text"}],"type":"rich_text_section"}],"type":"rich_text"}],"text":"[ck-live8] Neo reply"}`, "[ck-live8] Neo reply"},
+		"runs and mention":  {`{"text":"hello <@UFIXTURE> world","blocks":[{"type":"rich_text","elements":[{"type":"rich_text_section","elements":[{"type":"text","text":"hello "},{"type":"user","user_id":"UFIXTURE"},{"type":"text","text":" world"}]}]}]}`, "hello @fixture world"},
+		"labelled mention":  {`{"text":"ask <@UFIXTURE|stale>","blocks":[{"type":"rich_text","elements":[{"type":"rich_text_section","elements":[{"type":"text","text":"ask "},{"type":"user","user_id":"UFIXTURE"}]}]}]}`, "ask @fixture"},
+		"link and emoji":    {`{"text":"see <https://example.invalid/a?b=1&amp;c=2|the doc> :tada:","blocks":[{"type":"rich_text","elements":[{"type":"rich_text_section","elements":[{"type":"text","text":"see "},{"type":"link","url":"https://example.invalid/a?b=1&c=2","text":"the doc"},{"type":"text","text":" "},{"type":"emoji","name":"tada"}]}]}]}`, "see <https://example.invalid/a?b=1&amp;c=2|the doc> :tada:"},
+		"escaped text":      {`{"text":"a &lt; b &amp; c","blocks":[{"type":"rich_text","elements":[{"type":"rich_text_section","elements":[{"type":"text","text":"a < b & c"}]}]}]}`, "a &lt; b &amp; c"},
+		"list":              {`{"text":"• first\n• second","blocks":[{"type":"rich_text","elements":[{"type":"rich_text_list","style":"bullet","elements":[{"type":"rich_text_section","elements":[{"type":"text","text":"first"}]},{"type":"rich_text_section","elements":[{"type":"text","text":"second"}]}]}]}]}`, "• first\n• second"},
+		"blocks only":       {`{"text":"","blocks":[{"type":"section","text":{"type":"mrkdwn","text":"only here"}}]}`, "only here"},
+		"blocks add":        {`{"text":"summary","blocks":[{"type":"section","text":{"type":"mrkdwn","text":"summary"}},{"type":"section","text":{"type":"mrkdwn","text":"details"}}]}`, "summary\ndetails"},
+		"attachment adds":   {`{"text":"deploy done","attachments":[{"title":"Build 7","text":"deploy done","fallback":"Build 7"}]}`, "deploy done\nBuild 7"},
+		"inside a word":     {`{"text":"restart the cart","attachments":[{"title":"art"}]}`, "restart the cart\nart"},
+		"repeated in block": {`{"text":"","attachments":[{"title":"same","fallback":"same","text":"other"}]}`, "same\nother"},
+	} {
+		got, e := (Hooks{}).Text(context.Background(), msg(tc.raw), users)
+		if e != nil || got != tc.want {
+			t.Errorf("%s: got %q want %q (%v)", name, got, tc.want, e)
+		}
+	}
+}
