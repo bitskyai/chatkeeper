@@ -41,7 +41,21 @@ func (h *harness) deleteOn(want bool) error {
 			}
 		}
 	}
-	return h.homePage()
+	// The rule saves asynchronously. Observe its committed state before
+	// navigating, so a slow save is not cancelled by leaving the page.
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		if err := h.eval(fmt.Sprintf(`(()=>{%s const es=[...find('switch','Delete'),...find('checkbox','Delete')];return es.length===1 ? String(es[0].getAttribute('aria-checked')==='true'||es[0].checked===true) : 'missing'})()`, semantics), &state); err != nil {
+			return err
+		}
+		if state == fmt.Sprint(want) {
+			return h.homePage()
+		}
+		if err := h.pause(50 * time.Millisecond); err != nil {
+			return err
+		}
+	}
+	return errors.New("delete toggle did not finish saving")
 }
 func consent(s string) bool {
 	s = strings.ToLower(s)

@@ -105,3 +105,28 @@ func TestLegacySurfaceIsReportedNotYetImplemented(t *testing.T) {
 		t.Fatalf("legacy surface: %q %v", detail, e)
 	}
 }
+
+// Navigation must not cancel an in-flight rule save on a slower machine.
+func TestBrowserDeleteFixtureWaitsForSave(t *testing.T) {
+	if os.Getenv("CHATKEEPER_E2E") != "1" {
+		t.Skip("set CHATKEEPER_E2E=1 for Chrome")
+	}
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(`<!doctype html><html data-flow="simple"><h1>Rules</h1><button role="switch" aria-label="Delete" aria-checked="true" onclick="setTimeout(()=>{window.name='saved';this.setAttribute('aria-checked','false')},700)">Delete</button>`))
+	}))
+	defer server.Close()
+	alloc, cancel := chromedp.NewExecAllocator(context.Background(), append(chromedp.DefaultExecAllocatorOptions[:], chromedp.NoSandbox, chromedp.Env("TMPDIR=/tmp"))...)
+	defer cancel()
+	ctx, cancel := chromedp.NewContext(alloc)
+	defer cancel()
+	ctx, cancel = context.WithTimeout(ctx, 15*time.Second)
+	defer cancel()
+	h := &harness{ctx: ctx, base: server.URL, out: t.TempDir(), current: &result{ID: "save"}, seenScreens: map[string]bool{}}
+	if err := h.deleteOn(false); err != nil {
+		t.Fatal(err)
+	}
+	var saved string
+	if err := h.eval(`window.name`, &saved); err != nil || saved != "saved" {
+		t.Fatal("navigated before rule save completed", saved, err)
+	}
+}

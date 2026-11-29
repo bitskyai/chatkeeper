@@ -32,8 +32,7 @@ receives stable releases only; prereleases are download-only.
 
 Download the archive for your OS and CPU from
 [GitHub Releases](https://github.com/bitskyai/chatkeeper/releases), extract it and run
-the binary. Your browser opens the local setup wizard: connect Slack, select
-channels, choose root reactions, and test capture.
+the binary. Your browser opens the local setup wizard: connect Slack, review your rule, then test it.
 
 | OS | Archive | Run |
 | --- | --- | --- |
@@ -137,48 +136,11 @@ A coding agent can do the same from a terminal: see
 --print-manifest`, `--dry-run`, then save; the wizard's first page has a
 copyable prompt).
 
-1. Create a Slack app in your workspace from the wizard's manifest (bot scopes
-   `channels:history`, `channels:read`, `groups:history`, `groups:read`,
-   `reactions:read`, `users:read`, `files:read`; optional `emoji:read` adds custom
-   workspace emoji to the reaction picker). Install it and copy the bot token,
-   then click **Test connection** to see the workspace, bot user and every
-   granted or missing scope.
-2. Slack's Install App page shows only the bot token. For instant capture you
-   also need an app-level token (`xapp-`). Slack has no API that creates one, so
-   the wizard looks up your workspace and app from the bot token and shows six
-   numbered steps with copy buttons: open **Basic Information**
-   (`https://app.slack.com/app-settings/<team>/<app>/general`), under
-   App-Level Tokens click **Generate Token and Scopes**, name it `chatkeeper`,
-   add the single scope `connections:write`, generate and copy the token, check
-   **Enable Socket Mode** (`.../socket-mode`), paste and save. The step shows
-   only a one-line bot token summary, not the previous checklist. **Test
-   connection** opens a real Socket Mode session and checks the token belongs
-   to the same app as the bot token, freshly resolved from the bot token (it
-   fails closed when either app id cannot be confirmed); revoked tokens, a missing scope, the wrong
-   token type, another app's token or Socket Mode switched off each show the
-   exact fix and link. The manifest already enables Socket Mode and subscribes
-   `reaction_added`, `reaction_removed`, `message.channels` and
-   `message.groups`. Without an app token choose **Continue with polling only**
-   (checks every two minutes); the dashboard's **Enable instant capture**
-   reopens this step later.
-3. Invite the bot to each watched channel, including private channels, then
-   select channels and one or more reactions. Every step has **Back**; entered
-   values are kept and secrets stay server-side (shown as saved).
-4. Add a selected reaction to a thread. With Socket Mode connected, a reaction
-   on **any message in the thread** (the first message or a reply) archives the
-   whole thread: ChatKeeper maps the reacted reply to its thread root with one
-   cached `conversations.replies` read. Polling reads only reactions on the
-   **first message** (one history read per channel per poll), so in polling-only
-   mode, or for a reply reaction added while Socket Mode was disconnected, react
-   on the first message. Skin tones count: `+1` matches `+1::skin-tone-N` of any
-   tone; configure `+1::skin-tone-3` to require one tone. The wizard writes
-   `trigger.match: any`; without `match` (or with `match: all`) every listed
-   reaction must be on the root, as in earlier releases. An owner rule requires a
-   selected owner to supply the matching reactions. Removing a trigger stops
-   future refreshes and keeps the existing archive.
-5. On the live test, **Check now** scans immediately and shows a log: channels
-   and bot membership, thread roots scanned, reactions found, and why nothing
-   matched. The dashboard lists recent capture events.
+1. **Connect Slack**: create the app from the manifest, install it once, and paste the bot and user tokens. Each token is checked automatically. An app-level token is optional; add it later with **Make it instant**.
+2. **Your rule**: read the sentence explaining who can react, which channels are watched, where the whole thread is saved, and when it is deleted. All features start on: archive, thread file, 📥 notification, and deletion after **one minute**. Read the deletion consent before saving; turn Delete off here to keep threads in Slack.
+3. **Try it**: post a test thread or react with 🗄️ to an existing one, then finish. Public channel selections join the bot automatically; invite it to private channels.
+
+Open **Rules** from Home to edit the sentence. **More options** lets you turn off thread files or notifications, change the reaction, people, channels and undo window. Remove the reaction during the window to keep a thread. In polling mode react on the first message; instant mode sees replies too. Existing workspaces keep their settings.
 
 Polling also runs with Socket Mode and repairs missed events. Each poll rescans
 thread roots posted in the last 24 hours, because a reaction can land on an
@@ -193,43 +155,11 @@ can be exported from the wizard and applied externally.
 
 ## Workflow: archive, save, notify, delete
 
-**Settings → workspace → Configure workflow** picks how ChatKeeper runs its
-steps:
+**Rules** controls archiving, thread files, notifications and deletion. New setup enables every feature, with a one-minute undo window. Turning Delete on never deletes threads already archived. Turning it off keeps new threads in Slack; thread files and notifications have their own switches under More options.
 
-- **Built-in workflow** (default; any Slack plan, including **Free**).
-  ChatKeeper itself runs a fixed sequence whenever the trigger reaction is used:
-  1. **Trigger**: reactions (emoji picker, any/all), who may trigger, channels.
-  2. **Archive** (always on). **Move archive** changes the archive folder
-     safely: capture pauses, every thread is copied and verified, then the
-     configuration switches; the old folder is kept.
-  3. **Save thread file** (off by default): Markdown, JSON or text into the
-     export folder. Point the folder at a Google Drive for desktop folder to
-     store threads in Drive. The subfolder template accepts `{channel}`,
-     `{workspace}`, `{yyyy}`, `{mm}` and `{dd}`.
-  4. **Notify** (off by default): a reaction and/or a reply in the thread.
-  5. **Delete from Slack** (off by default): after an owner's delete-approval
-     reaction and an undo window, through every cleanup gate (see below).
-     Removing the reaction during the window undoes it. Turning Delete on never
-     touches threads that were already archived.
-- **Workflow Builder steps** (paid Slack plans): chain ChatKeeper steps with
-  other apps in Slack Workflow Builder
-  ([design](docs/design/slack-workflow-steps.md)).
+**Settings > Advanced** holds the export folder and **Move archive**. Moving pauses capture, copies and verifies every thread, switches configuration, and keeps the old folder.
 
-Each "?" next to a step explains the clicks. Re-triggering a thread never
-duplicates files, notifications or deletes. In YAML:
-
-```yaml
-    workflow:
-      mode: builtin            # or builder
-      save_file: {enabled: true, format: markdown, folder: "{channel}/{yyyy}-{mm}"}
-      notify: {enabled: true, reaction: inbox_tray, reply: false}
-      delete: {enabled: false, undo_minutes: 10}
-    export_dir: /Users/you/Google Drive/My Drive/ChatKeeper
-```
-
-The notify reaction needs the optional `reactions:write` bot scope (in the app
-manifest; reinstall the app after updating it). Details:
-[docs/design/static-workflow.md](docs/design/static-workflow.md).
+**Settings > Integrations** holds **Run workflow steps** and instructions for Slack Workflow Builder (paid plans). Leave the switch off to use the built-in rule on every plan. Turn it off again to return to that rule. YAML remains supported; omitted workflow/delete keys retain their existing off defaults. See [the design](docs/design/static-workflow.md).
 
 ## Search and agents
 
@@ -307,31 +237,11 @@ Workspace removal keeps archives. See [CONTRIBUTING](CONTRIBUTING.md),
 
 ### Opt-in source cleanup
 
-Cleanup is off by default. It deletes source messages only after verifying the
-exact durable archive, a live identity, owner approval reaction and unchanged
-live content. Slack bot credentials can delete only their own messages. Deleting
-others requires a user admin/owner credential and explicit `allow_others: true`.
+The browser's new rule enables deletion after one minute, with consent. Use **Rules > Delete** to turn it off. The `chatkeeper cleanup` CLI and YAML policies remain available independently; omitted YAML cleanup settings still mean off.
 
-In **Settings → workspace → Delete from Slack after archiving**, configure
-cleanup without editing YAML. Setup also offers **Clean up Slack (optional)**
-after the capture test; skip it to leave cleanup off. Pick yourself from named
-workspace members as the first allowed approver. Delete approvals default to
-`:wastebasket:` and remain separate from the archive trigger. Choose whole-thread
-approval on the root or individually approved messages (roots containing replies
-are preserved in message scope). Minimum age defaults to 24 hours; zero requires
-**Allow immediate**. **Delete messages posted by others** is a separate opt-in.
+Deletion verifies the durable archive, live identity, owner reaction and unchanged content. Bot credentials can delete only the bot's messages; deleting other people's posts needs an admin/owner user credential and `allow_others: true`. The manifest includes both token scopes in one install. Credentials stay in the secret store.
 
-The deletion token field writes only to the credential store. **Test** verifies
-workspace identity, token owner, scopes and admin/owner status when allowing
-others. For a user token, open the linked OAuth & Permissions page, add
-`chat:write`, `users:read`, `channels:history` and `groups:history` under **User
-Token Scopes**, reinstall and copy the **User OAuth Token** (`xoxp-`). History
-scopes support the live thread comparison; `users:read` verifies the owner.
-Bot-only cleanup uses `xoxb-` with the same scopes under **Bot Token Scopes**.
-Slack workspace permissions still apply. App links use
-`https://app.slack.com/app-settings/<TEAM_ID>/<APP_ID>/oauth`.
-
-For YAML-managed workspaces the form is read-only. The equivalent policy is:
+Advanced YAML policies remain visible under Rules > More options. Use recommended settings asks for consent before replacing them. Example of an explicitly configured older policy:
 
 ```yaml
 cleanup:
@@ -351,7 +261,7 @@ cleanup:
 ```
 
 Legacy YAML without `cleanup.approval` retains its archive-trigger approval
-behavior. New UI settings write a separate cleanup approval policy.
+behavior. Existing policies are preserved until you change them.
 
 Set the referenced secret in the environment or credential store. Preview is
 offline and needs no credential:
@@ -361,24 +271,7 @@ chatkeeper cleanup --workspace example
 chatkeeper cleanup --workspace example --apply
 ```
 
-**Run automatically every N hours (apply)** defaults off. Enabling it explicitly
-authorizes scheduled deletion with the same bound-preview, archive integrity,
-live comparison, owner, age, author and journal checks. Per-message receipts and
-run results persist in the cleanup log. **Disable cleanup** and **Stop automatic
-cleanup** remain available during a source outage.
-
-The authenticated **Cleanup** page links to these settings and explains blocked
-previews, missing credentials/owners, author opt-ins and the eligibility time for
-recent threads. Its credential warnings use read-only live identity checks;
-the CLI/engine preview remains offline. The page offers per-workspace enable, preview and
-apply. Apply requires typing the workspace id, a fresh unchanged preview, and
-administrator password re-entry in server mode. Each thread reports dry-run,
-deferred, cleaned, deleted, unknown/pending, refused, rate-limited or blocked.
-Rate-limit exhaustion skips remaining threads. Web apply runs independently of
-the browser request, with a progress page that refreshes during the run.
-Unknown/pending previews cannot authorize web apply; refresh the archive or
-explicitly resume from the CLI for live reconciliation. Pending outcomes are
-never assumed successful.
+Existing YAML `every_hours` schedules still run with the same safety checks. Rules can **Stop automatic cleanup**; enabling a schedule requires editing YAML. The old Cleanup page and settings URLs redirect to Rules. CLI preview remains offline; use `--apply` explicitly for live deletion.
 
 Keep the `cleanup/` journals with your archive. Deletion timestamps are stored
 there as `source_deleted_at` metadata so original snapshot bytes and hashes stay

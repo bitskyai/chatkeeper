@@ -422,27 +422,15 @@ func TestBuiltinEnableDeleteSkipsExisting(t *testing.T) {
 	send := f.session()
 	page := send("GET", "/settings/integrations?workspace=fixture", nil)
 	body := page.Body.String()
-	for _, want := range []string{"Built-in workflow", "any Slack plan, including Free", "1 · Trigger", "2 · Archive", "3 · Save thread file", "4 · Notify", "5 · Delete from Slack", `id="help-builtin-trigger-`, `id="help-builtin-delete-`, `id="help-builtin-mode-`, "Move archive", "Off: saved threads stay in Slack.", `href="/rules?workspace=fixture"`} {
+	for _, want := range []string{"Integrations", "Run workflow steps", `href="/rules?workspace=fixture"`} {
 		if !strings.Contains(body, want) {
 			t.Fatal("settings page missing", want)
 		}
 	}
 	csrf := csrfOf(t, body)
-	form := url.Values{"csrf": {csrf}, "workspace": {"fixture"}, "mode": {"builtin"}, "builtin_form": {"1"}, "trigger_reactions": {"white_check_mark"}, "match": {"any"}, "who": {"any"}, "channels": {"CFIXTURE"}, "save_format": {"markdown"}, "undo_minutes": {"0"}, "delete_enabled": {"true"}, "action": {"save"}}
-	bad := url.Values{}
-	for k, v := range form {
-		bad[k] = v
-	}
-	bad["save_folder"] = []string{"../outside"}
-	if w := send("POST", "/settings/integrations", bad); w.Code != http.StatusBadRequest || !strings.Contains(w.Body.String(), "relative path") {
-		t.Fatal("escaping subfolder accepted", w.Code)
-	}
+	form := url.Values{"csrf": {csrf}, "workspace": {"fixture"}, "delete_enabled": {"true"}, "action": {"save"}}
 	if w := send("POST", "/settings/integrations", form); w.Code != http.StatusSeeOther {
-		t.Fatal("save", w.Code, w.Body.String())
-	}
-	b, _ := os.ReadFile(filepath.Join(f.home, "config.yaml"))
-	if !strings.Contains(string(b), "mode: builtin") || !strings.Contains(string(b), "workflow_steps: false") {
-		t.Fatal("workflow not saved", string(b))
+		t.Fatal("save", w.Code)
 	}
 	if f.workspace().Workflow.Delete.Enabled {
 		t.Fatal("Integrations turned Delete on")
@@ -474,9 +462,9 @@ func TestBuiltinArchiveMove(t *testing.T) {
 	f.waitArchived()
 	old := f.workspace().Storage
 	send := f.session()
-	csrf := csrfOf(t, send("GET", "/settings/integrations?workspace=fixture", nil).Body.String())
+	csrf := csrfOf(t, send("GET", "/settings/advanced?workspace=fixture", nil).Body.String())
 	move := func(dest string) *httptest.ResponseRecorder {
-		return send("POST", "/settings/integrations", url.Values{"csrf": {csrf}, "workspace": {"fixture"}, "action": {"move_archive"}, "archive_path": {dest}})
+		return send("POST", "/settings/advanced", url.Values{"csrf": {csrf}, "workspace": {"fixture"}, "action": {"move_archive"}, "archive_path": {dest}})
 	}
 	busy := filepath.Join(f.home, "busy")
 	_ = os.MkdirAll(busy, 0700)
