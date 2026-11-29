@@ -25,7 +25,13 @@ features:
     always_online: false
 oauth_config:
   scopes:
+    user:
+      - chat:write
+      - users:read
+      - channels:history
+      - groups:history
     bot:
+      - channels:join
       - channels:history
       - channels:read
       - groups:history
@@ -55,15 +61,12 @@ var requiredScopes = []string{"channels:history", "channels:read", "groups:histo
 // optionalScopes unlock extras; setup continues without them.
 var optionalScopes = map[string]string{"emoji:read": "custom workspace emoji in the reaction picker", "chat:write": "optional cleanup of the bot’s own posts and built-in workflow replies", "reactions:write": "optional built-in workflow notify reaction"}
 
-const createBody = `1. Click Create Slack app. Slack opens "Create from a manifest" with ChatKeeper's manifest already filled in: choose your workspace, click Next, review, then Create. Every permission ChatKeeper needs, the reaction and message events, and Socket Mode are included.
-2. In the left menu open Install App, click Install to <your workspace>, then Allow.
-3. Copy the Bot User OAuth Token (starts with xoxb-).
+const createBody = `Create the ChatKeeper app in Slack, then paste its two tokens here.
 
-Slack's Install App page only shows the bot token. The optional app-level token (xapp-) for instant archiving comes in a later step; this wizard links you straight to the right page.
+In Slack: pick your workspace → Next → Create → Install to Workspace → Allow.
+On OAuth & Permissions, copy the Bot User OAuth Token and User OAuth Token. Paste them together or one at a time, in any order. Your token lets ChatKeeper delete messages; Continue needs only ChatKeeper's token. Without your token ChatKeeper saves threads but can't delete them.
 
-If Slack shows "Create new app" instead, choose Paste a manifest, click Continue, switch the editor to YAML, replace its contents with the manifest below and pick your workspace.
-
-Not sure what to click? Each ? opens step-by-step instructions with a screenshot.`
+If Slack shows a different screen, choose Paste a manifest, Continue, switch to YAML and paste the manifest below.`
 
 // Slack has no API that creates app-level tokens (apps.manifest.create returns
 // only the app id and OAuth credentials), so this step guides the user through
@@ -79,13 +82,18 @@ Slack has no API that creates this token, so it takes one minute by hand:
 5. Click Open Socket Mode below and make sure Enable Socket Mode is switched on.
 6. Paste the token below and save it (Test connection checks it first).`
 
-const appTokenUpgrade = "Enable instant capture"
+const appTokenUpgrade = "Make it instant"
 
 func (Plugin) SetupFlow() []pluginapi.SetupStep {
 	return []pluginapi.SetupStep{
-		{ID: "create_app", Title: "Create your Slack app", Kind: "instructions", Body: createBody, Links: []pluginapi.Link{{Label: "Create Slack app", URL: CreateAppURL(), Help: HelpCreateApp}, {Label: "Create a new app (empty form)", URL: "https://api.slack.com/apps?new_app=1", Help: HelpCreateApp}}, Help: []string{HelpInstallApp, HelpCopyBotToken}, Copy: []pluginapi.CopyText{{Label: "App manifest (YAML)", Value: AppManifest}}},
-		{ID: "bot_token", Title: "Paste your bot token", Kind: "form", Body: "Paste the Bot User OAuth Token (xoxb-) from Install App or OAuth & Permissions, then click Test connection. Tokens stay on this device or server and are never shown back.", Schema: json.RawMessage(`{"type":"object","properties":{"bot_token":{"type":"string","title":"Bot User OAuth Token (xoxb-)","x-secret":true,"x-help":"copy_bot_token"}},"required":["bot_token"]}`), Help: []string{HelpInstallApp, HelpCopyBotToken, HelpBotScopes}, Run: validateBot, Test: validateBot},
-		{ID: "app_token", Title: "Add the app-level token", Kind: "form", Body: appTokenBody, Copy: []pluginapi.CopyText{{Label: "Token Name", Value: AppTokenName}, {Label: "Scope", Value: AppTokenScope}}, Schema: json.RawMessage(`{"type":"object","properties":{"app_token":{"type":"string","title":"App-Level Token (xapp-)","x-secret":true,"x-help":"app_token"}}}`), Help: []string{HelpAppToken, HelpSocketMode}, Prepare: appTokenLinks, Run: validateApp, Test: validateApp, Skip: "Continue with polling only", SkipNote: "Polling only: ChatKeeper checks for reactions on the first message of each thread every two minutes; reactions on replies need live events. Use Enable instant capture on the dashboard to add an app-level token later.", Upgrade: appTokenUpgrade},
+		{ID: "connect", Title: "Connect Slack", Kind: "form", Body: createBody,
+			Links:           []pluginapi.Link{{Label: "Create Slack app", URL: CreateAppURL(), Help: HelpCreateApp}},
+			Copy:            []pluginapi.CopyText{{Label: "App manifest (YAML)", Value: AppManifest}},
+			Help:            []string{HelpInstallApp, HelpCopyBotToken, HelpCopyUserToken, HelpBotScopes},
+			CredentialSlots: []pluginapi.CredentialSlot{{Key: "bot_token", Label: "ChatKeeper's token", Prefix: "xoxb-", Required: true}, {Key: "cleanup_token", Label: "Your token", Prefix: "xoxp-"}, {Key: "app_token", Label: "Instant mode · optional, add later", Prefix: "xapp-"}},
+			Schema:          json.RawMessage(`{"type":"object","properties":{"bot_token":{"type":"string","title":"ChatKeeper's token","x-secret":true},"cleanup_token":{"type":"string","title":"Your token","x-secret":true}},"required":["bot_token"]}`),
+			Run:             validateConnect, Test: validateConnect},
+		{ID: "app_token", Deferred: true, Title: "Add the app-level token", Kind: "form", Body: appTokenBody, Copy: []pluginapi.CopyText{{Label: "Token Name", Value: AppTokenName}, {Label: "Scope", Value: AppTokenScope}}, Schema: json.RawMessage(`{"type":"object","properties":{"app_token":{"type":"string","title":"App-Level Token (xapp-)","x-secret":true,"x-help":"app_token"}}}`), Help: []string{HelpAppToken, HelpSocketMode}, Prepare: appTokenLinks, Run: validateApp, Test: validateApp, Skip: "Continue with polling only", SkipNote: "Polling only: ChatKeeper checks for reactions on the first message of each thread every two minutes; reactions on replies need live events. Use Make it instant on the dashboard to add an app-level token later.", Upgrade: appTokenUpgrade},
 		{ID: "channels", Title: "Choose channels", Kind: "choose", Body: "Choose All invited channels, or a channel below. Private channels appear after inviting the bot. If a channel says invite the bot, open that channel and type /invite @ChatKeeper, then refresh this page.", Schema: json.RawMessage(`{"type":"object","properties":{"channels":{"type":"array","title":"Channels","items":{"type":"string"},"x-widget":"channel-picker","x-help":"invite_bot"}}}`), Help: []string{HelpInviteBot}, Run: setupChannels, Prepare: func(ctx context.Context, st pluginapi.SetupState, env pluginapi.Env) (pluginapi.StepResult, error) {
 			return setupChannels(ctx, st, nil, env)
 		}},
@@ -185,7 +193,7 @@ func validateBot(ctx context.Context, _ pluginapi.SetupState, _ json.RawMessage,
 		data["app_id"] = appID
 	}
 	b, _ := json.Marshal(data)
-	msg := "Bot token OK · " + str(doc["team"]) + " (@" + str(doc["user"]) + "), all required permissions granted."
+	msg := "✓ ChatKeeper's token · " + str(doc["team"])
 	return pluginapi.StepResult{OK: true, Data: b, Checks: checks, Messages: []string{msg}}, nil
 }
 

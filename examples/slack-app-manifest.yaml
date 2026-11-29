@@ -7,7 +7,13 @@ features:
     always_online: false
 oauth_config:
   scopes:
+    user:
+      - chat:write
+      - users:read
+      - channels:history
+      - groups:history
     bot:
+      - channels:join
       - channels:history
       - channels:read
       - groups:history

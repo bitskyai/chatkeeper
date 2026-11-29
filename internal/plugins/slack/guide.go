@@ -43,6 +43,7 @@ var workflowHelp = []string{HelpWorkflowEnable, HelpWorkflowNew, HelpWorkflowAdd
 // TestPermissionsCoverManifest fails when a manifest or required scope has no
 // entry here, so the summary cannot drift from AppManifest.
 var scopeWhy = map[string]string{
+	"channels:join":    "Join public channels you choose to watch.",
 	"channels:history": "Read the messages of a thread you mark in a public channel, so it can be saved.",
 	"channels:read":    "List public channels so you can choose which ones to watch.",
 	"groups:history":   "Read the messages of a thread you mark in a private channel the bot was invited to.",
@@ -95,6 +96,7 @@ func (Plugin) Permissions() []pluginapi.PermissionGroup {
 			{Name: AppTokenScope, Where: "App-Level Token", Why: "Open a live connection to Slack so reactions arrive instantly."},
 			{Name: "Socket Mode", Where: "Socket Mode page", Why: "Lets that live connection work without a public web address. Already on in the manifest."},
 		}, Help: []string{HelpAppToken, HelpSocketMode}},
+		{Feature: "Choose public channels", Summary: "Included in the manifest. Lets ChatKeeper join public channels you select.", Permissions: botPerms("channels:join")},
 		{Feature: "Custom emoji", Summary: "Optional. Included in the manifest.", Permissions: botPerms("emoji:read")},
 		{Feature: "Delete ChatKeeper's own posts", Summary: "Optional cleanup. Uses the bot token; chat:write is included in the manifest.", Permissions: botPerms("chat:write"), Help: []string{HelpBotScopes, HelpInstallApp}},
 		{Feature: "Notify by reaction", Summary: "Optional. The built-in workflow can add an emoji to an archived message. Included in the manifest; reinstall the app if you added it later.", Permissions: botPerms("reactions:write"), Help: []string{HelpBotScopes, HelpInstallApp}},
@@ -105,7 +107,7 @@ func (Plugin) Permissions() []pluginapi.PermissionGroup {
 			{Name: "channels:read", Where: whereBot, Why: "Check that the person who confirms is a member of the thread's public channel."},
 			{Name: "groups:read", Where: whereBot, Why: "Check that the person who confirms is a member of the thread's private channel."},
 		}, Help: []string{HelpWorkflowEnable, HelpWorkflowConfirm}},
-		{Feature: "Delete other people's posts", Summary: "Optional cleanup. Needs a User OAuth Token (xoxp-) from a workspace admin or owner. Not in the manifest; add these by hand only if you want it.", Permissions: user, Help: []string{HelpFindAdmin, HelpUserScopes, HelpInstallApp, HelpCopyUserToken}},
+		{Feature: "Delete other people's posts", Summary: "Optional cleanup. Needs a User OAuth Token (xoxp-) from a workspace admin or owner. Included in the manifest: one install gives both tokens. A regular member can delete only their own messages.", Permissions: user, Help: []string{HelpFindAdmin, HelpUserScopes, HelpInstallApp, HelpCopyUserToken}},
 	}
 }
 
@@ -140,7 +142,7 @@ func (Plugin) HelpTopics() []pluginapi.HelpTopic {
 				"In your app's settings, click **Install App** in the left menu (under **Settings**). The page is called **Installed App Settings**.",
 				"Click the green **Install to** <your workspace> button. If the app is already installed, the button says **Reinstall to** <your workspace>; click it after changing scopes.",
 				"Slack shows what the app may do. Click **Allow**.",
-				"You are back on **Installed App Settings** and the tokens are shown under **OAuth Tokens**.",
+				"Open **OAuth & Permissions**. One install gives both **User OAuth Token** and **Bot User OAuth Token** under **OAuth Tokens**. Paste either or both into ChatKeeper’s single box.",
 			},
 			Mistakes: []string{
 				"**Request to Install** instead of Install: your workspace requires admin approval. Send the request and wait for an admin to approve it.",
@@ -150,12 +152,12 @@ func (Plugin) HelpTopics() []pluginapi.HelpTopic {
 			Alt: "The Bot User OAuth Token field and its Copy button highlighted on Slack's Installed App Settings page, below the User OAuth Token.",
 			Steps: []string{
 				"Open **Install App** (or **OAuth & Permissions**) in the left menu of your app's settings.",
-				"Find **OAuth Tokens** and the field labelled **Bot User OAuth Token**. If there are two tokens, it is the one starting with xoxb-.",
+				"Find **OAuth Tokens** and the field labelled **Bot User OAuth Token**. It starts with xoxb-; the User OAuth Token above it starts with xoxp-.",
 				"Click **Copy** next to it. The token starts with **xoxb-**.",
-				"Come back here, paste it into **Bot User OAuth Token (xoxb-)** and click **Test connection**.",
+				"Come back to **Connect Slack** and paste it into the single token box. It checks automatically; you can paste both tokens together.",
 			},
 			Mistakes: []string{
-				"Do not copy the **User OAuth Token** (xoxp-), the **Client Secret** or the **Signing Secret**; only the token starting with xoxb- works here.",
+				"The single box also accepts the **User OAuth Token** (xoxp-). Do not paste the Client Secret or Signing Secret.",
 				"No tokens shown: the app is not installed yet. Click **Install to** <your workspace> first.",
 			}},
 		{Key: HelpBotScopes, Title: "Add Bot Token Scopes", Image: "bot_scopes.png",
@@ -174,7 +176,7 @@ func (Plugin) HelpTopics() []pluginapi.HelpTopic {
 		{Key: HelpUserScopes, Title: "Add User Token Scopes (only to delete other people's posts)", Image: "user_scopes.png",
 			Alt: "The User Token Scopes table on Slack's OAuth & Permissions page with the Add an OAuth Scope button highlighted.",
 			Steps: []string{
-				"Do this signed in to Slack as a workspace **Admin** or **Owner**.",
+				"The manifest already includes these user scopes. For an older app, add any missing scopes below. Sign in as an **Admin** or **Owner** to delete everyone’s messages; members can delete only their own.",
 				"In your app's settings, click **OAuth & Permissions** in the left menu.",
 				"Scroll to **Scopes**, then **User Token Scopes** (below Bot Token Scopes).",
 				"Click **Add an OAuth Scope** and add each of: **chat:write**, **users:read**, **channels:history**, **groups:history**.",
@@ -184,13 +186,13 @@ func (Plugin) HelpTopics() []pluginapi.HelpTopic {
 				"Adding them to **Bot Token Scopes**: a bot token can only delete ChatKeeper's own posts.",
 				"Installing as a regular member: the token can then only delete your own messages.",
 			}},
-		{Key: HelpCopyUserToken, Title: "Copy the User OAuth Token (xoxp-), not the Bot token", Image: "copy_user_token.png",
+		{Key: HelpCopyUserToken, Title: "Copy your User OAuth Token (xoxp-)", Image: "copy_user_token.png",
 			Alt: "The User OAuth Token field (xoxp-) highlighted above the Bot User OAuth Token (xoxb-) on Slack's Installed App Settings page.",
 			Steps: []string{
 				"After reinstalling with User Token Scopes, open **OAuth & Permissions** (or **Install App**).",
 				"Under **OAuth Tokens** there are now two tokens. Use the top one, labelled **User OAuth Token**.",
 				"Click **Copy** next to **User OAuth Token**. It starts with **xoxp-**.",
-				"Paste it into **Paste deletion token** here and click **Test**.",
+				"On **Connect Slack**, paste it into the single token box; it checks automatically. In deletion Settings, use **Paste deletion token** and **Test**.",
 			},
 			Mistakes: []string{
 				"Copying the **Bot User OAuth Token** (xoxb-): it can only delete ChatKeeper's own posts. For other people's posts it must start with xoxp-.",

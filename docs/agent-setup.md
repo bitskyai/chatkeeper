@@ -20,7 +20,7 @@ chatkeeper setup slack --print-manifest > chatkeeper-manifest.yaml
 ```
 
 The manifest is the same one the wizard uses (single source in the Slack
-plugin): bot scopes, the reaction and message events, and
+plugin): bot and user scopes, the reaction and message events, and
 `socket_mode_enabled: true`.
 
 - **By hand (one click):** open <https://api.slack.com/apps?new_app=1>, choose
@@ -32,12 +32,17 @@ plugin): bot scopes, the reaction and message events, and
   with the manifest as JSON. It returns the app id and OAuth credentials; it
   does not install the app or return a bot token.
 
-## 2. Human: install the app and hand over the bot token
+## 2. Human: install once and hand over both tokens
 
 Ask the user to open the new app, click **Install App > Install to <workspace> >
-Allow**, and copy the **Bot User OAuth Token** (`xoxb-`) into an environment
-variable the agent can read, for example `export SLACK_BOT_TOKEN=...` in the
-agent's shell. Installing requires a person to approve the OAuth screen.
+Allow**, then open **OAuth & Permissions**. The single install gives both
+**Bot User OAuth Token** (`xoxb-`) and **User OAuth Token** (`xoxp-`). Put them
+in `SLACK_BOT_TOKEN` and `SLACK_USER_TOKEN` in the agent's shell. The user token
+is stored automatically as the deletion credential. Admins/owners can delete
+everyone's messages; regular members can delete only their own. Missing or
+rejected user credentials leave deletion unavailable. Saving tokens does not
+enable deletion; its consent and defaults arrive in later simple-setup PRs.
+Installing requires a person to approve the OAuth screen.
 Step-by-step instructions with screenshots for every Slack-side click are in
 [slack-setup-help.md](slack-setup-help.md).
 
@@ -75,8 +80,9 @@ chatkeeper setup slack --dry-run --channels auto --reactions white_check_mark
 This runs exactly the wizard's checks: the bot token (`auth.test`, workspace,
 bot user, every required scope), the app-level token (a real Socket Mode
 handshake that must report the bot token's app), the channel list and the
-reactions. `SLACK_BOT_TOKEN` and `SLACK_APP_TOKEN` are used when set; name
-other variables with `--bot-token-env VAR` and `--app-token-env VAR`. A
+reactions. `SLACK_BOT_TOKEN`, `SLACK_USER_TOKEN` and `SLACK_APP_TOKEN` are used
+when set; name other variables with `--bot-token-env VAR`,
+`--cleanup-token-env VAR` and `--app-token-env VAR`. A
 failing check sets `"ok": false`, names `failed_step`, explains the fix in
 `messages` or `field_errors` and lists the pages to open in `links`. The exit
 code is non-zero on failure.

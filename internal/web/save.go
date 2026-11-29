@@ -54,6 +54,16 @@ func BuildEntry(ctx context.Context, p pluginapi.Plugin, d Draft) (map[string]an
 		}
 		entry[f.Name+"_env"] = name
 	}
+	// A verified user credential is also the deletion credential. Saving it
+	// does not enable deletion or change any existing policy.
+	if d.Credentials["cleanup_token"] != "" {
+		cleanup, _ := entry["cleanup"].(map[string]any)
+		if cleanup == nil {
+			cleanup = map[string]any{}
+		}
+		cleanup["token_env"] = entry["cleanup_token_env"]
+		entry["cleanup"] = cleanup
+	}
 	b, _ := json.Marshal(entry)
 	if _, e := p.ParseWorkspace(ctx, b, d.Credentials); e != nil {
 		return nil, errors.New("invalid workspace settings")

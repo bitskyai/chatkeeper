@@ -3,6 +3,8 @@
 package web_test
 
 import (
+	"encoding/json"
+	"fmt"
 	"github.com/bitskyai/chatkeeper/internal/config"
 	"github.com/bitskyai/chatkeeper/internal/plugins/slack/slacktest"
 	"github.com/bitskyai/chatkeeper/internal/web"
@@ -106,36 +108,12 @@ func TestWizardBackTestSkipPickerAndCheckNow(t *testing.T) {
 	c := &wizardClient{t: t, base: server.URL, http: &http.Client{Jar: jar}}
 	c.do("GET", "/login?token=synthetic-launch", nil)
 	c.do("POST", "/setup/start", url.Values{"platform": {"slack"}})
-	c.expect("Create your Slack app", "only shows the bot token", "Set up with an AI agent", `data-copy="agent-prompt"`, "chatkeeper setup slack --print-manifest")
-	c.do("POST", "/setup/step", nil)
-	if strings.Contains(c.body, "Set up with an AI agent") {
-		t.Fatal("agent panel belongs to the first step")
-	}
-
-	// 3. Test connection itemizes workspace, bot user and scopes without advancing.
-	c.expect("Paste your bot token", "Test connection", "← Back")
+	c.expect("Connect Slack", "Set up with an AI agent", `data-paste`, "xoxb-", "xoxp-", "xapp-")
 	c.do("POST", "/setup/step", url.Values{"bot_token": {"xoxb-synthetic"}, "action": {"test"}})
-	c.expect("Paste your bot token", "Fixture (TFIXTURE)", "@fixturebot (UBOT)", "Scope reactions:read", "missing (optional: custom workspace emoji")
+	c.expect("Connect Slack", "✓ ChatKeeper", "Fixture")
 	if strings.Contains(c.body, "xoxb-synthetic") {
 		t.Fatal("secret rendered")
 	}
-	// 2. The secret is kept server-side and shown as saved; blank keeps it.
-	c.expect("Paste your bot token", "Saved · leave blank to keep it")
-	c.do("POST", "/setup/step", url.Values{"bot_token": {""}, "action": {"continue"}})
-
-	// 1. App-level token guidance deep-links the app's Basic Information page.
-	c.expect("Add the app-level token", "App-Level Tokens", "connections:write", "https://app.slack.com/app-settings/TFIXTURE/AFIXTURE/general", "Continue with polling only")
-	// The token step shows only a one-line bot summary, not the bot step's checklist.
-	c.expect("Add the app-level token", "Bot token OK · Fixture", `data-copy="inline-0"`, "https://app.slack.com/app-settings/TFIXTURE/AFIXTURE/socket-mode")
-	for _, stale := range []string{"Scope reactions:read", "@fixturebot (UBOT)", "Fixture (TFIXTURE)", "api.slack.com/apps/"} {
-		if strings.Contains(c.body, stale) {
-			t.Fatal("app-level token step shows", stale)
-		}
-	}
-	c.do("POST", "/setup/step", url.Values{"app_token": {""}, "action": {"continue"}})
-	c.expect("Add the app-level token", "or choose Continue with polling only")
-	c.do("POST", "/setup/step", url.Values{"app_token": {"xapp-synthetic"}, "action": {"test"}})
-	c.expect("Add the app-level token", "connected (hello received)", "Saved · leave blank")
 	c.do("POST", "/setup/step", url.Values{"action": {"continue"}})
 	c.expect("Choose channels", "#fixture")
 	c.do("POST", "/setup/step", url.Values{"channels": {"CFIXTURE"}})
@@ -154,10 +132,9 @@ func TestWizardBackTestSkipPickerAndCheckNow(t *testing.T) {
 	c.do("POST", "/setup/back", nil)
 	c.expect("Choose channels", `value="CFIXTURE" checked`)
 	c.do("POST", "/setup/back", nil)
-	c.expect("Add the app-level token", "Saved · leave blank")
-	// Explicit polling fallback clears the app token.
-	c.do("POST", "/setup/step", url.Values{"action": {"skip"}})
-	c.expect("Choose channels", "Polling only: ChatKeeper checks")
+	c.expect("Connect Slack", `data-paste`)
+	c.do("POST", "/setup/step", url.Values{"action": {"continue"}})
+	c.expect("Choose channels")
 	c.do("POST", "/setup/step", url.Values{"channels": {"CFIXTURE"}})
 	c.do("POST", "/setup/step", url.Values{"reactions": {"wastebasket", "fixture_parrot"}, "match": {"any"}})
 	c.do("POST", "/setup/step", nil)
@@ -227,7 +204,7 @@ func TestWizardBackTestSkipPickerAndCheckNow(t *testing.T) {
 	// polling-only workspace, rejects another app's token and saves a good one.
 	upgrade := "/settings/upgrade?step=app_token&workspace=fixture"
 	c.do("GET", "/", nil)
-	c.expect("Your threads, kept safe", "Enable instant capture", upgrade)
+	c.expect("Your threads, kept safe", "Make it instant", upgrade)
 	// Only steps that declare an Upgrade can be reopened.
 	for _, bad := range []string{"/settings/upgrade?step=bot_token&workspace=fixture", "/settings/upgrade?step=app_token&workspace=missing"} {
 		if res, e := c.http.Get(c.base + bad); e != nil || res.StatusCode != http.StatusNotFound {
@@ -247,7 +224,7 @@ func TestWizardBackTestSkipPickerAndCheckNow(t *testing.T) {
 	c.expect("Add the app-level token", "different Slack app")
 	c.do("POST", "/settings/upgrade", url.Values{"workspace": {"fixture"}, "step": {"app_token"}, "app_token": {"xapp-synthetic"}, "action": {"save"}})
 	c.expect("Your threads, kept safe", "Live events")
-	if strings.Contains(c.body, "Enable instant capture") {
+	if strings.Contains(c.body, "Make it instant") {
 		t.Fatal("upgrade still offered after saving the token")
 	}
 	cfg, e = config.LoadWithResolver(cfgPath, true, func(k string) string { v, _, _ := a.Secrets.Get(k); return v })
@@ -273,4 +250,85 @@ func waitRunning(t *testing.T, a *web.App) {
 		time.Sleep(20 * time.Millisecond)
 	}
 	t.Fatal("runtime did not start")
+}
+
+func TestPasteBatchDeadlineAndEnvironmentRecovery(t *testing.T) {
+	for _, mode := range []string{"deadline", "replace", "omit"} {
+		t.Run(mode, func(t *testing.T) {
+			keyring.MockInit()
+			fake := slacktest.New(t)
+			t.Setenv("SLACK_BOT_TOKEN", "xoxb-synthetic")
+			t.Setenv("SLACK_USER_TOKEN", "xoxp-revoked")
+			fake.Overrides["auth.test"] = func(w http.ResponseWriter, r *http.Request) {
+				if mode == "deadline" {
+					<-r.Context().Done()
+					return
+				}
+				if r.Header.Get("Authorization") == "Bearer xoxp-revoked" {
+					fmt.Fprint(w, `{"ok":false,"error":"token_revoked"}`)
+					return
+				}
+				user, scopes := "UBOT", "channels:history,channels:read,groups:history,groups:read,reactions:read,files:read,users:read"
+				if strings.HasPrefix(r.Header.Get("Authorization"), "Bearer xoxp-") {
+					user, scopes = "UOWNER", "chat:write,users:read,channels:history,groups:history"
+				}
+				w.Header().Set("X-OAuth-Scopes", scopes)
+				fmt.Fprintf(w, `{"ok":true,"team":"Fixture","team_id":"TFIXTURE","user_id":%q}`, user)
+			}
+			fake.Overrides["users.info"] = func(w http.ResponseWriter, r *http.Request) {
+				fmt.Fprint(w, `{"ok":true,"user":{"id":"UOWNER","name":"fixture","is_admin":true}}`)
+			}
+			a, err := web.NewApp(web.Options{Home: t.TempDir(), Mode: "desktop", Host: "127.0.0.1", LaunchToken: "synthetic-launch", HTTP: fake.Client()})
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer a.Close()
+			server := httptest.NewServer(a)
+			defer server.Close()
+			jar, _ := cookiejar.New(nil)
+			c := &wizardClient{t: t, base: server.URL, http: &http.Client{Jar: jar}}
+			c.do("GET", "/login?token=synthetic-launch", nil)
+			c.do("POST", "/setup/start", url.Values{"platform": {"slack"}})
+			form := url.Values{"action": {"credential"}, "saved": {"true"}}
+			if mode == "replace" {
+				form.Set("paste", "xoxp-new-synthetic")
+			}
+			if mode == "deadline" {
+				form.Set("paste", "xoxp-new-synthetic\nxoxb-synthetic\nxapp-synthetic")
+			}
+			started := time.Now()
+			c.do("POST", "/setup/step", form)
+			if time.Since(started) > 3300*time.Millisecond {
+				t.Fatal("batch checks exceeded shared deadline")
+			}
+			if strings.Contains(c.body, "xoxp-new-synthetic") || strings.Contains(c.body, "xoxb-synthetic") {
+				t.Fatal("credential leaked")
+			}
+			var results map[string]struct {
+				OK bool `json:"ok"`
+			}
+			if err = json.Unmarshal([]byte(c.body), &results); err != nil {
+				t.Fatal(err)
+			}
+			if mode == "deadline" {
+				if len(results) != 3 {
+					t.Fatal("batch omitted a result")
+				}
+				for _, r := range results {
+					if r.OK {
+						t.Fatal("timed out token passed")
+					}
+				}
+				return
+			}
+			if mode == "replace" && !results["cleanup_token"].OK {
+				t.Fatal("environment token could not be replaced")
+			}
+			if mode == "omit" && results["cleanup_token"].OK {
+				t.Fatal("revoked token passed")
+			}
+			c.do("POST", "/setup/step", url.Values{"action": {"continue"}})
+			c.expect("Choose channels")
+		})
+	}
 }

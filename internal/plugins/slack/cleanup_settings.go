@@ -17,8 +17,8 @@ const cleanupOwnNote = "The bot token you already set up (xoxb-) deletes the bot
 
 var cleanupSteps = []pluginapi.CleanupStep{
 	{Text: "Open **OAuth & Permissions** in your Slack app settings.", Help: HelpUserScopes, Link: true},
-	{Text: "Under **User Token Scopes** (not Bot Token Scopes) click **Add an OAuth Scope** and add:", Copy: cleanupUserScopes},
-	{Text: "Scroll up and click **Reinstall to Workspace**, then **Allow**.", Help: HelpInstallApp},
+	{Text: "The manifest includes these **User Token Scopes**. For an older app, add any missing ones under **User Token Scopes**:", Copy: cleanupUserScopes},
+	{Text: "If you changed scopes, click **Reinstall to Workspace**, then **Allow**. A new app from the manifest needs just one install.", Help: HelpInstallApp},
 	{Text: "Copy the **User OAuth Token**. It starts with xoxp-. Do not copy the **Bot User OAuth Token** (xoxb-) below it.", Help: HelpCopyUserToken},
 	{Text: "Paste it below, click **Test**, then save."},
 }
@@ -199,35 +199,52 @@ func (Plugin) TestCleanupCredential(ctx context.Context, w pluginapi.Workspace, 
 }
 
 func testCleanupCredential(ctx context.Context, w pluginapi.Workspace, env pluginapi.Env, token string, others, pasted bool) error {
+	_, err := inspectCleanupCredential(ctx, w, env, token, others, pasted)
+	return err
+}
+
+// DeleteAccess reuses the deletion credential checks without enabling deletion.
+func (Plugin) DeleteAccess(ctx context.Context, w pluginapi.Workspace, env pluginapi.Env, token string) pluginapi.DeleteAccess {
+	if token == "" {
+		return pluginapi.DeleteAccess{Level: "none", Note: "ChatKeeper can save threads but can't delete them.", Fix: "Paste your User OAuth Token from OAuth & Permissions."}
+	}
+	access, err := inspectCleanupCredential(ctx, w, env, token, false, true)
+	if err != nil {
+		return pluginapi.DeleteAccess{Level: "none", Note: "Your token could not be verified.", Fix: err.Error()}
+	}
+	return access
+}
+
+func inspectCleanupCredential(ctx context.Context, w pluginapi.Workspace, env pluginapi.Env, token string, others, pasted bool) (pluginapi.DeleteAccess, error) {
 	if token == "" {
 		//lint:ignore ST1005 shown to the user verbatim as a full sentence
-		return errors.New("No token pasted and none saved. Paste the User OAuth Token (xoxp-) from OAuth & Permissions, or a bot token (xoxb-) for the bot's own posts only")
+		return pluginapi.DeleteAccess{}, errors.New("No token pasted and none saved. Paste the User OAuth Token (xoxp-) from OAuth & Permissions, or a bot token (xoxb-) for the bot's own posts only")
 	}
 	if !validToken(token, "xoxp-") && !validToken(token, "xoxb-") {
 		//lint:ignore ST1005 shown to the user verbatim as a full sentence
-		return errors.New("That does not look like a Slack token. Paste the User OAuth Token (xoxp-) from OAuth & Permissions, or a bot token (xoxb-) for own posts only")
+		return pluginapi.DeleteAccess{}, errors.New("That does not look like a Slack token. Paste the User OAuth Token (xoxp-) from OAuth & Permissions, or a bot token (xoxb-) for own posts only")
 	}
 	if others && !validToken(token, "xoxp-") {
 		if !pasted {
 			//lint:ignore ST1005 shown to the user verbatim as a full sentence
-			return errors.New("No new token pasted — tested the saved bot token (xoxb-). To delete other people's messages, paste the User OAuth Token (xoxp-) from the OAuth & Permissions page, or turn off “Delete messages posted by others” for bot-only cleanup.")
+			return pluginapi.DeleteAccess{}, errors.New("No new token pasted — tested the saved bot token (xoxb-). To delete other people's messages, paste the User OAuth Token (xoxp-) from the OAuth & Permissions page, or turn off “Delete messages posted by others” for bot-only cleanup.")
 		}
 		//lint:ignore ST1005 shown to the user verbatim as a full sentence
-		return errors.New("You pasted a Bot User OAuth Token (xoxb-). To delete other people's messages, paste the User OAuth Token (xoxp-) from the same page.")
+		return pluginapi.DeleteAccess{}, errors.New("You pasted a Bot User OAuth Token (xoxb-). To delete other people's messages, paste the User OAuth Token (xoxp-) from the same page.")
 	}
 	c := NewClient(token, env.HTTP)
 	me, scopes, e := authTest(ctx, c, token)
 	if e != nil {
 		var api apiError
 		if errors.As(e, &api) {
-			return fmt.Errorf("slack rejected the credential (%s). Reinstall the app in this workspace and copy a fresh OAuth token", api.code)
+			return pluginapi.DeleteAccess{}, fmt.Errorf("slack rejected the credential (%s). Reinstall the app in this workspace and copy a fresh OAuth token", api.code)
 		}
-		return errors.New("cannot reach Slack to test the credential. Check your connection and retry")
+		return pluginapi.DeleteAccess{}, errors.New("cannot reach Slack to test the credential. Check your connection and retry")
 	}
 	var raw map[string]any
 	_ = json.Unmarshal(w.Settings, &raw)
-	if me["team_id"] != raw["team_id"] || !id(me["user_id"], "user") {
-		return errors.New("credential belongs to a different workspace; reinstall in this workspace and copy its OAuth token")
+	if !id(me["team_id"], "team") || raw["team_id"] != nil && me["team_id"] != raw["team_id"] || !id(me["user_id"], "user") {
+		return pluginapi.DeleteAccess{}, errors.New("credential belongs to a different workspace; reinstall in this workspace and copy its OAuth token")
 	}
 	section := "User Token Scopes"
 	if strings.HasPrefix(token, "xoxb-") {
@@ -241,22 +258,26 @@ func testCleanupCredential(ctx context.Context, w pluginapi.Workspace, env plugi
 		}
 	}
 	if len(missing) > 0 {
-		return fmt.Errorf("missing scopes: %s. Add them under OAuth & Permissions > %s, reinstall the app, and paste the new token", strings.Join(missing, ", "), section)
+		return pluginapi.DeleteAccess{}, fmt.Errorf("missing scopes: %s. Add them under OAuth & Permissions > %s, reinstall the app, and paste the new token", strings.Join(missing, ", "), section)
 	}
 	doc, e := c.Call(ctx, "users.info", url.Values{"user": {str(me["user_id"])}})
 	if e != nil {
-		return errors.New("cannot verify credential owner. Add users:read, reinstall, and retry")
+		return pluginapi.DeleteAccess{}, errors.New("cannot verify credential owner. Add users:read, reinstall, and retry")
 	}
 	u, _ := doc["user"].(map[string]any)
 	if u["id"] != me["user_id"] {
-		return errors.New("credential owner identity mismatch; copy a fresh token")
+		return pluginapi.DeleteAccess{}, errors.New("credential owner identity mismatch; copy a fresh token")
 	}
 	if others && u["is_admin"] != true && u["is_owner"] != true {
 		who := "This account"
 		if n := str(u["name"]); n != "" {
 			who = "@" + n
 		}
-		return errors.New(who + " is not a workspace admin or owner. Slack only lets admins and owners delete other people's messages; ask one to authorize the app and paste their User OAuth Token (xoxp-)")
+		return pluginapi.DeleteAccess{}, errors.New(who + " is not a workspace admin or owner. Slack only lets admins and owners delete other people's messages; ask one to authorize the app and paste their User OAuth Token (xoxp-)")
 	}
-	return nil
+	level, note := "own", "@"+str(u["name"])+" · not an admin — only your own messages"
+	if validToken(token, "xoxp-") && (u["is_admin"] == true || u["is_owner"] == true) {
+		level, note = "all", "@"+str(u["name"])+" · admin — can delete everyone's messages"
+	}
+	return pluginapi.DeleteAccess{Level: level, Who: pluginapi.Identity{TeamID: str(me["team_id"]), UserID: str(me["user_id"])}, Note: note}, nil
 }

@@ -70,7 +70,7 @@ func TestSlowPluginDoesNotBlockAppRequests(t *testing.T) {
 	req.AddCookie(cookie)
 	id, _ := a.session(req)
 	step := 0
-	for i, s := range p.SetupFlow() {
+	for i, s := range wizardSteps(p) {
 		if s.Kind == "choose" {
 			step = i
 			break
