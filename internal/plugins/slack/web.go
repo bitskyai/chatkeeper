@@ -167,6 +167,10 @@ func (c *Client) get(ctx context.Context, method, rawURL, token string, limit in
 		if file {
 			transport.Jar = nil
 		}
+		gate, gated := gateFor(c.token), gateMethod(req, file)
+		if e := gate.Wait(ctx, gated, priorityOf(ctx)); e != nil {
+			return nil, e
+		}
 		res, e := transport.Do(req)
 		if e != nil {
 			if ctx.Err() != nil {
@@ -186,6 +190,7 @@ func (c *Client) get(ctx context.Context, method, rawURL, token string, limit in
 				}
 			}
 			c.coolUntil(wait)
+			gate.Observe(gated, wait)
 			logger := c.log
 			if logger == nil {
 				logger = slog.Default()
@@ -1113,6 +1118,7 @@ func (s *Session) Snapshot(ctx context.Context, channel string, root pluginapi.R
 		gaps = nil
 	}
 	v := pluginapi.Snapshot{RawNormalization: rawNormalization(), RawDocuments: documents, Manifest: pluginapi.ArchiveManifest{Schema: 1, TeamID: s.team, Channel: channel, RootTS: ts, Permalink: link, MessageCount: len(messages), Files: entries, Gaps: gaps}, Messages: messages, Users: users, Blobs: blobs}
+	saveAvatars(ctx, s, &v)
 	if e = (Hooks{}).Validate(ctx, v); e != nil {
 		return empty, e
 	}

@@ -4,12 +4,10 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"github.com/bitskyai/chatkeeper/pkg/pluginapi"
-)
-
-import (
 	"net/url"
 	"sort"
+
+	"github.com/bitskyai/chatkeeper/pkg/pluginapi"
 )
 
 func (Plugin) CleanupSetup(ctx context.Context, w pluginapi.Workspace, env pluginapi.Env) (pluginapi.CleanupSetup, error) {
@@ -33,31 +31,14 @@ func (Plugin) CleanupSetup(ctx context.Context, w pluginapi.Workspace, env plugi
 	}
 	reactions, _ := reactionChoices(ctx, nil, env)
 	out.Reactions = reactions.Choices
-	cursor := ""
-	seen := map[string]bool{}
-	for {
-		doc, e := c.Call(ctx, "users.list", url.Values{"limit": {"200"}, "cursor": {cursor}})
-		if e != nil {
-			return out, errors.New("cannot load workspace members. Add users:read to Bot Token Scopes and reinstall; then retry")
+	members, e := fetchMembers(ctx, c)
+	for _, u := range members {
+		if choice, ok := memberChoice(u); ok {
+			out.Members = append(out.Members, choice)
 		}
-		members, _ := doc["members"].([]any)
-		for _, v := range members {
-			u, _ := v.(map[string]any)
-			uid := str(u["id"])
-			if !id(uid, "user") || !person(u) {
-				continue
-			}
-			out.Members = append(out.Members, pluginapi.Choice{ID: uid, Label: memberLabel(u)})
-		}
-		meta, _ := doc["response_metadata"].(map[string]any)
-		cursor = str(meta["next_cursor"])
-		if cursor == "" {
-			break
-		}
-		if seen[cursor] {
-			return out, errors.New("member pagination repeated; retry")
-		}
-		seen[cursor] = true
+	}
+	if e != nil {
+		return out, e
 	}
 	sort.Slice(out.Members, func(i, j int) bool { return out.Members[i].Label < out.Members[j].Label })
 	out.Channels = channelChoices(ctx, c, team)
@@ -122,4 +103,34 @@ func channelChoices(ctx context.Context, c *Client, team string) []pluginapi.Cho
 func (Plugin) SetupPeople(ctx context.Context, _ pluginapi.SetupState, env pluginapi.Env) ([]pluginapi.Choice, error) {
 	setup, err := (Plugin{}).CleanupSetup(ctx, pluginapi.Workspace{}, env)
 	return setup.Members, err
+}
+
+// fetchMembers reads every member record of the workspace, as Slack returns
+// them: people, bots and deactivated accounts alike. On an error it returns
+// what was read so far.
+func fetchMembers(ctx context.Context, c *Client) ([]map[string]any, error) {
+	var out []map[string]any
+	cursor := ""
+	seen := map[string]bool{}
+	for {
+		doc, e := c.Call(ctx, "users.list", url.Values{"limit": {"200"}, "cursor": {cursor}})
+		if e != nil {
+			return out, errors.New("cannot load workspace members. Add users:read to Bot Token Scopes and reinstall; then retry")
+		}
+		members, _ := doc["members"].([]any)
+		for _, v := range members {
+			if u, _ := v.(map[string]any); u != nil {
+				out = append(out, u)
+			}
+		}
+		meta, _ := doc["response_metadata"].(map[string]any)
+		cursor = str(meta["next_cursor"])
+		if cursor == "" {
+			return out, nil
+		}
+		if seen[cursor] {
+			return out, errors.New("member pagination repeated; retry")
+		}
+		seen[cursor] = true
+	}
 }

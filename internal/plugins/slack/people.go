@@ -1,5 +1,7 @@
 package slack
 
+import "github.com/bitskyai/chatkeeper/pkg/pluginapi"
+
 // person reports whether a users.list member is someone who can react: not
 // a deleted account, a bot, an app's user or Slackbot.
 func person(u map[string]any) bool {
@@ -32,4 +34,15 @@ func memberLabel(u map[string]any) string {
 		return "@" + handle
 	}
 	return str(u["id"])
+}
+
+// memberChoice is the only place that decides who is listed and as what.
+// ok is false for a member who is not offered. Group carries the kind
+// (pluginapi.KindBot; empty for a person).
+func memberChoice(u map[string]any) (pluginapi.Choice, bool) {
+	uid := str(u["id"])
+	if !id(uid, "user") || !person(u) {
+		return pluginapi.Choice{}, false
+	}
+	return pluginapi.Choice{ID: uid, Label: memberLabel(u)}, true
 }

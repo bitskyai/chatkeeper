@@ -7,6 +7,8 @@ import (
 	"github.com/bitskyai/chatkeeper/pkg/pluginapi"
 	"regexp"
 	"strings"
+	"sync"
+	"time"
 )
 
 func init() { pluginapi.Register(Plugin{}) }
@@ -135,4 +137,39 @@ func rawNormalization() pluginapi.RawNormalization {
 		},
 		Unordered: [][]string{{"messages", "*", "reactions", "*", "users"}},
 	}
+}
+
+// The optional contracts below are declared here once; each body lives in
+// the file named beside it.
+
+// Facts is pluginapi.FactReader (snapshot.go).
+func (Plugin) Facts(ctx context.Context, ws pluginapi.Workspace, env pluginapi.Env) pluginapi.WorkspaceFacts {
+	return facts(ctx, ws, env)
+}
+
+// Refresh is pluginapi.FactReader (snapshot.go). A person asked for it.
+func (Plugin) Refresh(ctx context.Context, ws pluginapi.Workspace, env pluginapi.Env, kind pluginapi.FactKind) error {
+	return refresh(withPriority(ctx, prioUser), ws, env, kind)
+}
+
+// Capabilities is pluginapi.CapabilityReporter (capabilities.go).
+func (Plugin) Capabilities(ctx context.Context, ws pluginapi.Workspace, env pluginapi.Env) []pluginapi.Capability {
+	return capabilities(ctx, ws, env)
+}
+
+// NextCapture is pluginapi.CapturePacer (pacing.go).
+func (Plugin) NextCapture(ws pluginapi.Workspace, channels int, base time.Duration) (time.Duration, string) {
+	return nextCapture(ws, channels, base)
+}
+
+// gates holds one callGate per workspace token (budget.go makes them).
+var gates sync.Map
+
+func gateFor(token string) callGate {
+	key := cooldownKey(token)
+	if g, ok := gates.Load(key); ok {
+		return g.(callGate)
+	}
+	g, _ := gates.LoadOrStore(key, newGate())
+	return g.(callGate)
 }
