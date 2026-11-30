@@ -305,8 +305,9 @@ func (s snapshot) unread(kind pluginapi.FactKind) bool {
 
 // flight is one refresh in progress; everyone who wants it waits on done.
 type flight struct {
-	done chan struct{}
-	err  error
+	done     chan struct{}
+	err      error
+	priority *flightPriority
 }
 
 type refresher struct {
@@ -346,12 +347,16 @@ func (r *refresher) startIf(ctx context.Context, s snapshot, kind pluginapi.Fact
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if f := r.flights[key]; f != nil {
+		f.priority.promote(priorityOf(ctx))
 		return f
 	}
 	if need != nil && !need() {
 		return nil
 	}
-	f := &flight{done: make(chan struct{})}
+	fp := &flightPriority{gates: make(map[*budgetGate]int)}
+	fp.value.Store(int32(priorityOf(ctx)))
+	ctx = context.WithValue(ctx, flightPriorityKey{}, fp)
+	f := &flight{done: make(chan struct{}), priority: fp}
 	r.flights[key] = f
 	r.tried[key] = factsNow()
 	r.wg.Add(1)

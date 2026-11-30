@@ -4,9 +4,12 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"reflect"
+	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/bitskyai/chatkeeper/internal/plugins/slack/slacktest"
@@ -163,4 +166,47 @@ func TestSnapshotPeopleFollowStoredIdentity(t *testing.T) {
 	if got := s.people(); len(got) != 1 || got[0].ID != "URENAMED" {
 		t.Fatalf("changed identity: %+v", got)
 	}
+}
+
+// A user joining the second queued background flight must get the next slot.
+func TestUserRefreshPromotesQueuedBackgroundFlight(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		resetSnapshot(t)
+		restore := SetBudgetClock(realBudgetClock{})
+		defer restore()
+		env := pluginapi.Env{Credentials: pluginapi.Credentials{"bot_token": "xoxb-synthetic"}, Facts: &memFacts{},
+			HTTP: &http.Client{Transport: route(func(req *http.Request) (*http.Response, error) {
+				return &http.Response{StatusCode: 200, ContentLength: -1, Header: make(http.Header), Body: io.NopCloser(strings.NewReader(`{"ok":true,"members":[{"id":"UFIXTURE","name":"fixture"}]}`))}, nil
+			})}}
+		g := gateFor("xoxb-synthetic").(*budgetGate)
+		g.window = 10 * time.Second
+		g.methods["users.list"] = &methodBudget{limit: 1, sent: []time.Time{time.Now()}}
+		first := snapshotOf(pluginapi.Workspace{ID: "first"}, env)
+		second := snapshotOf(pluginapi.Workspace{ID: "second"}, env)
+		bg := withPriority(context.Background(), prioBackground)
+		f1 := refreshing.start(bg, first, pluginapi.FactPeople)
+		synctest.Wait()
+		f2 := refreshing.start(bg, second, pluginapi.FactPeople)
+		synctest.Wait()
+		userDone := make(chan error, 1)
+		go func() { userDone <- (Plugin{}).Refresh(context.Background(), second.ws, env, pluginapi.FactPeople) }()
+		synctest.Wait()
+		time.Sleep(10 * time.Second)
+		synctest.Wait()
+		select {
+		case err := <-userDone:
+			if err != nil {
+				t.Fatal(err)
+			}
+		default:
+			t.Error("user refresh did not complete in the next budget slot")
+		}
+		select {
+		case <-f1.done:
+			t.Error("queued background refresh completed before the user refresh")
+		default:
+		}
+		<-f2.done
+		<-f1.done
+	})
 }

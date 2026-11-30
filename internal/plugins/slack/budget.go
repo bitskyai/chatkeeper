@@ -7,7 +7,18 @@ import (
 	"time"
 )
 
-type budgetRequest struct{ p priority }
+type budgetRequest struct {
+	p      priority
+	flight *flightPriority
+}
+
+func (r *budgetRequest) priority() priority {
+	if r.flight != nil {
+		return priority(r.flight.value.Load())
+	}
+	return r.p
+}
+
 type methodBudget struct {
 	sent  []time.Time
 	until time.Time
@@ -96,6 +107,20 @@ func (g *budgetGate) Wait(ctx context.Context, method string, p priority) error 
 	g.mu.Lock()
 	m := g.method(method)
 	r := &budgetRequest{p: p}
+	if fp, ok := ctx.Value(flightPriorityKey{}).(*flightPriority); ok {
+		r.flight = fp
+		fp.mu.Lock()
+		fp.gates[g]++
+		fp.mu.Unlock()
+		defer func() {
+			fp.mu.Lock()
+			fp.gates[g]--
+			if fp.gates[g] == 0 {
+				delete(fp.gates, g)
+			}
+			fp.mu.Unlock()
+		}()
+	}
 	m.queue = append(m.queue, r)
 	defer func() {
 		for i, q := range m.queue {
@@ -117,7 +142,7 @@ func (g *budgetGate) Wait(ctx context.Context, method string, p priority) error 
 		}
 		first := m.queue[0]
 		for _, q := range m.queue {
-			if q.p > first.p {
+			if q.priority() > first.priority() {
 				first = q
 			}
 		}
