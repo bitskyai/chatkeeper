@@ -514,7 +514,7 @@ func parseWorkflow(v any, ws *pluginapi.Workspace, legacy bool) error {
 	}
 	if v != nil {
 		m, ok := mapping(v)
-		if !ok || !keys(m, "mode", "save_file", "notify", "delete", "steps_off") {
+		if !ok || !keys(m, "mode", "save", "save_file", "notify", "delete", "steps_off") {
 			return ErrConfig
 		}
 		if mode, has := m["mode"]; has {
@@ -540,6 +540,14 @@ func parseWorkflow(v any, ws *pluginapi.Workspace, legacy bool) error {
 		}
 		if flag(m, "steps_off", &wf.StepsOff) != nil {
 			return ErrConfig
+		}
+		if v, has := m["save"]; has {
+			save, ok := mapping(v)
+			on := true
+			if !ok || !keys(save, "enabled") || flag(save, "enabled", &on) != nil {
+				return ErrConfig
+			}
+			wf.SaveOff = !on
 		}
 		if v, has := m["save_file"]; has {
 			sf, ok := mapping(v)
@@ -607,6 +615,11 @@ func parseWorkflow(v any, ws *pluginapi.Workspace, legacy bool) error {
 		}
 	}
 	if wf.Notify.Enabled && wf.Notify.Reply && wf.Delete.Enabled {
+		return ErrConfig
+	}
+	// Every other step acts on the saved copy: with Save off none may be
+	// on, and nothing may delete.
+	if wf.SaveOff && (wf.SaveFile.Enabled || wf.Notify.Enabled || wf.Delete.Enabled || ws.Cleanup.Enabled) {
 		return ErrConfig
 	}
 	ws.Workflow = wf

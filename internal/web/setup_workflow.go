@@ -88,7 +88,7 @@ func (a *App) simpleRule(w http.ResponseWriter, r *http.Request, id, csrf string
 		name = fmt.Sprintf("%s-%d", base[:min(len(base), 60)], n)
 	}
 	manifest := p.Manifest()
-	v := &rulesView{Mode: editorSetup, Workspace: setupWorkspace, CSRF: csrf, Platform: manifest.Name, Installer: access.Name, WhoMode: whoOwner, ChannelMode: channelsAuto, Minutes: "1", SaveFile: true, Notify: true, Marker: true,
+	v := &rulesView{Mode: editorSetup, Workspace: setupWorkspace, CSRF: csrf, Platform: manifest.Name, Installer: access.Name, WhoMode: whoOwner, ChannelMode: channelsAuto, Minutes: "1", Save: true, SaveFile: true, Notify: true, Marker: true,
 		Setup: &setupEditor{Name: name, Folder: filepath.Join(StorageRoot(a.opts.Home, a.opts.Mode), name), Level: access.Level}}
 	v.CanDelete = access.Level == "own" || access.Level == "all"
 	v.Delete = v.CanDelete

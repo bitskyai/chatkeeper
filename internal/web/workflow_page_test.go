@@ -44,7 +44,7 @@ func TestWorkflowPageIsSentenceThenStartAndSteps(t *testing.T) {
 	_, do, _ := newRulesFixture(t)
 	page := body(t, do("GET", "/workflow?workspace=fixture", nil))
 	at := -1
-	for _, want := range []string{"<h1>Workflow</h1>", `id="wf-summary"`, "Starts when", "Someone reacts with", "Save the thread", "always on", "Make a thread file", "Mark it in Slack", "Delete it from Slack", "Recent"} {
+	for _, want := range []string{"<h1>Workflow</h1>", `id="wf-summary"`, "Starts when", "Someone reacts with", "Save the thread", `name="save" value="on"`, "Make a thread file", "Mark it in Slack", "Delete it from Slack", "Recent"} {
 		i := strings.Index(page, want)
 		if i < at || i < 0 {
 			t.Fatalf("%q is missing or out of order", want)

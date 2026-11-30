@@ -23,12 +23,15 @@ import (
 // starts the workflow and the steps that follow it:
 //
 //	⚡ Starts when   someone reacts with [🗄️ ▾] · who [you ▾] · where [all channels ▾]
-//	1  Save the thread         always on
+//	1  Save the thread         [on]
 //	2  Make a thread file      [on]  [Markdown ▾]
 //	3  Mark it                 when saved [📥 ▾] · while it waits [⏳ ▾]
 //	4  Delete it               [on]  after [1 minute ▾]
 //
 // The steps are fixed and in a fixed order: saving comes before deleting.
+// Each step has its own switch. Steps 2 to 4 work from the saved copy, so
+// they need step 1 on: turning Save off turns them off, and then the
+// sentence says the workflow does nothing and Home shows it as paused.
 // Every control saves as soon as it changes, through the validated config
 // writer, so the sentence always says what is in effect. Turning delete on
 // always shows the consent first. "Anyone" saves only; deleting stays with
@@ -45,6 +48,8 @@ type sentenceView struct {
 	// Delete is true while anything deletes; Older when only settings the
 	// sentence cannot say (a batch schedule, platform steps) do.
 	Delete, Older, Anyone bool
+	// Nothing: the Save step is off, and with it every step.
+	Nothing bool
 	// Marks is the emoji a saved thread gets, when that step is on. Only
 	// the Workflow page says it.
 	Marks string
@@ -71,9 +76,11 @@ type rulesView struct {
 	Delete, CanDelete         bool
 	// Builder: steps run from the platform's automation tool, so Delete
 	// turns its delete step on or off.
-	Builder                  bool
-	AccessNote, TokenURL     string
-	SaveFile                 bool
+	Builder              bool
+	AccessNote, TokenURL string
+	SaveFile             bool
+	// Save is the Save step's switch; the other steps need it on.
+	Save                     bool
 	SaveFolder, ExportDir    string
 	Notify, Marker           bool
 	NotifyEmoji, MarkerEmoji string
@@ -237,7 +244,7 @@ func (a *App) sentence(running *app.Running, dir ruleDirectory, access pluginapi
 	if n := personLabel(access.Name, installer); n != "a member" && !inferred {
 		names[installer] = n
 	}
-	v := sentenceView{Verb: "react", Folder: ws.Storage, Platform: platform, Delete: deletesAny(ws), Older: deletesAny(ws) && !deleteOn(ws), Delay: delayLabel(minutesOf(ws.Workflow.Delete.Undo))}
+	v := sentenceView{Nothing: ws.Workflow.SaveOff, Verb: "react", Folder: ws.Storage, Platform: platform, Delete: deletesAny(ws), Older: deletesAny(ws) && !deleteOn(ws), Delay: delayLabel(minutesOf(ws.Workflow.Delete.Undo))}
 	switch {
 	case ws.Trigger.Who != "owner":
 		v.Who, v.Verb, v.Anyone = "anyone", "reacts", true
@@ -544,11 +551,12 @@ func (a *App) rulesView(ctx context.Context, running *app.Running, csrf string) 
 		v.CanDelete = true
 	}
 	wf := ws.Workflow
+	v.Save = !wf.SaveOff
 	v.SaveFile, v.SaveFolder, v.ExportDir = wf.SaveFile.Enabled, wf.SaveFile.Folder, a.exportDir(ws)
 	v.Notify = wf.Notify.Enabled
 	v.Marker = wf.Delete.Marker != ""
 	v.fillFormats(wf.SaveFile.Format)
-	if v.Notify {
+	if v.Notify && v.Save {
 		v.Sentence.Marks = v.NotifyEmoji
 	}
 	v.Mode, v.Paused = editorPage, running.Paused

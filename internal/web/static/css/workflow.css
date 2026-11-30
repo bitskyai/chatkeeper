@@ -21,6 +21,7 @@
 .wf-state { font-size: 13px; color: var(--muted); border: 1px solid var(--border); border-radius: 999px; padding: 1px 10px; }
 .wf-line { width: 2px; height: 22px; margin-left: 30px; background: var(--border); }
 .wf-off { background: transparent; }
+.wf-needs { font-size: 14px; margin: 6px 0 0; }
 .wf-off > p, .wf-off > .wf-row { color: var(--muted); }
 .wf-row { display: flex; flex-wrap: wrap; gap: 6px 12px; align-items: center; margin: 10px 0; }
 .wf-row .choice, .wf-card-head .wf-toggle { margin: 0; }

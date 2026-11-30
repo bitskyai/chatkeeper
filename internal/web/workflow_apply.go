@@ -30,6 +30,14 @@ const (
 	fieldSaveFormat     = "save_format"
 )
 
+// What the editor says, and applyRule answers, when a step that needs the
+// saved copy is asked for while Save is off.
+const (
+	needsSaveFile   = "A thread file needs Save on: it is made from the saved copy."
+	needsSaveMark   = "Marks need Save on: they show that a thread was saved."
+	needsSaveDelete = "Delete needs Save on, so nothing is deleted without a saved copy."
+)
+
 // ruleSetup is what applyRule is given for a workspace that setup has just
 // written and that is not running yet: who the pasted token belongs to and
 // the people setup offered.
@@ -296,8 +304,57 @@ func (a *App) applyRuleFor(ctx context.Context, id string, f url.Values, setup *
 		}
 	}
 
-	// The step switches and what they hold.
-	if f.Get("options") == "1" {
+	// Save, the step every other step works from. Thread file, marks and
+	// Delete need the saved copy, so turning Save off turns them off with
+	// it (the notice names them), and none can be turned on while it is off.
+	saveOff := ws.Workflow.SaveOff
+	turnedOff := []string{}
+	if posted := f[fieldSave]; len(posted) > 0 {
+		on := slices.Contains(posted, "on")
+		if on {
+			delete(wf, "save")
+		} else {
+			wf["save"] = map[string]any{"enabled": false}
+		}
+		if !on && !saveOff {
+			if ws.Workflow.SaveFile.Enabled {
+				turnedOff = append(turnedOff, "thread file")
+			}
+			if ws.Workflow.Notify.Enabled {
+				turnedOff = append(turnedOff, "marks")
+			}
+			if deletesAny(ws) || ws.Workflow.Delete.Enabled {
+				turnedOff = append(turnedOff, "Delete")
+			}
+			mapIn(wf, "save_file")["enabled"] = false
+			mapIn(wf, "notify")["enabled"] = false
+			// Nothing may delete while nothing is saved, by any path.
+			mapIn(wf, "delete")["enabled"] = false
+			if cl, ok := raw["cleanup"].(map[string]any); ok {
+				cl["enabled"] = false
+			}
+		}
+		saveOff = !on
+	}
+	savedOff := saveOff && !ws.Workflow.SaveOff // off in this very save
+	wantDelete := f.Get(fieldDelete)
+	if savedOff {
+		wantDelete = "off"
+	}
+	if saveOff && !savedOff {
+		switch {
+		case wantDelete == "on":
+			return "", needsSaveDelete, ""
+		case f.Get("options") == "1" && f.Get(fieldSaveFile) == "on":
+			return "", needsSaveFile, ""
+		case f.Get("options") == "1" && f.Get(fieldNotify) == "on":
+			return "", needsSaveMark, ""
+		}
+	}
+
+	// The step switches and what they hold. While Save is off they stay as
+	// they are: off.
+	if f.Get("options") == "1" && !saveOff {
 		sf := mapIn(wf, "save_file")
 		sf["enabled"] = f.Get("save_file") == "on"
 		if format := f.Get(fieldSaveFormat); format != "" {
@@ -332,7 +389,9 @@ func (a *App) applyRuleFor(ctx context.Context, id string, f url.Values, setup *
 			if marker != "" && !slices.Contains(reactions, marker) && marker != notifyEmoji {
 				del["marker"] = marker
 			}
-		} else {
+		} else if !ws.Workflow.SaveOff {
+			// Save was off, so the box could not be ticked: the waiting
+			// mark stays as it was.
 			delete(del, "marker")
 		}
 	}
@@ -340,13 +399,13 @@ func (a *App) applyRuleFor(ctx context.Context, id string, f url.Values, setup *
 	// Delete. Off stops every path that deletes: the built-in step, an
 	// older batch schedule and the platform's automation steps all need
 	// cleanup on. Pending deletes are then kept (builtinReconcile).
-	turnOn := f.Get("delete") == "on" && !deletesAny(ws)
+	turnOn := wantDelete == "on" && !deletesAny(ws)
 	// A workspace whose steps run from the platform's automation tool
 	// stays that way: Delete on lets its delete step delete, each time
 	// after the person confirms there. Nothing switches to the rule.
 	builder := builderSteps(ws)
 	switch {
-	case f.Get("delete") == "off" && (deletesAny(ws) || ws.Workflow.Delete.Enabled):
+	case wantDelete == "off" && (deletesAny(ws) || ws.Workflow.Delete.Enabled):
 		del["enabled"] = false
 		if cl, ok := raw["cleanup"].(map[string]any); ok {
 			cl["enabled"] = false
@@ -463,6 +522,15 @@ func (a *App) applyRuleFor(ctx context.Context, id string, f url.Values, setup *
 	}
 	if turnOn {
 		return "Delete is on. Threads marked from now on are saved, then deleted.", "", ""
+	}
+	switch {
+	case savedOff && len(turnedOff) > 0:
+		list := andList(turnedOff)
+		return "Save is off, so this workflow does nothing now. " + strings.ToUpper(list[:1]) + list[1:] + " turned off with it: " + map[bool]string{true: "it needs", false: "they need"}[len(turnedOff) == 1] + " the saved copy.", "", ""
+	case savedOff:
+		return "Save is off, so this workflow does nothing now.", "", ""
+	case !saveOff && ws.Workflow.SaveOff:
+		return "Save is on. The other steps stay off until you turn them on.", "", ""
 	}
 	return "Saved.", "", ""
 }
