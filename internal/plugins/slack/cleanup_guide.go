@@ -13,5 +13,5 @@ var cleanupSteps = []pluginapi.CleanupStep{
 	{Text: "The manifest includes these **User Token Scopes**. For an older app, add any missing ones under **User Token Scopes**:", Copy: cleanupUserScopes},
 	{Text: "If you changed scopes, click **Reinstall to Workspace**, then **Allow**. A new app from the manifest needs just one install.", Help: HelpInstallApp},
 	{Text: "Copy the **User OAuth Token**. It starts with xoxp-. Do not copy the **Bot User OAuth Token** (xoxb-) below it.", Help: HelpCopyUserToken},
-	{Text: "Paste it below, click **Test**, then save."},
+	{Text: "Paste it below. It is checked as soon as you paste."},
 }

@@ -64,6 +64,21 @@ type factSource struct {
 	// version changes when a token of a setup is pasted again; what was kept
 	// for another version is not used.
 	version uint64
+	// pending are a setup's tokens that are kept but not in use: real
+	// tokens whose app lacks permissions. Only the update panel reads them.
+	pending pluginapi.Credentials
+}
+
+// updateEnv is env with the pending tokens added, for the update panel:
+// what an app lacks is read from every token the person pasted.
+func (s factSource) updateEnv() pluginapi.Env {
+	if len(s.pending) == 0 {
+		return s.env
+	}
+	env := s.env
+	env.Credentials = maps.Clone(s.env.Credentials)
+	maps.Copy(env.Credentials, s.pending)
+	return env
 }
 
 // factsWorkspace is the id this setup's facts are kept under. It is not a
@@ -87,6 +102,7 @@ func (a *App) setupSource(z *wizard) (src factSource, ok bool) {
 	src.env = pluginapi.Env{Credentials: maps.Clone(z.Credentials), HTTP: a.opts.HTTP, Facts: a.facts}
 	src.reader, _ = p.(pluginapi.FactReader)
 	src.version = z.CredentialVersion
+	src.pending = maps.Clone(z.Pending)
 	return src, true
 }
 

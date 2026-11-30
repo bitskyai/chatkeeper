@@ -95,7 +95,7 @@ func TestPageEndpointsAreRoutedBehindTheSession(t *testing.T) {
 	if w := send("POST", "/api/app-update/check", url.Values{"workspace": {"fixture"}}); w.Code != 403 {
 		t.Errorf("a POST without the CSRF token: %d", w.Code)
 	}
-	if w := send("POST", "/api/app-update/check", url.Values{"workspace": {"fixture"}, "csrf": {csrf}}); w.Code != 501 {
+	if w := send("POST", "/api/app-update/check", url.Values{"workspace": {"fixture"}, "csrf": {csrf}}); w.Code != 200 || !strings.Contains(w.Body.String(), `"sentence"`) {
 		t.Errorf("app-update check: %d", w.Code)
 	}
 	// The archive API is untouched.
@@ -190,7 +190,7 @@ func TestSharedPartialsExistAndTakeTheirArguments(t *testing.T) {
 		"capabilities":    []pluginapi.Capability{{Key: "builder_steps", State: pluginapi.CapabilityUnavailable, Why: "Needs a paid plan."}},
 		"unavailable":     pluginapi.Capability{Key: "builder_steps", State: pluginapi.CapabilityUnavailable},
 		"notice":          pluginapi.RateState{},
-		"app-update":      pluginapi.AppUpdate{Lines: []string{"a line"}},
+		"app-update":      pluginapi.AppUpdate{},
 		"builder":         nil,
 	} {
 		var out bytes.Buffer
@@ -283,7 +283,7 @@ func startSetup(t *testing.T, f *builtinFixture) (send func(method, path string,
 
 // Setup contract: while a workspace is being connected, the pasted-token
 // endpoint is routed to its owner's handler, behind the session and the
-// CSRF token, and says it is not built yet.
+// CSRF token, and answers whose token it is.
 func TestSetupPasteIsRoutedDuringConnect(t *testing.T) {
 	f, _, _ := newRulesFixture(t)
 	outside := f.session()
@@ -302,15 +302,15 @@ func TestSetupPasteIsRoutedDuringConnect(t *testing.T) {
 	}{
 		{"POST", url.Values{"token": {"xoxb-synthetic"}}, 403},
 		{"GET", nil, 405},
-		{"POST", url.Values{"csrf": {csrf}, "token": {"xoxb-synthetic"}}, 501},
+		{"POST", url.Values{"csrf": {csrf}, "token": {"xoxb-synthetic"}}, 200},
 	} {
 		w, _ := send(c.method, "/setup/paste", c.form)
 		if w.Code != c.want {
 			t.Errorf("%s %v: %d, want %d: %s", c.method, c.form, w.Code, c.want, w.Body.String())
 		}
 	}
-	if w, _ := send("POST", "/setup/paste", url.Values{"csrf": {csrf}}); !strings.Contains(w.Body.String(), "not available yet") {
-		t.Errorf("the stub answered %q", w.Body.String())
+	if w, _ := send("POST", "/setup/paste", url.Values{"csrf": {csrf}}); !strings.Contains(w.Body.String(), `"slot":"bot_token"`) || !strings.Contains(w.Body.String(), `"fields":[`) {
+		t.Errorf("a paste with no token does not list the fields: %q", w.Body.String())
 	}
 	if w, _ := send("GET", "/setup/nowhere", nil); w.Code != 404 {
 		t.Errorf("an unknown setup address: %d", w.Code)

@@ -98,12 +98,15 @@ type wizard struct {
 	Data              pluginapi.SetupState
 	Inputs            map[string]json.RawMessage
 	Credentials       pluginapi.Credentials
-	References        map[string]string
-	Workspace         string
-	Messages          []string
-	Checks            []pluginapi.Check
-	Report            *core.CheckReport
-	Started           time.Time
+	// Pending holds real tokens whose app lacks permissions: kept so the
+	// update panel can list what is missing, never used or saved.
+	Pending    pluginapi.Credentials
+	References map[string]string
+	Workspace  string
+	Messages   []string
+	Checks     []pluginapi.Check
+	Report     *core.CheckReport
+	Started    time.Time
 }
 type field struct {
 	Name, Title, Type, Value, Description, Widget string

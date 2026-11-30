@@ -25,6 +25,38 @@ func AppSettingsURL(teamID, appID, page string) string {
 	return "https://app.slack.com/app-settings/" + teamID + "/" + appID + "/" + page
 }
 
+// Settings pages, by the last part of their address. general and
+// socket-mode were opened on a real workspace. oauth, app-manifest and
+// install-on-team follow the same form but nobody has opened them yet:
+// they are live gate G3 of docs/design/v2-non-technical.md and stay off
+// until it passes. A page that is off opens the list of apps, the fallback
+// the design names, and the words beside every link already name the page
+// to click. Passing G3 means setting the three to true here.
+const (
+	pageTokens   = "oauth"
+	pageBasic    = "general"
+	pageManifest = "app-manifest"
+	pageInstall  = "install-on-team"
+)
+
+var deepPages = map[string]bool{pageBasic: true, "socket-mode": true, pageTokens: false, pageManifest: false, pageInstall: false}
+
+// settingsPage is AppSettingsURL for a page known to open, else AppsURL.
+func settingsPage(teamID, appID, page string) string {
+	if !deepPages[page] {
+		return AppsURL
+	}
+	return AppSettingsURL(teamID, appID, page)
+}
+
+// slotLinks says where each token is copied from: the two OAuth tokens on
+// OAuth & Permissions, the App-Level Token on Basic Information. Until the
+// app is known every link opens the list of apps.
+func slotLinks(teamID, appID string) map[string]string {
+	tokens := settingsPage(teamID, appID, pageTokens)
+	return map[string]string{"cleanup_token": tokens, "bot_token": tokens, "app_token": settingsPage(teamID, appID, pageBasic)}
+}
+
 // AppLinks deep-links the app's own settings pages once its ids are known.
 func AppLinks(teamID, appID string) []pluginapi.Link {
 	if AppSettingsURL(teamID, appID, "general") == AppsURL {
