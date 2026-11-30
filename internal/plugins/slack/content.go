@@ -739,8 +739,9 @@ func (Hooks) Author(_ context.Context, user pluginapi.Message) (string, error) {
 // exception: when it only repeats them. It repeats them when it is, character
 // for character, a piece they already show, or the very text the platform
 // writes for those blocks (see written). Only spacing at the two ends of a
-// text is disregarded, and against the written text the spacing beside a code
-// fence (see laid), never any other inside it. A block, element or field that is not
+// text is disregarded, and against the written text one line break right at
+// the fence of a code block (see matches), never any other inside it. A
+// block, element or field that is not
 // known, an unexpected shape and an extraction error all keep the text, on
 // either of those two grounds; a repeat is better than a loss.
 func (Hooks) Text(_ context.Context, m pluginapi.Message, users map[string]pluginapi.Message) (string, error) {

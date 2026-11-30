@@ -1,7 +1,7 @@
 package slack
 
 import (
-	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -17,25 +17,74 @@ import (
 // writes reports whether text is what the platform writes for the message's
 // blocks. A message sent as text keeps a link whose label only repeats its
 // address without the label, so that form is tried as well. A text sent as
-// text also keeps the line breaks typed around a code fence, where the blocks
-// parsed from it start the code right at the fence, so the two are compared
-// as laid out; see laid.
+// text also keeps its own line breaks at a code fence, where the blocks
+// parsed from it start the code right at the fence and stand on lines of
+// their own; those line breaks alone may differ, see matches.
 func writes(m pluginapi.Message, text string) bool {
 	for _, bare := range []bool{false, true} {
-		if form, ok := written(m, bare); ok && laid(form) == laid(text) {
+		if form, gaps, ok := laidOut(m, bare); ok && matches(form, gaps, text) {
 			return true
 		}
 	}
 	return false
 }
 
-var fence = regexp.MustCompile("\\s*```\\s*")
+// A gap is a place in a written form, right at a code fence the form itself
+// wrote for a preformatted element, where a text sent as text may differ by
+// one line break. Where emitted is set the form holds a line break at the
+// offset, put between the element and its neighbour, which the text may lack:
+// a fence typed in the middle of a line. Otherwise the offset is just past
+// the opening fence, where the text may hold a line break the form lacks: a
+// fence typed on a line of its own, whose line break is not part of the code.
+type gap struct {
+	at      int
+	emitted bool
+}
 
-// laid sets aside the spacing beside a code fence and at either end of a
-// text. All other spacing stands: two texts that are laid alike are the same
-// character for character but for where a fence breaks the line.
-func laid(s string) string {
-	return fence.ReplaceAllString(strings.TrimSpace(s), "```")
+// matches reports whether text is form, character for character, but for one
+// line break at any of the gaps and for spacing at either end. Nothing else
+// is set aside: not other spacing beside a fence, not spacing inside code,
+// and nothing at backticks that are part of a plain text.
+func matches(form string, gaps []gap, text string) bool {
+	text = strings.TrimSpace(text)
+	start := len(form) - len(strings.TrimLeft(form, " \t\n\r"))
+	end := len(strings.TrimRight(form, " \t\n\r"))
+	if end <= start {
+		return text == ""
+	}
+	// Every place in the text the form may have reached, in rising order.
+	at, pos := []int{0}, start
+	literal := func(piece string) {
+		var next []int
+		for _, o := range at {
+			if strings.HasPrefix(text[o:], piece) {
+				next = append(next, o+len(piece))
+			}
+		}
+		at = next
+	}
+	for _, g := range gaps {
+		if g.at < pos || g.at >= end {
+			// Within the spacing at an end, which is set aside already.
+			continue
+		}
+		literal(form[pos:g.at])
+		var next []int
+		for _, o := range at {
+			if len(next) == 0 || next[len(next)-1] != o {
+				next = append(next, o)
+			}
+			if o < len(text) && text[o] == '\n' {
+				next = append(next, o+1)
+			}
+		}
+		at, pos = next, g.at
+		if g.emitted {
+			pos++
+		}
+	}
+	literal(form[pos:end])
+	return slices.Contains(at, len(text))
 }
 
 // written returns the text written for a message's blocks: each block's text,
@@ -43,21 +92,35 @@ func laid(s string) string {
 // shape it does not know exactly. It passes over nothing, so a text equal to
 // it says nothing the blocks do not say.
 func written(m pluginapi.Message, bare bool) (string, bool) {
+	form, _, ok := laidOut(m, bare)
+	return form, ok
+}
+
+// laidOut returns the written text together with its gaps.
+func laidOut(m pluginapi.Message, bare bool) (string, []gap, bool) {
 	blocks, ok := m["blocks"].([]any)
 	if !ok || len(blocks) == 0 || len(blocks) > maxList {
-		return "", false
+		return "", nil, false
 	}
 	var parts []string
+	var gaps []gap
+	size := 0
 	for _, v := range blocks {
 		block, _ := v.(map[string]any)
 		var s string
 		ok := false
 		switch str(block["type"]) {
 		case "rich_text":
-			s, ok = writtenRich(block, bare)
+			var inner []gap
+			s, inner, ok = writtenRich(block, bare)
+			for _, g := range inner {
+				// Each part but the first follows a single space.
+				g.at += size + min(len(parts), 1)
+				gaps = append(gaps, g)
+			}
 		case "divider":
 			if !only(block, "type", "block_id") {
-				return "", false
+				return "", nil, false
 			}
 			continue
 		case "header":
@@ -66,23 +129,23 @@ func written(m pluginapi.Message, bare bool) (string, bool) {
 			}
 		case "section":
 			if !only(block, "type", "block_id", "text", "fields") {
-				return "", false
+				return "", nil, false
 			}
 			var texts []string
 			if v, has := block["text"]; has {
 				if s, ok = writtenObject(v); !ok {
-					return "", false
+					return "", nil, false
 				}
 				texts = append(texts, s)
 			}
 			if v, has := block["fields"]; has {
 				fields, isList := v.([]any)
 				if !isList || len(fields) > maxList {
-					return "", false
+					return "", nil, false
 				}
 				for _, f := range fields {
 					if s, ok = writtenObject(f); !ok {
-						return "", false
+						return "", nil, false
 					}
 					texts = append(texts, s)
 				}
@@ -91,23 +154,24 @@ func written(m pluginapi.Message, bare bool) (string, bool) {
 		case "context":
 			elements, isList := block["elements"].([]any)
 			if !isList || len(elements) == 0 || len(elements) > maxList || !only(block, "type", "block_id", "elements") {
-				return "", false
+				return "", nil, false
 			}
 			var texts []string
 			for _, v := range elements {
 				if s, ok = writtenObject(v); !ok {
-					return "", false
+					return "", nil, false
 				}
 				texts = append(texts, s)
 			}
 			s = strings.Join(texts, " ")
 		}
 		if !ok {
-			return "", false
+			return "", nil, false
 		}
+		size += len(s) + min(len(parts), 1)
 		parts = append(parts, s)
 	}
-	return strings.Join(parts, " "), len(parts) > 0
+	return strings.Join(parts, " "), gaps, len(parts) > 0
 }
 
 // writtenObject returns the text of a text object, which is stored as it is
@@ -130,51 +194,56 @@ func writtenObject(v any) (string, bool) {
 
 // writtenRich writes one rich text block: its lines one below the other. A
 // line break is added between two elements unless the text so far already
-// ends with one.
-func writtenRich(block map[string]any, bare bool) (string, bool) {
+// ends with one. A line break added beside the fence of a code block, and the
+// place just past its opening fence, are returned as gaps.
+func writtenRich(block map[string]any, bare bool) (string, []gap, bool) {
 	elements, ok := block["elements"].([]any)
 	if !ok || len(elements) > maxList || !only(block, "type", "block_id", "elements") {
-		return "", false
+		return "", nil, false
 	}
-	out, afterList := "", false
+	out, afterList, afterCode := "", false, false
+	var gaps []gap
 	for i, v := range elements {
 		n, _ := v.(map[string]any)
 		var s string
-		isList := false
+		isList, isCode := false, false
 		switch str(n["type"]) {
 		case "rich_text_section":
 			if !only(n, "type", "elements") {
-				return "", false
+				return "", nil, false
 			}
 			if s, ok = writtenRuns(n, true, bare); !ok {
-				return "", false
+				return "", nil, false
 			}
 		case "rich_text_preformatted":
 			if !only(n, "type", "elements", "border", "language") {
-				return "", false
+				return "", nil, false
 			}
 			if v, has := n["language"]; has {
 				if _, isString := v.(string); !isString {
-					return "", false
+					return "", nil, false
 				}
 			}
 			if s, ok = writtenRuns(n, false, bare); !ok {
-				return "", false
+				return "", nil, false
 			}
 			quoted, ok := bordered(n)
 			if !ok {
-				return "", false
+				return "", nil, false
 			}
 			s = "```" + s + "```"
 			if quoted {
+				// How a quoted fence is typed across lines is not known.
 				s = "&gt; " + strings.ReplaceAll(s, "\n", "\n&gt; ")
+			} else {
+				isCode = true
 			}
 		case "rich_text_quote":
 			if !only(n, "type", "elements", "contains_padding") {
-				return "", false
+				return "", nil, false
 			}
 			if s, ok = writtenRuns(n, true, bare); !ok {
-				return "", false
+				return "", nil, false
 			}
 			// A quote parsed from typed text says whether its lines still
 			// carry the space after the mark.
@@ -182,7 +251,7 @@ func writtenRich(block map[string]any, bare bool) (string, bool) {
 			if v, has := n["contains_padding"]; has {
 				padded, isBool := v.(bool)
 				if !isBool {
-					return "", false
+					return "", nil, false
 				}
 				next = "\n&gt;"
 				if !padded {
@@ -192,22 +261,28 @@ func writtenRich(block map[string]any, bare bool) (string, bool) {
 			s = first + strings.ReplaceAll(s, "\n", next)
 		case "rich_text_list":
 			if s, ok = writtenList(n, bare); !ok {
-				return "", false
+				return "", nil, false
 			}
 			isList = true
 		default:
-			return "", false
+			return "", nil, false
 		}
 		if i > 0 && !strings.HasSuffix(out, "\n") {
+			if isCode || afterCode {
+				gaps = append(gaps, gap{at: len(out), emitted: true})
+			}
 			out += "\n"
 		} else if i > 0 && afterList {
 			// What follows a list that ends in a line break is not known.
-			return "", false
+			return "", nil, false
+		}
+		if isCode {
+			gaps = append(gaps, gap{at: len(out) + len("```")})
 		}
 		out += s
-		afterList = isList
+		afterList, afterCode = isList, isCode
 	}
-	return out, true
+	return out, gaps, true
 }
 
 // bordered reports whether an element sits inside a quote.
