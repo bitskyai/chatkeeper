@@ -81,9 +81,10 @@ the `release` environment.
 - [ ] Live, **paid** workspace: `-live -strict` passes T1–T20 and T22, and
   **T21 passes**: from the card, through the update panel, to a first step
   run and the card showing Ready. Set `CK_APP_TOKEN`; publish a workflow in
-  `CK_CHANNEL` that starts on an emoji reaction and has a ChatKeeper step, and
-  name its emoji in `CK_WORKFLOW_REACTION`. The release is not tagged with T21
-  failing or incomplete.
+  `CK_CHANNEL` that starts on an emoji reaction and has a ChatKeeper step with
+  its Message link left empty, and name its emoji in `CK_WORKFLOW_REACTION`
+  (see `tools/acceptance/usability/README.md`). The release is not tagged with
+  T21 failing or incomplete.
 - [ ] Live gate G5 (paid): update panel → Save Changes → Reinstall → the
   ChatKeeper steps appear in Workflow Builder → the first run arrives → the
   card says Ready. Record: whether Slack demanded a reinstall, whether the

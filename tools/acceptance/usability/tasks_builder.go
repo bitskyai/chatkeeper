@@ -27,8 +27,11 @@ func init() { rebuiltPages["/settings/builder"] = true; rebuiltPages["/settings/
 // Live, a step can only run from a workflow somebody published in Slack.
 // Publish one that starts on an emoji reaction in CK_CHANNEL and has a
 // ChatKeeper step, and name its emoji in CK_WORKFLOW_REACTION: the task
-// reacts with it and waits for the run. Without it the task is incomplete,
-// never a pass.
+// reacts with it and waits for the run. Leave that step's Message link
+// empty: the run then ends with the message-link sentence, which the card
+// must repeat, and ChatKeeper sends nobody a confirmation message (the
+// harness refuses any message outside CK_CHANNEL). Without the workflow the
+// task is incomplete, never a pass.
 func (h *harness) tasksBuilder() {
 	ready := h.fixture("T21-paid", func() error {
 		if h.fake == nil {
@@ -241,10 +244,12 @@ func (h *harness) docShots(dir string) error {
 	if e := h.eval(`(document.querySelector('.settings-workspace')?.id||'').replace(/^workspace-/,'')`, &id); e != nil || id == "" {
 		return errors.New("no workspace on Settings")
 	}
-	// A run with its message link, so the Ready card has no warning on it.
+	// A run whose message link is in order, so the Ready card has no warning
+	// on it. It names a message that is gone: the step ends there, before it
+	// would send anybody a confirmation.
+	h.fake.Emit("TFIXTURE", map[string]any{"type": "function_executed", "function": map[string]any{"callback_id": pluginapi.ActionArchiveThread}, "inputs": map[string]any{"user_id": "UOWNER", "message_link": "https://fixture.slack.com/archives/" + h.channel + "/p1000000000000001"}, "function_execution_id": "FxDocs", "workflow_execution_id": "WxDocs", "bot_access_token": "xwfp-synthetic"})
+	// Something recent on Home.
 	if ref, e := h.thread(); e == nil && len(ref) > 0 {
-		link := "https://fixture.slack.com/archives/" + h.channel + "/p" + strings.ReplaceAll(ref[0].TS, ".", "")
-		h.fake.Emit("TFIXTURE", map[string]any{"type": "function_executed", "function": map[string]any{"callback_id": pluginapi.ActionArchiveThread}, "inputs": map[string]any{"user_id": "UOWNER", "message_link": link}, "function_execution_id": "FxDocs", "workflow_execution_id": "WxDocs", "bot_access_token": "xwfp-synthetic"})
 		_ = h.react(h.user, ref[0].TS, true)
 		_ = h.homePage()
 		_ = h.waitRow(ref, "Saved", 150*time.Second)
@@ -267,7 +272,7 @@ func (h *harness) docShots(dir string) error {
 		return e
 	}
 	var opened string
-	_ = h.eval(`(()=>{const a=[...document.querySelectorAll('main a')].find(a=>/\/threads\/|[?&](thread|ts|root)=/.test(a.getAttribute('href')||''));if(!a)return '';a.click();return 'ok'})()`, &opened)
+	_ = h.eval(`(()=>{const a=[...document.querySelectorAll('main a')].find(a=>{const h=a.getAttribute('href')||'';return h.startsWith('/threads')&&h.length>'/threads'.length&&!/[?&]q=/.test(h)&&a.getClientRects().length});if(!a)return '';a.click();return 'ok'})()`, &opened)
 	if opened == "ok" {
 		if e := shot("saved-thread", ""); e != nil {
 			return e

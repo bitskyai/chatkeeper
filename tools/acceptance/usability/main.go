@@ -119,7 +119,9 @@ func run() int {
 	defer cancel()
 	ctx, cancel := chromedp.NewContext(alloc)
 	defer cancel()
-	h.ctx, cancel = context.WithTimeout(ctx, 40*time.Minute)
+	// Every task of the redesign runs here, T1 to T22: about 40 minutes on
+	// a quiet machine, so the limit leaves room for a busy one.
+	h.ctx, cancel = context.WithTimeout(ctx, 90*time.Minute)
 	defer cancel()
 	defer func() {
 		h.stop()
