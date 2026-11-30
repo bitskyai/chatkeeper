@@ -305,4 +305,4 @@ func recentList(rows []recentRow, csrf, workspace, platform string) recentView {
 }
 
 // rulesURL is the Rules page of a workspace.
-func rulesURL(id string) string { return "/rules?" + url.Values{"workspace": {id}}.Encode() }
+func rulesURL(id string) string { return "/workflow?" + url.Values{"workspace": {id}}.Encode() }

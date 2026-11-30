@@ -32,12 +32,12 @@ func (f *builtinFixture) posts(method, name string) int {
 func (f *builtinFixture) post(v url.Values) *http.Response {
 	f.t.Helper()
 	send := f.session()
-	page := send("GET", "/rules?workspace=fixture", nil)
+	page := send("GET", "/workflow?workspace=fixture", nil)
 	v.Set("csrf", csrfOf(f.t, page.Body.String()))
 	v.Set("workspace", "fixture")
-	path := "/rules/run"
+	path := "/workflow/run"
 	if strings.HasPrefix(v.Get("action"), "brake_") {
-		path = "/rules/brake"
+		path = "/workflow/brake"
 		v.Set("action", strings.TrimPrefix(v.Get("action"), "brake_"))
 	} else {
 		v.Set("action", strings.TrimPrefix(v.Get("action"), "run_"))
@@ -228,7 +228,7 @@ func TestBuiltinMarkerKeepDeleteNow(t *testing.T) {
 			if !r.Steps[stepDelete].Marked || f.posts("reactions.add", "hourglass_flowing_sand") != 1 {
 				t.Fatal("marker not shown", r.Steps[stepDelete], f.fake.Posts())
 			}
-			body := f.session()("GET", "/rules?workspace=fixture", nil).Body.String()
+			body := f.session()("GET", "/workflow?workspace=fixture", nil).Body.String()
 			if !strings.Contains(body, `value="keep">Keep in Slack`) {
 				t.Fatal("pending row has no actions")
 			}

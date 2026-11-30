@@ -102,12 +102,83 @@ func TestPlatformBoundaries(t *testing.T) {
 
 // Error text, pages, help and docs may only send people to pages that exist.
 // Settings has two sub-pages, Integrations and Advanced, written
-// "Settings > Name"; everything else is on Rules. The old Workflow, Workflow steps, Cleanup and "Delete from ..."
-// settings pages and the "Stop automatic cleanup" button are gone.
+// "Settings > Name"; everything else is on Workflow, the page that was
+// called Rules. The old Workflow, Workflow steps, Cleanup and "Delete from
+// ..." settings pages and the "Stop automatic cleanup" button are gone:
+// "Settings > Workflow" still names a removed page, "the Workflow page" names
+// today's.
+var (
+	settingsPage = regexp.MustCompile(`Settings\s*(?:>|&gt;)\s*\**([A-Za-z]+)`)
+	gonePage     = regexp.MustCompile(`(?i)stop automatic cleanup|\bthe (?:Cleanup|Workflow steps|Workflow settings) (?:page|tab)\b|\bthe Workflow tab\b`)
+)
+
+// goneAddress finds the address of a page that was renamed (Rules, Logs,
+// Search), written where a link, a form or a route would write it. Those
+// addresses only redirect now; the one place that may name them is the
+// redirect itself.
+var goneAddress = regexp.MustCompile("(?:^|[\"'`=(\\s])(/(?:rules|logs|search))(?:[/?#\"'`)\\s]|$)")
+
+// removedAddresses returns the renamed pages' old addresses in line.
+func removedAddresses(line string) []string {
+	var out []string
+	for _, m := range goneAddress.FindAllStringSubmatch(line, -1) {
+		out = append(out, m[1])
+	}
+	return out
+}
+
+func TestRemovedAddressList(t *testing.T) {
+	for _, line := range []string{
+		`<a href="/workflow">Workflow</a>`, `"/activity"`, `"/threads?q="`, `"/api/search"`, "state/logs/chatkeeper.log", "/settings/rules", "/rulesets", "https://example.com/search",
+	} {
+		if m := removedAddresses(line); len(m) != 0 {
+			t.Errorf("%q is not a renamed page, got %q", line, m)
+		}
+	}
+	for _, line := range []string{
+		`<a href="/rules">Rules</a>`, `action="/rules/run"`, `"/rules?workspace="`, `href="/logs/"`, `"/search"`, "Open /logs in the browser.", "fetch('/search?q=')", "http.Redirect(w, r, `/rules`, 303)",
+	} {
+		if len(removedAddresses(line)) == 0 {
+			t.Errorf("%q names a renamed page's old address and was allowed", line)
+		}
+	}
+}
+
+// removedPages returns what in line names a page or button that is gone.
+func removedPages(line string) []string {
+	var out []string
+	for _, m := range settingsPage.FindAllStringSubmatch(line, -1) {
+		if m[1] != "Integrations" && m[1] != "Advanced" {
+			out = append(out, m[0])
+		}
+	}
+	if m := gonePage.FindString(line); m != "" {
+		out = append(out, m)
+	}
+	return out
+}
+
+func TestRemovedPageList(t *testing.T) {
+	for _, line := range []string{
+		"Open the Workflow page.", "Change it on Workflow.", "Settings > Integrations", "Settings > Advanced",
+	} {
+		if m := removedPages(line); len(m) != 0 {
+			t.Errorf("%q is a page that exists, got %q", line, m)
+		}
+	}
+	for _, line := range []string{
+		"Settings > Workflow", "Settings &gt; Workflow steps", "Settings > Cleanup", "Settings > **Delete from the platform**",
+		"the Cleanup page", "the cleanup tab", "the Workflow steps page", "the Workflow settings page", "the Workflow tab",
+		"Click Stop automatic cleanup",
+	} {
+		if len(removedPages(line)) == 0 {
+			t.Errorf("%q names a removed page and was allowed", line)
+		}
+	}
+}
+
 func TestNoReferenceToRemovedPages(t *testing.T) {
 	root := "../.."
-	settings := regexp.MustCompile(`Settings\s*(?:>|&gt;)\s*\**([A-Za-z]+)`)
-	gone := regexp.MustCompile(`(?i)stop automatic cleanup|\bthe (?:Cleanup|Workflow) (?:page|tab)\b`)
 	e := filepath.WalkDir(root, func(name string, d fs.DirEntry, e error) error {
 		if e != nil {
 			return e
@@ -134,14 +205,17 @@ func TestNoReferenceToRemovedPages(t *testing.T) {
 		if e != nil {
 			return e
 		}
+		// Old addresses may be named by the redirect, by the tests that
+		// check it and by the design that describes the move.
+		addresses := rel != "internal/web/app.go" && !strings.HasSuffix(rel, "_test.go") && !strings.HasPrefix(rel, "docs/design/") && !strings.HasPrefix(rel, "docs/superpowers/")
 		for i, line := range strings.Split(string(b), "\n") {
-			for _, m := range settings.FindAllStringSubmatch(line, -1) {
-				if m[1] != "Integrations" && m[1] != "Advanced" {
-					t.Errorf("%s:%d: %q names a Settings page that does not exist", rel, i+1, m[0])
-				}
-			}
-			if m := gone.FindString(line); m != "" {
+			for _, m := range removedPages(line) {
 				t.Errorf("%s:%d: %q names a removed page or button", rel, i+1, m)
+			}
+			if addresses {
+				for _, m := range removedAddresses(line) {
+					t.Errorf("%s:%d: %q is the old address of a renamed page", rel, i+1, m)
+				}
 			}
 		}
 		return nil

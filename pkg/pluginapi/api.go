@@ -152,6 +152,9 @@ type Env struct {
 	// Vault, when set, keeps short-lived secrets in the app's credential
 	// store (keychain or the private secrets file), scoped to the workspace.
 	Vault Vault
+	// Facts, when set, is where the plugin keeps what it learned about the
+	// workspace (see FactReader). Only the plugin reads or writes it.
+	Facts FactStore
 }
 
 // Vault stores secrets a plugin must keep across a restart, never in its
@@ -309,6 +312,8 @@ type ArchiveManifest struct {
 	// Gaps lists items the source referenced but the capture could not store
 	// (an unreadable file or author, for example). The rest of the thread is kept.
 	Gaps []Gap `json:"gaps,omitempty"`
+	// Avatars lists the pictures saved with the thread, one per author.
+	Avatars []Avatar `json:"avatars,omitempty"`
 }
 
 // Gap is one referenced item that is missing from an archive, with a short,
@@ -446,6 +451,10 @@ type StepResult struct {
 type CredentialSlot struct {
 	Key, Label, Prefix string
 	Required           bool
+	// Why is one sentence saying what the secret is for; LinkURL opens the
+	// page where it is copied. Optional marks a slot setup can finish without.
+	Why, LinkURL string
+	Optional     bool
 }
 
 // DeleteAccess describes the verified credential owner's deletion permissions.

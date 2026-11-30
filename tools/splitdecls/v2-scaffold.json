@@ -1,0 +1,59 @@
+[
+  {
+    "source": "internal/web/rules.go",
+    "default": "workflow.go",
+    "moves": {
+      "workflow_apply.go": ["reactionName", "App.applyRule", "App.ruleAction"],
+      "directory.go": ["ruleDirectory", "directoryAge", "setupState", "App.directory", "App.forgetDirectory", "installerOf", "shownInstaller", "deleters"]
+    }
+  },
+  {
+    "source": "internal/web/builtin_workflow.go",
+    "default": "builtin_runner.go",
+    "moves": {
+      "builtin_reconcile.go": ["App.builtinReconcile", "App.cancelPendingDeletes", "App.reconcileBuiltin"],
+      "builtin_match.go": ["rootMatches", "threadMatches", "approved"]
+    }
+  },
+  {
+    "source": "internal/web/simple_wizard.go",
+    "default": "setup_connect.go",
+    "moves": {
+      "setup_workflow.go": ["simpleRuleView", "App.simpleRule"],
+      "setup_try.go": ["simpleTryView", "simpleRun", "App.simpleTry"],
+      "template_funcs.go": ["simpleTemplateFuncs", "delayLabel"]
+    }
+  },
+  {
+    "source": "internal/web/settings.go",
+    "moves": {
+      "dashboard.go": ["App.dashboard", "redirectToRules"],
+      "check.go": ["App.running", "checkTimeout", "App.startCheck", "App.checkPanel", "App.renderCheckPanel"],
+      "mode.go": ["App.DataRoot", "ConfiguredMode", "credentialReference"]
+    }
+  },
+  {
+    "source": "internal/plugins/slack/cleanup_settings.go",
+    "default": "directory.go",
+    "moves": {
+      "people.go": ["person", "memberLabel"],
+      "delete_access.go": ["tokenKind", "Plugin.DescribeCleanupCredential", "ownerName", "Plugin.TestCleanupCredential", "testCleanupCredential", "Plugin.DeleteAccess", "inspectCleanupCredential"],
+      "cleanup_guide.go": ["cleanupDetails", "cleanupOwnNote", "cleanupSteps"]
+    }
+  },
+  {
+    "source": "internal/plugins/slack/setup.go",
+    "moves": {
+      "manifest.go": ["AppManifest", "requiredScopes", "optionalScopes", "CreateAppURL", "AppTokenScope", "AppTokenName"],
+      "app_links.go": ["appPattern", "AppsURL", "AppSettingsURL", "AppLinks", "botApp", "expectedApp", "verifiedApp"],
+      "socket_check.go": ["SocketCheck", "socketHandshake"],
+      "emoji.go": ["reactionChoices", "ReactionNames"]
+    }
+  },
+  {
+    "source": "internal/plugins/slack/simple_setup.go",
+    "moves": {
+      "directory.go": ["Plugin.SetupPeople"]
+    }
+  }
+]

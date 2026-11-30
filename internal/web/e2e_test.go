@@ -16,6 +16,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -154,6 +155,12 @@ func TestBrowserWizard(t *testing.T) {
 				t.Helper()
 				var text string
 				run(browserCapture(&text, chromedp.Text("body")))
+				// "Workflow" is on the page once, as the navigation's link.
+				nav := regexp.MustCompile(`Home\s*Workflow\s*Saved threads\s*Activity\s*Settings`)
+				if !nav.MatchString(text) {
+					t.Fatalf("wizard has no navigation: %s", text)
+				}
+				text = nav.ReplaceAllString(text, "")
 				for _, word := range []string{"cleanup", "approval", "workflow", "source", "trigger", "TFIXTURE", "CFIXTURE", "UOWNER", "channels:history"} {
 					if strings.Contains(strings.ToLower(text), strings.ToLower(word)) {
 						t.Fatalf("wizard exposes %q", word)

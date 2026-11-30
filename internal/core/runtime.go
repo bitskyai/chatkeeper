@@ -13,6 +13,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -76,6 +77,8 @@ type Runtime struct {
 	// wantNames are channel ids shown without a name, queued for refresh.
 	wantNames   map[string]bool
 	lastNameTry time.Time
+	// polled is how many channels the last round read (see captureEvery).
+	polled atomic.Int64
 }
 
 func New(ws pluginapi.Workspace, p pluginapi.Plugin, env pluginapi.Env, store storage.Store) *Runtime {
@@ -499,6 +502,7 @@ func (r *Runtime) backfill(ctx context.Context, s pluginapi.Session, trace *Chec
 			r.active[ch] = true
 		}
 	}
+	r.polled.Store(int64(len(r.active)))
 	keys, e := r.Store.Keys(ctx)
 	if e != nil {
 		return 0, e
@@ -880,7 +884,8 @@ func (r *Runtime) runOnce(ctx context.Context) error {
 	if interval <= 0 {
 		interval = 120 * time.Second
 	}
-	ticker := time.NewTicker(interval)
+	every := r.captureEvery(interval)
+	ticker := time.NewTicker(every)
 	setupTicker := time.NewTicker(5 * time.Second)
 	defer setupTicker.Stop()
 	defer ticker.Stop()
@@ -897,6 +902,10 @@ func (r *Runtime) runOnce(ctx context.Context) error {
 				}
 			case <-ticker.C:
 				r.Queue.Push(pluginapi.Event{Kind: "backfill"})
+				if next := r.captureEvery(interval); next != every {
+					every = next
+					ticker.Reset(every)
+				}
 			}
 		}
 	}()

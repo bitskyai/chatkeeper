@@ -140,7 +140,8 @@ func (h *harness) snapshot(label string) error {
 	if e := h.eval(`(()=>{const removed=[];for(const d of document.querySelectorAll('details')){if(d.matches('.perms')){removed.push([d,d.style.display]);d.style.display='none'}}const s=document.body.innerText;for(const [d,v] of removed)d.style.display=v;return s})()`, &copy); e != nil {
 		return errors.New("visible copy inspection failed")
 	}
-	if v := violations(copy, simpleCopyPage(route, "")); len(v) > 0 && !copyExempt(route) {
+	v := pageViolations(route, copy)
+	if len(v) > 0 && !copyExempt(route) {
 		if h.copySeen == nil {
 			h.copySeen = map[string]bool{}
 		}

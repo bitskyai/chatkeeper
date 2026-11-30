@@ -14,7 +14,7 @@ import (
 func TestRefusedAppTokenIsAProblem(t *testing.T) {
 	f, do, _ := newRulesFixture(t)
 	fix := regexp.MustCompile(`<a class="button small" href="/settings/connect\?step=app_token(&amp;|&)workspace=fixture">Paste app token</a>`)
-	for _, path := range []string{"/", "/rules?workspace=fixture"} {
+	for _, path := range []string{"/", "/workflow?workspace=fixture"} {
 		if page := body(t, do("GET", path, nil)); strings.Contains(page, "Paste app token") || strings.Contains(page, "app token (xapp-)") {
 			t.Fatalf("%s names the app token while connected: %s", path, visible(page))
 		}
@@ -41,7 +41,7 @@ func TestRefusedAppTokenIsAProblem(t *testing.T) {
 	if strings.Contains(page, "Working · instant") {
 		t.Fatal("dashboard still says Working · instant")
 	}
-	page = body(t, do("GET", "/rules?workspace=fixture", nil))
+	page = body(t, do("GET", "/workflow?workspace=fixture", nil))
 	if !strings.Contains(page, want) || !fix.MatchString(page) {
 		t.Fatalf("Rules lacks %q or its link: %s", want, visible(page))
 	}

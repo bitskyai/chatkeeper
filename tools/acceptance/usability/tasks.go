@@ -220,6 +220,17 @@ func (h *harness) tasks() {
 	}
 	h.liveScenarios()
 	h.memberScenarios()
+	// The redesign's tasks, one file per area. A pull request adds its tasks
+	// in its own file and nowhere else.
+	h.tasksHome()
+	h.tasksWorkflow()
+	h.tasksPickers()
+	h.tasksDelete()
+	h.tasksSetup()
+	h.tasksThreads()
+	h.tasksActivity()
+	h.tasksSettings()
+	h.tasksBuilder()
 }
 func (h *harness) rules() bool {
 	if strings.EqualFold(strings.TrimSpace(h.heading()), "Rules") {

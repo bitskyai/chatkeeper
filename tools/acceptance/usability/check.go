@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 )
 
@@ -46,7 +47,11 @@ var forbidden = []struct {
 	{"status code", regexp.MustCompile(`(?i)(?:\b(?:HTTP\s*|status(?:\s+code)?\s*[:=]?\s*)[1-5][0-9]{2}\b|\b[45][0-9]{2}\s+(?:forbidden|unauthorized|not found|bad request|internal server error)\b)`)},
 }
 
-func violations(s string, simple bool) []string {
+// violations lists what s may not show; on a simple page that includes
+// every banned word.
+func violations(s string, simple bool) []string { return copyViolations(s, simple, true) }
+
+func copyViolations(s string, simple, legacy bool) []string {
 	var out []string
 	for _, f := range forbidden {
 		if f.re.MatchString(s) {
@@ -65,10 +70,65 @@ func violations(s string, simple bool) []string {
 		}
 	}
 	if simple {
-		for _, w := range []string{"cleanup", "approval", "workflow", "source", "trigger"} {
+		words := simpleWords
+		if legacy {
+			words = append(slices.Clone(words), legacyWords...)
+		}
+		for _, w := range words {
 			if regexp.MustCompile(`(?i)\b` + w + `\b`).MatchString(s) {
 				out = append(out, w)
 			}
+		}
+	}
+	return out
+}
+
+// simpleWords are the product's old words, banned on every simple page.
+var simpleWords = []string{"cleanup", "approval", "source"}
+
+// legacyWords are banned on a simple page until the redesign rebuilds it:
+// "workflow" and "trigger" become the product's own words page by page, as
+// each page is added to rebuiltPages. Until then the only "Workflow" a
+// simple page shows is the navigation's link to the page.
+var legacyWords = []string{"workflow", "trigger"}
+
+// navCopy is the main navigation as a page's visible text.
+var navCopy = regexp.MustCompile(`Home\s*Workflow\s*Saved threads\s*Activity\s*Settings`)
+
+// pageViolations lists what the visible copy of the page at route may not
+// show. A page not rebuilt yet is held to the list it always was, read
+// without the navigation's link names; a rebuilt one to the redesign's.
+func pageViolations(route, copy string) []string {
+	simple := simpleCopyPage(route, "")
+	if rebuiltPage(route) {
+		return append(copyViolations(copy, simple, false), rebuiltViolations(copy)...)
+	}
+	return copyViolations(navCopy.ReplaceAllString(copy, ""), simple, true)
+}
+
+// rebuiltWords are banned on every page the redesign has rebuilt
+// (docs/design/v2-non-technical.md, section 2), outside Activity's
+// technical view. The one exception: the update-the-app panel may say
+// "App Manifest", the name of the page the person has to find.
+var rebuiltWords = []string{"socket mode", "manifest", "plugin", "polling", "epoch"}
+
+var appManifest = regexp.MustCompile(`(?i)\bapp manifest\b`)
+
+// rebuiltPages are the routes held to rebuiltWords. Each tasks_<area>.go
+// adds the pages its pull request rebuilt, in its init.
+var rebuiltPages = map[string]bool{}
+
+func rebuiltPage(route string) bool {
+	return rebuiltPages[route] || rebuiltPages[strings.TrimSuffix(route, "/")]
+}
+
+// rebuiltViolations lists the rebuiltWords a rebuilt page shows.
+func rebuiltViolations(s string) []string {
+	var out []string
+	s = appManifest.ReplaceAllString(s, "")
+	for _, w := range rebuiltWords {
+		if regexp.MustCompile(`(?i)\b` + strings.ReplaceAll(w, " ", `\s+`) + `s?\b`).MatchString(s) {
+			out = append(out, w)
 		}
 	}
 	return out
@@ -136,12 +196,13 @@ func (r report) write(dir string) error {
 }
 
 func simpleCopyPage(route, _ string) bool {
-	return route == "/" || route == "/setup" || strings.HasPrefix(route, "/setup/") || route == "/rules" || strings.HasPrefix(route, "/rules/") || route == "/dashboard" || strings.HasPrefix(route, "/dashboard/")
+	return route == "/" || route == "/setup" || strings.HasPrefix(route, "/setup/") || route == "/workflow" || strings.HasPrefix(route, "/workflow/") || route == "/dashboard" || strings.HasPrefix(route, "/dashboard/")
 }
 
-// copyExempt names the only page whose visible copy is not checked: Logs,
-// by route. Nothing a page declares about itself can exempt it.
-func copyExempt(route string) bool { return route == "/logs" || route == "/logs/" }
+// copyExempt names the only page whose visible copy is not checked:
+// Activity (it was called Logs), by route. Nothing a page declares about
+// itself can exempt it.
+func copyExempt(route string) bool { return route == "/activity" || route == "/activity/" }
 
 func (h *harness) uiMissing(detail string) error {
 	got, e := h.unavailable(detail)

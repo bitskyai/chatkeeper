@@ -3,7 +3,6 @@ package web
 import (
 	"encoding/json"
 	"errors"
-	"html/template"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -98,7 +97,7 @@ func (a *App) readAPILocked(w http.ResponseWriter, r *http.Request) {
 		jsonReply(w, 200, openAPI())
 		return
 	}
-	if r.URL.Path == "/search" && r.URL.RawQuery == "" {
+	if r.URL.Path == "/threads" && r.URL.RawQuery == "" {
 		// The nav's Search opens an empty search page.
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
 		_ = searchPage.Execute(w, struct {
@@ -108,7 +107,7 @@ func (a *App) readAPILocked(w http.ResponseWriter, r *http.Request) {
 		}{})
 		return
 	}
-	if r.URL.Path == "/api/search" || r.URL.Path == "/search" {
+	if r.URL.Path == "/api/search" || r.URL.Path == "/threads" {
 		q, e := parseQuery(r)
 		if e != nil {
 			apiError(w, e)
@@ -119,7 +118,7 @@ func (a *App) readAPILocked(w http.ResponseWriter, r *http.Request) {
 			apiError(w, e)
 			return
 		}
-		if r.URL.Path == "/search" {
+		if r.URL.Path == "/threads" {
 			w.Header().Set("Content-Type", "text/html; charset=utf-8")
 			_ = searchPage.Execute(w, struct {
 				Q    string
@@ -154,7 +153,5 @@ func nextSearch(r *http.Request, p search.Page) string {
 	q := r.URL.Query()
 	q.Del("cursor")
 	q.Set("after", *p.NextCursor)
-	return "/search?" + q.Encode()
+	return "/threads?" + q.Encode()
 }
-
-var searchPage = template.Must(template.New("search").Parse(`<!doctype html><html lang="en" data-flow="simple"><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>Search · ChatKeeper</title><link rel="stylesheet" href="/static/app.css"><body><header><a class="brand" href="/">◈ ChatKeeper</a><nav aria-label="Main"><a href="/">Home</a><a href="/search">Search</a><a href="/logs/">Logs</a><a href="/settings/">Settings</a></nav></header><main><h1>Search saved threads</h1><p><a href="/view/">All saved threads</a></p><form action="/search" method="get"><label>Search <input name="q" value="{{.Q}}" required maxlength="4096"></label><button>Search</button></form>{{if .Q}}{{range .Page.Results}}<article><h2><a href="{{.Permalink}}">{{.Workspace}} / {{.Channel}} / {{.RootTS}}</a></h2>{{if .SourceDeleted}}<p>Deleted at source · archived content retained</p>{{end}}{{if .PriorVersions}}<p>Includes prior edit versions</p>{{end}}<pre>{{.Snippet}}</pre></article>{{else}}<p>No matching threads.</p>{{end}}{{if .Next}}<a href="{{.Next}}">Next page</a>{{end}}{{end}}</main></body></html>`))

@@ -247,3 +247,8 @@ func validPasswordHash(hash string) bool {
 	hashBytes, e := base64.RawStdEncoding.DecodeString(parts[5])
 	return e == nil && len(hashBytes) == 32
 }
+
+// showSignOut says whether a page offers Sign out: today whenever someone
+// is signed in. The layout asks nothing else, so where there are no
+// accounts to sign out of this is the one place that says so.
+func (a *App) showSignOut(p page) bool { return p.CSRF != "" }

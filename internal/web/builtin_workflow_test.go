@@ -422,7 +422,7 @@ func TestBuiltinEnableDeleteSkipsExisting(t *testing.T) {
 	send := f.session()
 	page := send("GET", "/settings/integrations?workspace=fixture", nil)
 	body := page.Body.String()
-	for _, want := range []string{"Integrations", "Run workflow steps", `href="/rules?workspace=fixture"`} {
+	for _, want := range []string{"Integrations", "Run workflow steps", `href="/workflow?workspace=fixture"`} {
 		if !strings.Contains(body, want) {
 			t.Fatal("settings page missing", want)
 		}
@@ -436,8 +436,8 @@ func TestBuiltinEnableDeleteSkipsExisting(t *testing.T) {
 		t.Fatal("Integrations turned Delete on")
 	}
 	f.waitConnected()
-	csrf = csrfOf(t, send("GET", "/rules?workspace=fixture", nil).Body.String())
-	if p := send("POST", "/rules?workspace=fixture", url.Values{"csrf": {csrf}, "workspace": {"fixture"}, "delete": {"on"}, "consent": {"1"}}).Body.String(); !strings.Contains(p, "Delete is on.") {
+	csrf = csrfOf(t, send("GET", "/workflow?workspace=fixture", nil).Body.String())
+	if p := send("POST", "/workflow?workspace=fixture", url.Values{"csrf": {csrf}, "workspace": {"fixture"}, "delete": {"on"}, "consent": {"1"}}).Body.String(); !strings.Contains(p, "Delete is on.") {
 		t.Fatal("delete not turned on", visible(p))
 	}
 	f.waitConnected()

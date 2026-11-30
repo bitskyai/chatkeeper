@@ -19,6 +19,58 @@ func TestBannedCopy(t *testing.T) {
 		t.Fatal(v)
 	}
 }
+
+// "Workflow" is the name of a page: a simple page may show it as the
+// navigation's link and, until the redesign rebuilds that page, nowhere
+// else. A rebuilt page uses "workflow" and "trigger" as its own words and
+// is held to the redesign's list instead.
+func TestWorkflowIsAllowedOnlyAsThePageOrOnRebuiltPages(t *testing.T) {
+	const nav = "Home\nWorkflow\nSaved threads\nActivity\nSettings\nSign out\n"
+	for _, route := range []string{"/", "/workflow", "/workflow/", "/setup/step"} {
+		if v := pageViolations(route, nav+"Rules\nWhen you react, ChatKeeper saves the whole thread."); len(v) != 0 {
+			t.Errorf("%s: the navigation alone gave %v", route, v)
+		}
+		for _, text := range []string{"Your workflow", "Open Workflow steps", "the trigger emoji", "Workflow\nSaved threads", "cleanup", "C0123456789"} {
+			if len(pageViolations(route, nav+text)) == 0 {
+				t.Errorf("%s: missed %q outside the navigation", route, text)
+			}
+		}
+	}
+	if v := pageViolations("/settings/", nav+"Workflow Builder trigger"); len(v) != 0 {
+		t.Errorf("a page that is not simple: %v", v)
+	}
+	rebuiltPages["/fixture"], rebuiltPages["/setup/step"] = true, true
+	defer delete(rebuiltPages, "/fixture")
+	defer delete(rebuiltPages, "/setup/step")
+	if v := pageViolations("/setup/step", nav+"Your workflow · the trigger emoji"); len(v) != 0 {
+		t.Errorf("a rebuilt page: %v", v)
+	}
+	for _, text := range []string{"cleanup", "Approval required", "source", "C0123456789", "Socket Mode is off", "polling every 2 minutes"} {
+		if len(pageViolations("/setup/step", nav+text)) == 0 {
+			t.Errorf("a rebuilt simple page: missed %q", text)
+		}
+	}
+	if len(pageViolations("/fixture", nav+"Paste the manifest")) != 1 {
+		t.Error("a rebuilt page is held to the redesign's list")
+	}
+}
+
+// Rebuilt pages are also held to the redesign's list, with its one exception.
+func TestRebuiltPageCopy(t *testing.T) {
+	for _, text := range []string{"Socket Mode is off", "Paste the manifest", "Plugins", "polling every 2 minutes", "delete epoch"} {
+		if len(rebuiltViolations(text)) != 1 {
+			t.Errorf("%q: %v", text, rebuiltViolations(text))
+		}
+	}
+	if v := rebuiltViolations("Open App Manifest and add these lines. Your workflow saves the thread."); len(v) != 0 {
+		t.Fatal(v)
+	}
+	rebuiltPages["/fixture"] = true
+	defer delete(rebuiltPages, "/fixture")
+	if !rebuiltPage("/fixture") || !rebuiltPage("/fixture/") || rebuiltPage("/") {
+		t.Fatal("rebuilt pages are named by route")
+	}
+}
 func TestBudgets(t *testing.T) {
 	r := result{ID: "T1", Seconds: 179, Clicks: 15, Pastes: 2, Screens: 3}
 	if budget(r) != "" {

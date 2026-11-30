@@ -71,10 +71,10 @@ func TestRulesDeleteTogglesBuilderDeleteStep(t *testing.T) {
 		return w.Body.String()
 	}
 	integrations := send("GET", "/settings/integrations?workspace=fixture", nil)
-	if !strings.Contains(integrations, `The delete step is off, so it deletes nothing. <a href="/rules?workspace=fixture">Turn Delete on in Rules</a>`) {
+	if !strings.Contains(integrations, `The delete step is off, so it deletes nothing. <a href="/workflow?workspace=fixture">Turn Delete on in Rules</a>`) {
 		t.Fatal("Integrations does not lead to Rules", visible(integrations))
 	}
-	rules := send("GET", "/rules?workspace=fixture", nil)
+	rules := send("GET", "/workflow?workspace=fixture", nil)
 	csrf := csrfOf(t, rules)
 	if !strings.Contains(rules, `role="switch" aria-checked="false"`) || !strings.Contains(html.UnescapeString(rules), "The delete step in your Slack workflows will delete a saved thread from Slack each time it runs and you confirm it there.") {
 		t.Fatal("Rules lacks the switch or the consent for steps", visible(rules))
@@ -88,11 +88,11 @@ func TestRulesDeleteTogglesBuilderDeleteStep(t *testing.T) {
 	}
 
 	// No consent, no delete.
-	page := send("POST", "/rules?workspace=fixture", url.Values{"csrf": {csrf}, "delete": {"on"}})
+	page := send("POST", "/workflow?workspace=fixture", url.Values{"csrf": {csrf}, "delete": {"on"}})
 	if !strings.Contains(page, "Confirm that marked threads will be deleted") || workspace().Cleanup.Enabled {
 		t.Fatal("delete turned on without the consent", visible(page))
 	}
-	page = send("POST", "/rules?workspace=fixture", url.Values{"csrf": {csrf}, "delete": {"on"}, "consent": {"1"}})
+	page = send("POST", "/workflow?workspace=fixture", url.Values{"csrf": {csrf}, "delete": {"on"}, "consent": {"1"}})
 	if !strings.Contains(page, "Delete is on. The delete step in your Slack workflows now deletes a thread after you confirm it there.") || !strings.Contains(page, `role="switch" aria-checked="true"`) {
 		t.Fatal("delete not turned on", visible(page))
 	}
@@ -109,7 +109,7 @@ func TestRulesDeleteTogglesBuilderDeleteStep(t *testing.T) {
 	if epochs != 0 || armed != 0 {
 		t.Fatal("an earlier delete epoch stayed armed", epochs, armed)
 	}
-	if integrations = send("GET", "/settings/integrations?workspace=fixture", nil); !strings.Contains(integrations, `The delete step is on`) || !strings.Contains(integrations, `<a href="/rules?workspace=fixture">Turn Delete off in Rules</a>`) {
+	if integrations = send("GET", "/settings/integrations?workspace=fixture", nil); !strings.Contains(integrations, `The delete step is on`) || !strings.Contains(integrations, `<a href="/workflow?workspace=fixture">Turn Delete off in Rules</a>`) {
 		t.Fatal("Integrations does not show the step on", visible(integrations))
 	}
 
@@ -124,7 +124,7 @@ func TestRulesDeleteTogglesBuilderDeleteStep(t *testing.T) {
 	}
 
 	// Off again from the same switch; the steps stay.
-	page = send("POST", "/rules?workspace=fixture", url.Values{"csrf": {csrf}, "delete": {"off"}})
+	page = send("POST", "/workflow?workspace=fixture", url.Values{"csrf": {csrf}, "delete": {"off"}})
 	if ws = workspace(); ws.Cleanup.Enabled || !builderSteps(ws) || !strings.Contains(page, `role="switch" aria-checked="false"`) {
 		t.Fatal("Delete off did not stop the delete step", ws.Cleanup, visible(page))
 	}

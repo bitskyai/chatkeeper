@@ -191,7 +191,7 @@ func TestWizardBackTestSkipPickerAndCheckNow(t *testing.T) {
 	if !fix.MatchString(c.body) {
 		t.Fatal("Home does not link to the paste box")
 	}
-	c.do("GET", "/rules?workspace=fixture", nil)
+	c.do("GET", "/workflow?workspace=fixture", nil)
 	if !strings.Contains(c.body, need) || !fix.MatchString(c.body) {
 		t.Fatal("Rules does not ask for the app token")
 	}
@@ -226,7 +226,7 @@ func TestWizardBackTestSkipPickerAndCheckNow(t *testing.T) {
 	if strings.Contains(c.body, need) || strings.Contains(c.body, "Paste app token") {
 		t.Fatal("app token still asked for after saving it")
 	}
-	c.do("GET", "/rules?workspace=fixture", nil)
+	c.do("GET", "/workflow?workspace=fixture", nil)
 	if strings.Contains(c.body, need) || strings.Contains(c.body, "Paste app token") {
 		t.Fatal("Rules still asks for the app token after saving it")
 	}
