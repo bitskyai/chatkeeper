@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"testing"
 	"time"
+
+	"github.com/bitskyai/chatkeeper/pkg/pluginapi"
 )
 
 // restartCarry closes SQLite and the runtime and opens the same home again.
@@ -36,17 +38,18 @@ func TestDeleteCarryRows(t *testing.T) {
 	emoji := edit{"reactions: [wastebasket]}", "reactions: [wastebasket, inbox_tray]}"}
 	two := "{enabled: true, token_env: WORKFLOW_DELETE_TOKEN, approval: {who: owner, owners: [UOWNER, UBEN], reactions: [wastebasket]}}"
 	for _, tc := range []struct {
-		row     string
-		cleanup string
-		actors  []string
-		edits   []edit
-		prepare func(*builtinFixture)
-		after   func(*builtinFixture)
-		reason  string
+		row      string
+		cleanup  string
+		actors   []string
+		edits    []edit
+		prepare  func(*builtinFixture)
+		after    func(*builtinFixture)
+		reason   string
+		noWorker bool
 	}{
 		{row: "R1", actors: []string{"UOWNER"}, edits: []edit{bot}},
 		{row: "R2", cleanup: "{enabled: true, token_env: WORKFLOW_DELETE_TOKEN, approval: {who: owner, owners: [UOWNER, UDEPLOY], reactions: [wastebasket]}}", actors: []string{"UDEPLOY"}, edits: []edit{{addBotTo, addBotFrom}}, reason: keptApprovalGone},
-		{row: "R3", actors: []string{"UOWNER"}, edits: []edit{{addBotFrom, "owners: [UDEPLOY],"}}, reason: keptApprovalGone},
+		{row: "R3", actors: []string{"UOWNER"}, edits: []edit{{addBotFrom, "owners: [UDEPLOY],"}}, reason: "kept: this reaction was made before its author was allowed to delete; a new reaction is needed"},
 		{row: "R4", cleanup: two, actors: []string{"UOWNER", "UBEN"}, edits: []edit{{"owners: [UOWNER, UBEN],", "owners: [UBEN],"}}},
 		{row: "R5", actors: []string{"UOWNER"}, prepare: func(f *builtinFixture) { f.change("match: any, who: any", "match: any, who: owner, owners: [UOWNER]") }, edits: []edit{{"match: any, who: owner, owners: [UOWNER]", "match: any, who: any"}}},
 		{row: "R7", actors: []string{"UOWNER"}, prepare: func(f *builtinFixture) { f.change("undo_minutes: 60,", "in_thread: true, undo_minutes: 60,") }, edits: []edit{{"in_thread: true,", "in_thread: false,"}}},
@@ -59,8 +62,27 @@ func TestDeleteCarryRows(t *testing.T) {
 		{row: "R15", actors: []string{"UOWNER"}, prepare: func(f *builtinFixture) {
 			f.changeDelete(func(s *stepState) { s.Status = statusFailed; s.Attempts = 2 })
 		}, edits: []edit{channel}},
+		{row: "R17/no-worker", noWorker: true, actors: []string{"UOWNER"}, edits: []edit{channel, emoji}},
 		{row: "R17", actors: []string{"UOWNER"}, edits: []edit{channel, emoji}},
 		{row: "R19", actors: []string{"UOWNER"}, edits: []edit{channel}, after: func(f *builtinFixture) {
+			f.mu.Lock()
+			f.replies = []pluginapi.Message{{"ts": builtinReply, "thread_ts": builtinRoot, "user": "UBOT", "text": "new reply after carry"}}
+			f.mu.Unlock()
+			f.react("white_check_mark", "UOWNER", true)
+			deadline := time.Now().Add(15 * time.Second)
+			for {
+				snap, err := readSnapshot(f.a.ctx, f.workspace(), builtinKey)
+				if err != nil {
+					f.t.Fatal(err)
+				}
+				if snap != nil && len(snap.Messages) == 2 {
+					break
+				}
+				if time.Now().After(deadline) {
+					f.t.Fatal("new reply was not archived")
+				}
+				time.Sleep(20 * time.Millisecond)
+			}
 			f.a.deleteArchived("fixture", builtinKey)
 			if f.baselined() {
 				f.t.Fatal("re-archive baselined carried thread")
@@ -77,8 +99,9 @@ func TestDeleteCarryRows(t *testing.T) {
 		}, edits: []edit{channel}, reason: keptBefore},
 		{row: "R26", actors: []string{"UOWNER"}, edits: []edit{channel}},
 		{row: "R27", actors: []string{"UOWNER"}, edits: []edit{channel, emoji}},
+		{row: "R28/no-worker", noWorker: true, actors: []string{"UOWNER"}, edits: []edit{channel, emoji, bot}},
 		{row: "R28", actors: []string{"UOWNER"}, edits: []edit{channel, emoji, bot}},
-		{row: "R29", actors: []string{"UOWNER"}, edits: []edit{bot, {addBotTo, "owners: [UDEPLOY],"}}, reason: keptApprovalGone},
+		{row: "R29", actors: []string{"UOWNER"}, edits: []edit{bot, {addBotTo, "owners: [UDEPLOY],"}}, reason: keptApprovalEarly},
 		{row: "R30", cleanup: two, actors: []string{"UOWNER", "UBEN"}, edits: []edit{{"owners: [UOWNER, UBEN],", "owners: [UBEN],"}, {"owners: [UBEN],", "owners: [UBEN, UOWNER],"}}, after: func(f *builtinFixture) { f.dropReaction("wastebasket", "UBEN") }, reason: keptCarryOther},
 		{row: "R32", actors: []string{"UOWNER"}, edits: []edit{channel, {"delete: {enabled: true,", "delete: {enabled: false,"}, {"delete: {enabled: false,", "delete: {enabled: true,"}}, reason: keptOff},
 		{row: "R34", actors: []string{"UOWNER"}, edits: []edit{bot}, after: func(f *builtinFixture) { f.dropReaction("wastebasket", "UOWNER") }, reason: keptCarryOther},
@@ -103,11 +126,17 @@ func TestDeleteCarryRows(t *testing.T) {
 					tc.prepare(f)
 				}
 				expected := f.deleteState()
-				for _, e := range tc.edits {
+				for hop, e := range tc.edits {
 					f.change(e.from, e.to)
 					// Off must be reconciled before the next on transition.
-					f.process()
-					if rec := f.carried(); rec != nil {
+					if !tc.noWorker {
+						f.process()
+					}
+					rec := f.carried()
+					if tc.noWorker && (rec == nil || rec.hops != hop+1) {
+						t.Fatalf("edit %d: required carry missing or wrong hops: %+v", hop+1, rec)
+					}
+					if rec != nil {
 						if rec.originEpoch != before.Epoch {
 							t.Fatal("origin changed", rec)
 						}
@@ -139,6 +168,9 @@ func TestDeleteCarryRows(t *testing.T) {
 				want := 0
 				if tc.reason == "" {
 					want = 1
+					if tc.row == "R19" {
+						want = 2
+					}
 				}
 				if got := f.fake.Calls("chat.delete"); got != want {
 					t.Fatalf("delete calls %d want %d", got, want)

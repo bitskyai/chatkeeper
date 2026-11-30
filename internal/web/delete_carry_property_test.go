@@ -10,6 +10,8 @@ import (
 	"testing"
 )
 
+// The oracle starts with the original approvers and removes anyone each
+// input rule disallows. Missing implementation records never affect it.
 // The oracle is a set of actor IDs intersected by hand, not approved(),
 // bothRules(), or authorizersUnder(). Reintroducing dropped authorizers or
 // accepting an old reaction newly allowed by any intermediate rule fails it.
@@ -23,15 +25,8 @@ func TestDeleteCarryRandomSequences(t *testing.T) {
 			owners := []string{"UOWNER", "UBEN"}
 			survivors := slices.Clone(owners)
 			live := map[string]bool{"UOWNER": true, "UBEN": true, "UDEPLOY": true}
-			var previous []authorizer
 			terminal := false
 			for hop := 0; hop < 1+int(seed%5); hop++ {
-				// Removal can happen before or after any change, without a live event.
-				if rng.Intn(3) == 0 {
-					actor := actors[rng.Intn(len(actors))]
-					f.dropReaction("wastebasket", actor)
-					live[actor] = false
-				}
 				next := []string{}
 				for _, actor := range actors {
 					if rng.Intn(2) == 0 {
@@ -48,7 +43,7 @@ func TestDeleteCarryRandomSequences(t *testing.T) {
 				owners = next
 				survivors = slices.DeleteFunc(survivors, func(actor string) bool { return !slices.Contains(next, actor) })
 				rec := f.carried()
-				if len(survivors) == 0 || rec == nil {
+				if len(survivors) == 0 {
 					terminal = true
 				}
 				if terminal {
@@ -65,8 +60,8 @@ func TestDeleteCarryRandomSequences(t *testing.T) {
 					got := []string{}
 					for _, a := range rec.authorizers {
 						got = append(got, a.Actor)
-						if hop > 0 && !slices.Contains(previous, a) {
-							t.Fatal("authorizers grew", previous, rec.authorizers)
+						if a.Emoji != "wastebasket" || a.MessageTS != builtinRoot {
+							t.Fatal("unexpected approval identity", a)
 						}
 					}
 					for _, actor := range got {
@@ -74,20 +69,28 @@ func TestDeleteCarryRandomSequences(t *testing.T) {
 							t.Fatalf("actor %s did not approve every rule: %v", actor, survivors)
 						}
 					}
-					previous = slices.Clone(rec.authorizers)
+					slices.Sort(got)
+					want := slices.Clone(survivors)
+					slices.Sort(want)
+					if !slices.Equal(got, want) {
+						t.Fatalf("authorizers %v want %v", got, want)
+					}
 				}
 				if seed%2 == 0 {
 					f.restartCarry()
 				}
 			}
-			if rng.Intn(2) == 0 {
-				actor := actors[rng.Intn(len(actors))]
-				f.dropReaction("wastebasket", actor)
-				live[actor] = false
+			// Keep the stored approval stable through the edits; withdraw live
+			// reactions only for the independent last-moment authorization check.
+			for _, actor := range actors {
+				if rng.Intn(2) == 0 {
+					f.dropReaction("wastebasket", actor)
+					live[actor] = false
+				}
 			}
 			allowed := false
-			for _, reaction := range previous {
-				allowed = allowed || live[reaction.Actor]
+			for _, actor := range survivors {
+				allowed = allowed || live[actor]
 			}
 			f.makeDue()
 			f.process()

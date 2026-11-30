@@ -392,6 +392,9 @@ func (a *App) carryDecision(tx *sql.Tx, ws pluginapi.Workspace, old epochState, 
 	case len(authorizersUnder(ws, anywhere, snap.Messages, among, rec != nil)) > 0:
 		return keptReply, nil, nil
 	}
+	if approved(ws, snap.Messages) {
+		return keptApprovalEarly, nil, nil
+	}
 	return keptApprovalGone, nil, nil
 }
 

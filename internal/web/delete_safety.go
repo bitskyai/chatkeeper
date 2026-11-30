@@ -45,12 +45,13 @@ const (
 	keptOff    = "kept: Delete was turned off before it was deleted"
 	// Why a delete pending under the rule before is not carried into the
 	// new one (carryDecision).
-	keptChannel      = "kept: this channel is no longer included in the rule"
-	keptArchiveEmoji = "kept: the archive reaction changed before it was deleted"
-	keptArchiveRule  = "kept: the archive rule no longer matches it"
-	keptDeleteEmoji  = "kept: the delete reaction changed before it was deleted"
-	keptApprovalGone = "kept: its delete approval no longer counts under the new rule"
-	keptReply        = "kept: the delete reaction is on a reply, and replies no longer count"
+	keptChannel       = "kept: this channel is no longer included in the rule"
+	keptArchiveEmoji  = "kept: the archive reaction changed before it was deleted"
+	keptArchiveRule   = "kept: the archive rule no longer matches it"
+	keptDeleteEmoji   = "kept: the delete reaction changed before it was deleted"
+	keptApprovalEarly = "kept: this reaction was made before its author was allowed to delete; a new reaction is needed"
+	keptApprovalGone  = "kept: its delete approval no longer counts under the new rule"
+	keptReply         = "kept: the delete reaction is on a reply, and replies no longer count"
 	// Why a carried delete is kept at the last moment (carryLost).
 	keptCarryGone  = "kept: the reaction that approved the delete was removed"
 	keptCarryOther = "kept: the reaction that approved the delete was removed; a reaction that was there before the rule changed does not count"
