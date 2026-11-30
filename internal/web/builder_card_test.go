@@ -179,7 +179,7 @@ func TestBuilderCardFromPanelToReady(t *testing.T) {
 	}
 	f.waitConnected()
 	almost := await("/settings/builder?workspace=fixture", "Almost ready")
-	if !strings.Contains(almost, "Add a ChatKeeper step to a workflow in Slack and run it once; ChatKeeper will confirm here.") || !strings.Contains(almost, "Run workflow steps") || strings.Contains(almost, "I saved the changes") {
+	if !strings.Contains(almost, "Add a ChatKeeper step to a workflow in Slack and run it once; ChatKeeper will confirm here.") || !strings.Contains(almost, "Run workflow steps") || strings.Contains(send("GET", "/settings/builder?workspace=fixture", nil).Body.String(), `value="steps_added"`) {
 		t.Fatalf("almost ready:\n%s", almost)
 	}
 	// The first run without a message link: it is the proof all the same,

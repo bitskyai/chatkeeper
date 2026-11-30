@@ -71,7 +71,7 @@ func TestRulesDeleteTogglesBuilderDeleteStep(t *testing.T) {
 		return w.Body.String()
 	}
 	integrations := send("GET", "/settings/integrations?workspace=fixture", nil)
-	if !strings.Contains(integrations, `The delete step is off, so it deletes nothing. <a href="/workflow?workspace=fixture">Turn Delete on in Rules</a>`) {
+	if !strings.Contains(integrations, `The delete step is off, so it deletes nothing. <a href="/workflow?workspace=fixture">Turn Delete on in Workflow</a>`) {
 		t.Fatal("Integrations does not lead to Rules", visible(integrations))
 	}
 	rules := send("GET", "/workflow?workspace=fixture", nil)
@@ -109,7 +109,7 @@ func TestRulesDeleteTogglesBuilderDeleteStep(t *testing.T) {
 	if epochs != 0 || armed != 0 {
 		t.Fatal("an earlier delete epoch stayed armed", epochs, armed)
 	}
-	if integrations = send("GET", "/settings/integrations?workspace=fixture", nil); !strings.Contains(integrations, `The delete step is on`) || !strings.Contains(integrations, `<a href="/workflow?workspace=fixture">Turn Delete off in Rules</a>`) {
+	if integrations = send("GET", "/settings/integrations?workspace=fixture", nil); !strings.Contains(integrations, `The delete step is on`) || !strings.Contains(integrations, `<a href="/workflow?workspace=fixture">Turn Delete off in Workflow</a>`) {
 		t.Fatal("Integrations does not show the step on", visible(integrations))
 	}
 
