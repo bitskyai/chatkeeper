@@ -157,6 +157,20 @@ func TestBrowserRulesAndDashboard(t *testing.T) {
 				t.Error("consent did not turn delete on")
 			}
 			run(chromedp.Click(chromedp.CSS(`details[data-pop=more] > summary`)), has("Subfolder for thread files"))
+			// The waiting emoji (T12): tick the mark, open its list, choose 👀.
+			var ticked bool
+			run(browserEvaluate(`(() => { const m = document.querySelector('input[name=marker]'); if (!m.checked) m.click(); return true })()`, &ticked), chromedp.Poll[chromedp.Void](`document.querySelector('details[data-pop=marker_reaction]') !== null`))
+			var choices int
+			run(chromedp.Click(chromedp.CSS(`details[data-pop=marker_reaction] > summary`)), browserEvaluate(`document.querySelectorAll('input[type=radio][aria-label="Waiting emoji: eyes"]').length`, &choices))
+			if choices != 1 {
+				t.Fatalf("%d choices are named Waiting emoji: eyes", choices)
+			}
+			run(chromedp.Click(chromedp.CSS(`label.emoji-choice:has(input[aria-label="Waiting emoji: eyes"])`)), chromedp.Poll[chromedp.Void](`document.querySelector('details[data-pop=marker_reaction] > summary')?.getAttribute('aria-label') === 'Waiting emoji: 👀'`))
+			if got := f.workspace().Workflow.Delete.Marker; got != "eyes" {
+				t.Errorf("waiting emoji saved as %q", got)
+			}
+			noOverflow("rules-status-emoji")
+			capture("rules-status-emoji")
 			capture("rules-more")
 
 			// Logs holds the technical parts.

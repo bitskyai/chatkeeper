@@ -37,10 +37,12 @@ func (h *harness) pickWaitingEmoji(name string) error {
 	if e := h.click("button", "Waiting emoji"); e != nil {
 		return e
 	}
-	if !h.has("radio", name) {
+	// Each list names its emoji with the field's name first.
+	choice := "Waiting emoji: " + name
+	if !h.has("radio", choice) {
 		return h.uiMissing("emoji " + name + " in the list")
 	}
-	if e := h.click("radio", name); e != nil {
+	if e := h.click("radio", choice); e != nil {
 		return e
 	}
 	for deadline := time.Now().Add(5 * time.Second); time.Now().Before(deadline); {
