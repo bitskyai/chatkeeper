@@ -164,6 +164,10 @@ func (a *App) simpleRule(w http.ResponseWriter, r *http.Request, id, csrf string
 	}
 	v.Sentence = setupSentence(v)
 	pg := page{Simple: true, Title: "Your rule", Kind: "simple-rule", Body: "This is what ChatKeeper will do. Change anything, or just continue.", CSRF: csrf, Step: 2, Steps: 3, Rule: &simpleRuleView{v}, Platform: manifest.Name}
+	if src, ok := a.setupSource(z); ok {
+		// The picker lists the workspace's own emoji, as images.
+		pg.ImageOrigins = emojiOrigins(v.Pickers, a.factsFrom(ctx, src))
+	}
 	if err != nil {
 		pg.Error = "Could not read your channels. Try again."
 	}

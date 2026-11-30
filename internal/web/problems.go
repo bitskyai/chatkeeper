@@ -5,7 +5,9 @@ import (
 	"encoding/json"
 	"net/url"
 	"os"
+	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/bitskyai/chatkeeper/internal/app"
@@ -17,10 +19,13 @@ import (
 // The dashboard names what is wrong in plain words, at most two problems,
 // worst first, each with one way to fix it (docs/design/simple-setup.md §5).
 // A background probe asks the plugin whether the platform still accepts the
-// saved credentials and whether the app can still read the chosen channels;
-// it runs only while someone is looking at the dashboard.
+// saved credentials and whether the app can still read the chosen channels.
+// The plugin answers from its stored facts, so a probe never calls the
+// platform: however many pages are open, the platform is asked once per
+// "kept for" time of each fact.
 
-// probeEvery is how old a probe may be before the dashboard starts another.
+// probeEvery is how old a probe may be before the dashboard reads the
+// stored facts again.
 var probeEvery = 10 * time.Second
 
 // probeTimeout bounds one probe.
@@ -113,9 +118,19 @@ func (a *App) probe(running *app.Running) probeState {
 func (a *App) runProbe(id string, entry config.Entry) {
 	ctx, cancel := context.WithTimeout(a.ctx, probeTimeout)
 	defer cancel()
-	creds := a.savedCredentials(entry)
-	env := pluginapi.Env{Credentials: creds, HTTP: a.opts.HTTP}
+	env := a.factEnv(entry)
+	creds := env.Credentials
 	next := probeState{folder: true}
+	if _, fresh := probeFresh.LoadAndDelete(factsKey{a, id}); fresh {
+		// Something was just changed: read again now, so a problem that was
+		// fixed is not shown from an older answer.
+		if reader, ok := entry.Plugin.(pluginapi.FactReader); ok {
+			for _, kind := range []pluginapi.FactKind{pluginapi.FactIdentity, pluginapi.FactAdmin, pluginapi.FactHealth} {
+				_ = reader.Refresh(ctx, entry.Workspace, env, kind)
+			}
+			a.forgetFacts(id)
+		}
+	}
 	if hp, ok := entry.Plugin.(pluginapi.HealthProber); ok {
 		next.health, _ = core.Call(ctx, probeTimeout, func(c context.Context) (pluginapi.Health, error) {
 			return hp.ProbeHealth(c, entry.Workspace, env), nil
@@ -149,6 +164,21 @@ func (a *App) forgetProbe(id string) {
 	a.probeMu.Lock()
 	defer a.probeMu.Unlock()
 	delete(a.probes, id)
+	probeFresh.Store(factsKey{a, id}, true)
+}
+
+// probeFresh marks the workspaces whose next probe reads the platform again
+// instead of the stored facts.
+var probeFresh sync.Map
+
+// capabilityOf finds one line of a capability report.
+func capabilityOf(list []pluginapi.Capability, key string, states ...string) (pluginapi.Capability, bool) {
+	for _, c := range list {
+		if c.Key == key && (len(states) == 0 || slices.Contains(states, c.State)) {
+			return c, true
+		}
+	}
+	return pluginapi.Capability{}, false
 }
 
 // deleteOn reports whether the workspace deletes marked threads.
@@ -165,9 +195,16 @@ func deletesAny(ws pluginapi.Workspace) bool {
 }
 
 // problems lists what keeps the workspace from doing what its rule says,
-// worst first, at most two.
-func (a *App) problems(running *app.Running, p probeState, csrf string) []problemCard {
+// worst first, at most two. works is the workspace's capability report:
+// where it has a sentence for a problem, that sentence is the one shown.
+func (a *App) problems(running *app.Running, p probeState, csrf string, works []pluginapi.Capability) []problemCard {
 	ws := running.Entry.Workspace
+	said := func(key, state, fallback string) string {
+		if c, ok := capabilityOf(works, key, state); ok && c.Why != "" {
+			return c.Why
+		}
+		return fallback
+	}
 	platform := running.Entry.Plugin.Manifest().Name
 	cards := []problemCard{}
 	add := func(text string, fix ...fixAction) {
@@ -177,13 +214,13 @@ func (a *App) problems(running *app.Running, p probeState, csrf string) []proble
 		cards = append(cards, problemCard{Text: text, Fix: fix})
 	}
 	if p.done && p.health.Rejected {
-		add(platform+" no longer accepts ChatKeeper's token.", fixAction{Label: "Paste a new token", URL: connectURL(ws.ID)})
+		add(said("save", pluginapi.CapabilityUnavailable, platform+" no longer accepts ChatKeeper's token."), fixAction{Label: "Paste a new token", URL: connectURL(ws.ID)})
 	}
 	if p.done && p.hasAccess && deleteOn(ws) && p.access.Level == "none" {
-		add("ChatKeeper can save threads but can't delete them.", fixAction{Label: "Paste your token", URL: connectURL(ws.ID)})
+		add(said("delete_all", pluginapi.CapabilityUnavailable, "ChatKeeper can save threads but can't delete them."), fixAction{Label: "Paste your token", URL: connectURL(ws.ID)})
 	}
 	if p.done && p.hasAccess && deleteOn(ws) && p.access.Level == "own" && ws.Cleanup.AllowOthers {
-		add("You're no longer a "+platform+" admin, so only your own messages can be deleted.", fixAction{Label: "Ask an admin", Copy: "Please make me a " + platform + " admin again, or run ChatKeeper setup as an admin, so ChatKeeper can delete whole threads that I mark.", CopyID: "ask-admin-" + ws.ID})
+		add(said("delete_all", pluginapi.CapabilityLimited, "You're no longer a "+platform+" admin, so only your own messages can be deleted."), fixAction{Label: "Ask an admin", Copy: "Please make me a " + platform + " admin again, or run ChatKeeper setup as an admin, so ChatKeeper can delete whole threads that I mark.", CopyID: "ask-admin-" + ws.ID})
 	}
 	live := a.liveProblems(running)
 	for _, c := range live {
@@ -304,15 +341,96 @@ func (a *App) failingDelete(ws string) (pluginapi.Key, bool) {
 }
 
 // status is the workspace's one-word state: Working · instant, Working ·
-// checks every N, Paused (also while every workflow step is off), Needs
-// attention or Not connected.
+// checks every N, Paused (also while every workflow step is off), Slowed
+// down, Needs attention or Not connected.
 type status struct {
 	Word, Kind string
 	// Instant is the plugin's "Make it instant" link while polling.
 	Instant, InstantLabel string
+	// Until is when a slow-down ends, for the status word.
+	Until *clockTime
+	// Slow is the slow-down line; nil while the platform lets us work.
+	Slow *slowView
+	// Works is the workspace's capability report.
+	Works []pluginapi.Capability
+	// Quiet is the one calm line under the sentence: what ChatKeeper cannot
+	// see yet and where to fix it.
+	Quiet *pluginapi.Capability
 }
 
-func (a *App) status(running *app.Running, p probeState, cards []problemCard) status {
+// clockTime is a time of day for a person, with the full moment behind it.
+type clockTime struct{ Clock, ISO, Local string }
+
+func clockOf(t time.Time) *clockTime {
+	return &clockTime{Clock: t.Local().Format("3:04 PM"), ISO: t.UTC().Format(time.RFC3339), Local: t.Local().Format("Mon 2 Jan 2006, 15:04:05 MST")}
+}
+
+// slowView is the line shown while the platform asked ChatKeeper to wait.
+type slowView struct {
+	Rate     pluginapi.RateState
+	Platform string
+	Until    *clockTime
+	// In is the wait in words: "40 seconds".
+	In string
+	// Hint is what usually causes it and its fix, when it keeps happening.
+	Hint *pluginapi.Capability
+	// Every and Why say that checking was stretched, and why.
+	Every, Why string
+}
+
+// waitWords says a wait in words: "40 seconds", "1 minute", "3 minutes".
+func waitWords(d time.Duration) string {
+	if d < time.Minute {
+		return core.Plural(max(int(d.Round(time.Second)/time.Second), 1), "second", "seconds")
+	}
+	return core.Plural(int(d.Round(time.Minute)/time.Minute), "minute", "minutes")
+}
+
+// slowdown builds the slow-down line from the workspace's facts; nil when
+// nothing is waiting and checking is at its usual pace.
+func slowdown(facts pluginapi.WorkspaceFacts, platform string, now time.Time) *slowView {
+	waiting := facts.Rate.Until.After(now)
+	if !waiting && facts.Rate.CaptureWhy == "" {
+		return nil
+	}
+	v := &slowView{Rate: facts.Rate, Platform: platform, Why: facts.Rate.CaptureWhy}
+	if facts.Rate.CaptureEvery > 0 && v.Why != "" {
+		v.Every = core.Every(facts.Rate.CaptureEvery)
+	}
+	if waiting {
+		v.Until, v.In = clockOf(facts.Rate.Until), waitWords(facts.Rate.Until.Sub(now))
+		if hint, ok := capabilityOf(facts.Capabilities, "slow_down"); ok {
+			v.Hint = &hint
+		}
+	}
+	return v
+}
+
+// status is the workspace's state for Home, from the probe, its problems
+// and its facts: the status word, the slow-down line, the capability
+// report and the quiet line.
+func (a *App) status(running *app.Running, p probeState, cards []problemCard, facts pluginapi.WorkspaceFacts) status {
+	s := a.statusWord(running, p, cards)
+	for _, c := range facts.Capabilities {
+		// While the plan is not known the quiet line says so once; the line
+		// about the automation steps would only repeat it.
+		if c.Key == "builder_steps" && facts.Plan.State != pluginapi.PlanFree && facts.Plan.State != pluginapi.PlanPaid {
+			continue
+		}
+		s.Works = append(s.Works, c)
+	}
+	if c, ok := capabilityOf(facts.Capabilities, "plan", pluginapi.CapabilityUnknown); ok && c.Why != "" {
+		s.Quiet = &c
+	}
+	s.Slow = slowdown(facts, running.Entry.Plugin.Manifest().Name, hostNow())
+	if s.Slow != nil && s.Slow.Until != nil && (s.Kind == "ok" || s.Kind == "attention") {
+		s.Word, s.Kind, s.Until = "Slowed down by "+s.Slow.Platform+" · continues", "paused", s.Slow.Until
+		s.Instant, s.InstantLabel = "", ""
+	}
+	return s
+}
+
+func (a *App) statusWord(running *app.Running, p probeState, cards []problemCard) status {
 	health := running.Runtime.Health()
 	switch {
 	case running.Paused || running.Suspended:

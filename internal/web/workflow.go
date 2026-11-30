@@ -450,7 +450,7 @@ func (a *App) rules(w http.ResponseWriter, r *http.Request, csrf string) {
 	if v.Open == "" {
 		v.Open = r.FormValue("open")
 	}
-	a.render(w, page{Simple: true, Title: "Workflow", Kind: "rules", CSRF: csrf, Rules: v, Platform: v.Platform})
+	a.render(w, page{Simple: true, Title: "Workflow", Kind: "rules", CSRF: csrf, Rules: v, Platform: v.Platform, ImageOrigins: emojiOrigins(v.Pickers, a.directory(ctx, ws.ID))})
 }
 
 func (a *App) rulesView(ctx context.Context, running *app.Running, csrf string) *rulesView {
@@ -579,6 +579,19 @@ func (a *App) rulesView(ctx context.Context, running *app.Running, csrf string) 
 	}
 	sort.Strings(v.Others)
 	return v
+}
+
+// emojiOrigins is where the shared emoji picker's custom emoji images come
+// from, for the page's image policy; nothing while the picker is not placed.
+func emojiOrigins(pickers bool, facts pluginapi.WorkspaceFacts) string {
+	if !pickers {
+		return ""
+	}
+	choices := make([]pluginapi.Choice, 0, len(facts.Emoji))
+	for _, e := range facts.Emoji {
+		choices = append(choices, pluginapi.Choice{ID: e.Name, Image: e.Image})
+	}
+	return imageOrigins(choices)
 }
 
 // builderSteps reports whether the workspace's steps run from the

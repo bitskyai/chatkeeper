@@ -114,7 +114,7 @@ func TestDirectoryReadsFactsAndRefreshDropsThem(t *testing.T) {
 		t.Fatal("the fixture's plugin has no FactReader")
 	}
 	// The Workflow page has read the directory already; start from nothing kept.
-	f.a.forgetFacts("fixture")
+	f.a.forgetDirectory("fixture")
 	before := f.fake.Calls("users.list")
 	facts := f.a.directory(context.Background(), "fixture")
 	if len(facts.People) == 0 || len(facts.Channels) == 0 || len(facts.Emoji) == 0 || facts.Plan.State != pluginapi.PlanUnknown {
@@ -188,8 +188,6 @@ func TestSharedPartialsExistAndTakeTheirArguments(t *testing.T) {
 	for name, arg := range map[string]any{
 		"emoji-picker":  picker,
 		"people-picker": people,
-		"capabilities":  []pluginapi.Capability{{Key: "builder_steps", State: pluginapi.CapabilityUnavailable, Why: "Needs a paid plan."}},
-		"unavailable":   pluginapi.Capability{Key: "builder_steps", State: pluginapi.CapabilityUnavailable},
 		"notice":        pluginapi.RateState{},
 		"app-update":    pluginapi.AppUpdate{},
 		"builder":       nil,

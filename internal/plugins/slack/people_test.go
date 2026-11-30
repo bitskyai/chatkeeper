@@ -70,8 +70,8 @@ func TestFactsCarryBotsWithTheirBadge(t *testing.T) {
 	if !slices.Equal(got.People, want) {
 		t.Fatalf("%+v", got.People)
 	}
-	// Self is who auth.test says the bot token is (slacktest: UBOT, BFIXTURE).
-	if !slices.Equal(got.Self, []string{"BFIXTURE", "UBOT"}) {
+	// Self includes auth.test IDs and the app ID saved from bots.info.
+	if !slices.Equal(got.Self, []string{"AFIXTURE", "BFIXTURE", "UBOT"}) {
 		t.Fatalf("self: %v", got.Self)
 	}
 	people, e := Plugin{}.SetupPeople(context.Background(), nil, env)

@@ -96,6 +96,9 @@ func newWorkflowFixture(t *testing.T, steps bool, configure ...func(*workflowFix
 	if e := os.WriteFile(filepath.Join(f.home, "config.yaml"), []byte(cfg), 0600); e != nil {
 		t.Fatal(e)
 	}
+	for _, setup := range configure {
+		setup(f)
+	}
 	var e error
 	f.a, e = NewApp(Options{Home: f.home, Host: "127.0.0.1", Mode: "desktop", LaunchToken: "synthetic-launch", HTTP: f.fake.Client()})
 	if e != nil {
@@ -467,15 +470,16 @@ func TestWorkflowExportAndSaveFile(t *testing.T) {
 // A thread longer than Slack's output limit keeps valid JSON, says it was
 // truncated and links to the full export.
 func TestWorkflowExportTruncatesLongThreads(t *testing.T) {
-	f := newWorkflowFixture(t, true)
 	root := pluginapi.Message{"ts": "1000000000.000001", "user": "UBOT", "text": "Long thread", "reply_count": 300, "thread_ts": "1000000000.000001"}
 	thread := []map[string]any{root}
 	for i := 0; i < 300; i++ {
 		thread = append(thread, map[string]any{"ts": fmt.Sprintf("1000000001.%06d", i+1), "user": "UBOT", "text": strings.Repeat("words ", 40), "thread_ts": "1000000000.000001"})
 	}
-	f.fake.Overrides["conversations.replies"] = func(w http.ResponseWriter, r *http.Request) {
-		json.NewEncoder(w).Encode(map[string]any{"ok": true, "messages": thread})
-	}
+	f := newWorkflowFixture(t, true, func(f *workflowFixture) {
+		f.fake.Overrides["conversations.replies"] = func(w http.ResponseWriter, r *http.Request) {
+			json.NewEncoder(w).Encode(map[string]any{"ok": true, "messages": thread})
+		}
+	})
 	c := f.runAs("UOWNER", pluginapi.ActionExportThread, map[string]any{"channel_id": "CFIXTURE", "message_ts": "1000000000.000001"})
 	out, _ := c.Body["outputs"].(map[string]any)
 	if c.Method != "functions.completeSuccess" || out["truncated"] != true || out["message_count"] != float64(301) {
@@ -498,10 +502,11 @@ func TestWorkflowExportTruncatesLongThreads(t *testing.T) {
 // Private conversations: only a confirmed member reads them, through thread
 // steps or search.
 func TestWorkflowPrivateChannelNeedsConfirmedMember(t *testing.T) {
-	f := newWorkflowFixture(t, true)
-	f.fake.Overrides["conversations.info"] = func(w http.ResponseWriter, r *http.Request) {
-		fmt.Fprintf(w, `{"ok":true,"channel":{"id":%q,"is_private":true,"is_member":true}}`, r.URL.Query().Get("channel"))
-	}
+	f := newWorkflowFixture(t, true, func(f *workflowFixture) {
+		f.fake.Overrides["conversations.info"] = func(w http.ResponseWriter, r *http.Request) {
+			fmt.Fprintf(w, `{"ok":true,"channel":{"id":%q,"is_private":true,"is_member":true}}`, r.URL.Query().Get("channel"))
+		}
+	})
 	link := "https://fixture.slack.com/archives/CFIXTURE/p1000000000000001"
 	wantError(t, f.run(pluginapi.ActionExportThread, map[string]any{"message_link": link}), "Person running the workflow")
 	if c := f.runAs("UOWNER", pluginapi.ActionArchiveThread, map[string]any{"message_link": link}); c.Method != "functions.completeSuccess" {
@@ -530,10 +535,11 @@ func TestWorkflowPrivateChannelNeedsConfirmedMember(t *testing.T) {
 		t.Fatal("membership never checked")
 	}
 	// Unknown membership denies.
-	f2 := newWorkflowFixture(t, true)
-	f2.fake.Overrides["conversations.members"] = func(w http.ResponseWriter, r *http.Request) {
-		fmt.Fprint(w, `{"ok":false,"error":"internal_error"}`)
-	}
+	f2 := newWorkflowFixture(t, true, func(f *workflowFixture) {
+		f.fake.Overrides["conversations.members"] = func(w http.ResponseWriter, r *http.Request) {
+			fmt.Fprint(w, `{"ok":false,"error":"internal_error"}`)
+		}
+	})
 	wantError(t, f2.runAs("UOWNER", pluginapi.ActionExportThread, map[string]any{"message_link": link}), "could not check")
 }
 
@@ -582,22 +588,23 @@ func TestWorkflowPublicChannelConfirmationIsCached(t *testing.T) {
 // The Socket Mode reader never waits on step work: while one step's Slack
 // lookup hangs, other envelopes are still read, acknowledged and run.
 func TestWorkflowSlowStepDoesNotBlockReader(t *testing.T) {
-	f := newWorkflowFixture(t, true)
 	release, entered := make(chan struct{}), make(chan struct{}, 1)
-	inner := f.fake.Overrides["conversations.replies"]
-	f.fake.Overrides["conversations.replies"] = func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Query().Get("ts") == "1000000000.000009" {
-			select {
-			case entered <- struct{}{}:
-			default:
+	f := newWorkflowFixture(t, true, func(f *workflowFixture) {
+		inner := f.fake.Overrides["conversations.replies"]
+		f.fake.Overrides["conversations.replies"] = func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Query().Get("ts") == "1000000000.000009" {
+				select {
+				case entered <- struct{}{}:
+				default:
+				}
+				select {
+				case <-release:
+				case <-time.After(15 * time.Second):
+				}
 			}
-			select {
-			case <-release:
-			case <-time.After(15 * time.Second):
-			}
+			inner(w, r)
 		}
-		inner(w, r)
-	}
+	})
 	defer close(release)
 	slow := f.start(pluginapi.ActionExportThread, map[string]any{"channel_id": "CFIXTURE", "message_ts": "1000000000.000009"})
 	select {

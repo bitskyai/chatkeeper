@@ -28,7 +28,7 @@ func TestWorkflowIsAllowedOnlyAsThePageOrOnRebuiltPages(t *testing.T) {
 	const nav = "Home\nWorkflow\nSaved threads\nActivity\nSettings\nSign out\n"
 	for _, route := range []string{"/", "/workflow", "/workflow/", "/setup/step"} {
 		if rebuiltPage(route) {
-			// Rebuilt since: it is held to the redesign's list, below.
+			// Its pull request rebuilt it; the list below is not its list.
 			continue
 		}
 		if v := pageViolations(route, nav+"Rules\nWhen you react, ChatKeeper saves the whole thread."); len(v) != 0 {
@@ -71,7 +71,7 @@ func TestRebuiltPageCopy(t *testing.T) {
 	}
 	rebuiltPages["/fixture"] = true
 	defer delete(rebuiltPages, "/fixture")
-	if !rebuiltPage("/fixture") || !rebuiltPage("/fixture/") || rebuiltPage("/") {
+	if !rebuiltPage("/fixture") || !rebuiltPage("/fixture/") || rebuiltPage("/elsewhere") {
 		t.Fatal("rebuilt pages are named by route")
 	}
 }

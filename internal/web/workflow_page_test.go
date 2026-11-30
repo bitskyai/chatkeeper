@@ -234,10 +234,8 @@ func TestWorkflowStatusEmojiUsedOnNextRun(t *testing.T) {
 func TestWorkflowRecentPollReadsNothingElse(t *testing.T) {
 	f, _, _ := newRulesFixture(t)
 	send := f.session()
-	f.a.probeMu.Lock()
-	f.a.dirs = nil
-	f.a.probeMu.Unlock()
-	f.a.forgetFacts("fixture")
+	// Nothing kept, here or in the stored copy: the next read asks again.
+	f.a.forgetDirectory("fixture")
 	lists := func() int {
 		return f.fake.Calls("users.list") + f.fake.Calls("conversations.list") + f.fake.Calls("users.conversations") + f.fake.Calls("emoji.list")
 	}
@@ -247,10 +245,8 @@ func TestWorkflowRecentPollReadsNothingElse(t *testing.T) {
 	if full == 0 {
 		t.Fatal("a page view read no lists, so the poll proves nothing")
 	}
-	f.a.probeMu.Lock()
-	f.a.dirs = nil
-	f.a.probeMu.Unlock()
-	f.a.forgetFacts("fixture")
+	// Nothing kept, here or in the stored copy: the next read asks again.
+	f.a.forgetDirectory("fixture")
 	before = lists()
 	login := httptest.NewRecorder()
 	f.a.ServeHTTP(login, httptest.NewRequest("GET", "http://127.0.0.1/login?token=synthetic-launch", nil))
