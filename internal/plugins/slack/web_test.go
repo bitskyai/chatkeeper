@@ -112,6 +112,12 @@ func TestRetryAfterCooldownAcrossPolls(t *testing.T) {
 	}
 	// Once the cooldown has passed, reads resume.
 	cooldowns.Store(cooldownKey(token), time.Now().Add(-time.Second))
+	// Advance the independently tracked budget pause as well.
+	g := gateFor(token).(*budgetGate)
+	g.mu.Lock()
+	g.methods["conversations.history"].until = time.Now().Add(-time.Second)
+	g.methods["conversations.history"].sent = nil
+	g.mu.Unlock()
 	if e := poll(); calls != 2 || e == nil {
 		t.Fatal(calls, e)
 	}

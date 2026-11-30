@@ -3,10 +3,12 @@
 package main
 
 import (
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"github.com/bitskyai/chatkeeper/internal/config"
+	"net/url"
 	"path/filepath"
 	"regexp"
 	"strings"
@@ -300,6 +302,9 @@ func (h *harness) setup(member bool) (string, error) {
 	if e := h.click("button", "Continue"); e != nil {
 		return "", e
 	}
+	if err := h.waitForInitialScan(); err != nil {
+		return "", err
+	}
 	if !h.has("button", "Post a test thread") {
 		return h.unavailable("wizard test-thread action")
 	}
@@ -337,4 +342,25 @@ func (h *harness) setup(member bool) (string, error) {
 	h.configured = true
 	return "first thread saved and deleted", nil
 
+}
+
+// waitForInitialScan keeps fixture reactions after the initial safety scan.
+func (h *harness) waitForInitialScan() error {
+	failure := errors.New("initial safety scan did not arm channel")
+	uri := url.URL{Scheme: "file", Path: filepath.Join(h.home, "state", "app.db"), RawQuery: "mode=ro"}
+	db, err := sql.Open("sqlite", uri.String())
+	if err != nil {
+		return failure
+	}
+	defer db.Close()
+	for end := time.Now().Add(30 * time.Second); time.Now().Before(end); {
+		var n int
+		if db.QueryRow("SELECT count(*) FROM delete_armed").Scan(&n) == nil && n > 0 {
+			return nil
+		}
+		if err := h.pause(100 * time.Millisecond); err != nil {
+			return err
+		}
+	}
+	return failure
 }

@@ -3,6 +3,8 @@ package slack
 import (
 	"context"
 	"net/http"
+	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -31,6 +33,37 @@ func (openGate) Wait(context.Context, string, priority) error { return nil }
 func (openGate) Observe(string, time.Duration)                {}
 
 type priorityKey struct{}
+type flightPriorityKey struct{}
+
+// flightPriority carries promotions to queued calls and later pages of a refresh.
+type flightPriority struct {
+	value atomic.Int32
+	mu    sync.Mutex
+	gates map[*budgetGate]int
+}
+
+func (p *flightPriority) promote(next priority) {
+	for {
+		old := p.value.Load()
+		if int32(next) <= old {
+			return
+		}
+		if p.value.CompareAndSwap(old, int32(next)) {
+			break
+		}
+	}
+	p.mu.Lock()
+	gates := make([]*budgetGate, 0, len(p.gates))
+	for g := range p.gates {
+		gates = append(gates, g)
+	}
+	p.mu.Unlock()
+	for _, g := range gates {
+		g.mu.Lock()
+		g.signal()
+		g.mu.Unlock()
+	}
+}
 
 // withPriority marks every call made with the returned context.
 func withPriority(ctx context.Context, p priority) context.Context {
@@ -39,6 +72,9 @@ func withPriority(ctx context.Context, p priority) context.Context {
 
 // priorityOf is the priority a context carries; an unmarked call is capture.
 func priorityOf(ctx context.Context) priority {
+	if p, ok := ctx.Value(flightPriorityKey{}).(*flightPriority); ok {
+		return priority(p.value.Load())
+	}
 	if p, ok := ctx.Value(priorityKey{}).(priority); ok {
 		return p
 	}

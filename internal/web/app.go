@@ -302,6 +302,9 @@ func (a *App) Close() {
 	a.cleanupJobs.Wait()
 	a.actionJobs.Wait()
 	a.Manager.Close()
+	if closer, ok := a.facts.(interface{ Close() error }); ok {
+		_ = closer.Close()
+	}
 	_ = a.db.Close()
 }
 func (a *App) LaunchURL(base string) string { return base + "/login?token=" + a.launchToken }
