@@ -34,11 +34,6 @@ func (Plugin) SetupRule(ctx context.Context, st pluginapi.SetupState, in json.Ra
 	return channels, nil
 }
 
-func (Plugin) SetupPeople(ctx context.Context, _ pluginapi.SetupState, env pluginapi.Env) ([]pluginapi.Choice, error) {
-	setup, err := (Plugin{}).CleanupSetup(ctx, pluginapi.Workspace{}, env)
-	return setup.Members, err
-}
-
 func (Plugin) PostTestThread(ctx context.Context, ws pluginapi.Workspace, env pluginapi.Env, channel string) error {
 	c := NewClient(env.Credentials["bot_token"], env.HTTP)
 	doc, err := postJSON(ctx, c, "chat.postMessage", map[string]any{"channel": channel, "text": "ChatKeeper test thread", "unfurl_links": false})

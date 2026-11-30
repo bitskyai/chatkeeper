@@ -1,0 +1,416 @@
+package web
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"maps"
+	"net/http"
+	"net/url"
+	"regexp"
+	"slices"
+
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/bitskyai/chatkeeper/internal/app"
+	"github.com/bitskyai/chatkeeper/internal/config"
+	"github.com/bitskyai/chatkeeper/internal/core"
+	"github.com/bitskyai/chatkeeper/pkg/pluginapi"
+)
+
+var reactionName = regexp.MustCompile(`^[a-z0-9_+'-]{1,100}$`)
+
+// applyRule saves one change of the sentence or More options. It returns a
+// short notice on success, what to fix, or the sentence a person confirms
+// before the people they chose can delete.
+//
+// Who may delete changes only through the who control (who_changed), and
+// adding someone needs owners_consent; every other save keeps the delete
+// owners exactly as they are.
+func (a *App) applyRule(ctx context.Context, id string, f url.Values) (string, string, string) {
+	if !config.Writable(a.opts.Config) {
+		return "", "This configuration is managed. Change it in the configuration file.", ""
+	}
+	a.rulesMu.Lock()
+	defer a.rulesMu.Unlock()
+	cfg, e := config.Load(a.opts.Config, false)
+	if e != nil {
+		return "", "The configuration could not be read, so nothing was changed.", ""
+	}
+	var entry *config.Entry
+	for i := range cfg.Workspaces {
+		if cfg.Workspaces[i].Workspace.ID == id {
+			entry = &cfg.Workspaces[i]
+		}
+	}
+	if entry == nil {
+		return "", "This workspace no longer exists.", ""
+	}
+	entry.Credentials = maps.Clone(entry.Credentials)
+	ws := entry.Workspace
+	manifest := entry.Plugin.Manifest()
+	running := a.running(id)
+	var access pluginapi.DeleteAccess
+	if running != nil {
+		// The token owner is what "You" means, so wait for the first probe.
+		p := a.probe(running)
+		for i := 0; !p.done && i < 250 && ctx.Err() == nil; i++ {
+			time.Sleep(20 * time.Millisecond)
+			p = a.probe(running)
+		}
+		access = p.access
+	}
+	raw := map[string]any{}
+	if json.Unmarshal(ws.Settings, &raw) != nil {
+		return "", "The configuration could not be read, so nothing was changed.", ""
+	}
+	before, _ := json.Marshal(raw)
+	tr := mapIn(raw, "trigger")
+	wf := mapIn(raw, "workflow")
+	del := mapIn(wf, "delete")
+	recommended := f.Get("recommended") == "1" && f.Get("consent") == "1"
+	dir := a.directory(ctx, *entry, -1)
+
+	// Emoji.
+	reactions := ws.Trigger.Reactions
+	if emoji := strings.Trim(f.Get("reaction"), ":"); emoji != "" && (len(reactions) == 0 || emoji != reactions[0] || recommended) {
+		if !reactionName.MatchString(emoji) {
+			return "", "Choose an emoji from the list.", ""
+		}
+		if emoji == ws.Workflow.Notify.Reaction || emoji == ws.Workflow.Delete.Marker {
+			return "", "ChatKeeper adds that emoji itself. Choose another one.", ""
+		}
+		reactions = []string{emoji}
+		tr["reactions"], tr["match"] = reactions, "any"
+	} else if recommended && len(reactions) > 1 {
+		reactions = reactions[:1]
+		tr["reactions"], tr["match"] = reactions, "any"
+	}
+
+	// Who. Only the who control changes who may save, and with it who may
+	// delete; anyone it adds to the deleters needs the confirmation.
+	installer := installerOf(access)
+	owners := slices.Clone(ws.Trigger.Owners)
+	if f.Get("who_changed") == "1" {
+		known := map[string]bool{}
+		for _, p := range dir.people {
+			known[p.ID] = true
+		}
+		for _, o := range ws.Trigger.Owners {
+			known[o] = true
+		}
+		for _, o := range deleters(ws) {
+			known[o] = true
+		}
+		picked := []string{}
+		for _, o := range f["owners"] {
+			if o != installer && known[o] && !slices.Contains(picked, o) {
+				picked = append(picked, o)
+			}
+		}
+		who := f.Get("who")
+		if who == "people" && len(picked) == 0 && installer != "" {
+			who = "owner"
+		}
+		if who != "owner" && who != "people" && who != "any" {
+			return "", "Choose who can save threads.", ""
+		}
+		owners = []string{}
+		if installer != "" {
+			owners = append(owners, installer)
+		}
+		if who != "owner" {
+			owners = append(owners, picked...)
+		}
+		if who != "any" && len(owners) == 0 {
+			return "", "ChatKeeper can't tell who you are yet. Choose the person under \"You and these people\", or paste your token first.", ""
+		}
+		// Everyone newly able to delete, "You" included, needs the confirmation.
+		current := ws.CleanupApproval().Owners
+		added := []string{}
+		for _, o := range owners {
+			if !slices.Contains(current, o) {
+				added = append(added, personName(dir.people, o))
+			}
+		}
+		if len(added) > 0 && f.Get("owners_consent") != "1" {
+			return "", "", andList(added) + " will be able to delete threads by reacting."
+		}
+		tr["who"] = map[bool]string{true: "any", false: "owner"}[who == "any"]
+		if len(owners) > 0 {
+			tr["owners"] = owners
+			ap := mapIn(mapIn(raw, "cleanup"), "approval")
+			ap["who"], ap["owners"] = "owner", owners
+			if _, has := ap["reactions"]; !has && len(reactions) > 0 {
+				ap["reactions"] = reactions
+			}
+			if _, has := ap["match"]; !has {
+				ap["match"] = "any"
+			}
+		} else {
+			delete(tr, "owners")
+		}
+	}
+
+	// Channels.
+	channelsChanged := false
+	switch f.Get("channel_mode") {
+	case "auto":
+		if !ws.AutoChannels {
+			raw["channels"], channelsChanged = "auto", true
+		}
+	case "pick":
+		allowed := map[string]bool{}
+		for _, c := range dir.channels {
+			allowed[c.ID] = true
+		}
+		for _, c := range ws.Channels {
+			allowed[c] = true
+		}
+		list := []string{}
+		for _, c := range f["channels"] {
+			if allowed[c] && !slices.Contains(list, c) {
+				list = append(list, c)
+			}
+		}
+		if len(list) == 0 {
+			return "", "Choose at least one channel.", ""
+		}
+		if ws.AutoChannels || !slices.Equal(list, ws.Channels) {
+			if hook, ok := entry.Plugin.(pluginapi.SimpleSetup); ok {
+				input, _ := json.Marshal(map[string]any{"channels": list, "reactions": reactions[:min(len(reactions), 1)], "match": "any"})
+				env := pluginapi.Env{Credentials: a.savedCredentials(*entry), HTTP: a.opts.HTTP}
+				res, e := core.Call(ctx, 15*time.Second, func(c context.Context) (pluginapi.StepResult, error) {
+					return hook.SetupRule(c, setupState(ws), input, env)
+				})
+				if e != nil || !res.OK {
+					msg := "Could not use those channels. Try again."
+					if len(res.Messages) > 0 {
+						msg = res.Messages[0]
+					}
+					return "", msg, ""
+				}
+			}
+			raw["channels"], channelsChanged = list, true
+		}
+	}
+
+	// Minutes.
+	if m := f.Get("minutes"); m != "" {
+		n, e := strconv.Atoi(m)
+		if e != nil || !slices.Contains(ruleMinutes, n) {
+			return "", "Choose one of the listed times.", ""
+		}
+		if minutesOf(ws.Workflow.Delete.Undo) != m {
+			del["undo_minutes"] = n
+		}
+	}
+
+	// More options.
+	if f.Get("options") == "1" {
+		sf := mapIn(wf, "save_file")
+		sf["enabled"] = f.Get("save_file") == "on"
+		if _, has := sf["format"]; !has {
+			sf["format"] = pluginapi.FormatMarkdown
+		}
+		folder := strings.TrimSpace(f.Get("save_folder"))
+		if !config.ValidFolderTemplate(folder) {
+			return "", "The subfolder must be a relative path of up to 4 folders, for example {channel}/{yyyy}-{mm}.", ""
+		}
+		if folder == "" {
+			delete(sf, "folder")
+		} else {
+			sf["folder"] = folder
+		}
+		nt := mapIn(wf, "notify")
+		reaction, _ := nt["reaction"].(string)
+		if reaction == "" && manifest.Defaults.Notify != "" && !slices.Contains(reactions, manifest.Defaults.Notify) {
+			reaction = manifest.Defaults.Notify
+			nt["reaction"] = reaction
+		}
+		nt["enabled"] = f.Get("notify") == "on" && (reaction != "" || nt["reply"] == true)
+		if f.Get("marker") == "on" {
+			marker := firstNonEmpty(ws.Workflow.Delete.Marker, manifest.Defaults.Marker)
+			if marker != "" && !slices.Contains(reactions, marker) && marker != reaction {
+				del["marker"] = marker
+			}
+		} else {
+			delete(del, "marker")
+		}
+	}
+
+	// Delete. Off stops every path that deletes: the built-in step, an
+	// older batch schedule and the platform's automation steps all need
+	// cleanup on. Pending deletes are then kept (builtinReconcile).
+	turnOn := f.Get("delete") == "on" && !deletesAny(ws)
+	// A workspace whose steps run from the platform's automation tool
+	// stays that way: Delete on lets its delete step delete, each time
+	// after the person confirms there. Nothing switches to the rule.
+	builder := builderSteps(ws)
+	switch {
+	case f.Get("delete") == "off" && (deletesAny(ws) || ws.Workflow.Delete.Enabled):
+		del["enabled"] = false
+		if cl, ok := raw["cleanup"].(map[string]any); ok {
+			cl["enabled"] = false
+		}
+	case turnOn && f.Get("consent") != "1":
+		return "", "Confirm that marked threads will be deleted before turning delete on.", ""
+	case turnOn:
+		if running != nil && (access.Level == "" || access.Level == "none") {
+			da, ok := entry.Plugin.(pluginapi.DeleteAccessor)
+			creds := a.savedCredentials(*entry)
+			if ok && creds["cleanup_token"] != "" {
+				access, _ = core.Call(ctx, 10*time.Second, func(c context.Context) (pluginapi.DeleteAccess, error) {
+					return da.DeleteAccess(c, ws, pluginapi.Env{Credentials: creds, HTTP: a.opts.HTTP}, creds["cleanup_token"]), nil
+				})
+			}
+		}
+		if access.Level != "own" && access.Level != "all" {
+			return "", "ChatKeeper can save threads but can't delete them yet. Paste your token first.", ""
+		}
+		if installer == "" {
+			installer = access.Who.UserID
+			owners = append([]string{installer}, owners...)
+			tr["owners"] = owners
+		}
+		if !builder {
+			wf["mode"] = pluginapi.WorkflowBuiltin
+			raw["workflow_steps"] = false
+			del["enabled"] = true
+			if _, has := del["undo_minutes"]; !has {
+				del["undo_minutes"] = 1
+			}
+			if _, has := del["in_thread"]; !has {
+				del["in_thread"] = true
+			}
+		}
+		cl := mapIn(raw, "cleanup")
+		if cl["enabled"] != true {
+			cl["enabled"], cl["scope"], cl["min_age_hours"], cl["allow_zero_age"] = true, "thread", 0, true
+			cl["allow_others"] = access.Level == "all"
+			// As the setup wizard writes it: ChatKeeper's own posts are
+			// deleted with the thread.
+			cl["delete_own_posts"] = true
+			delete(cl, "every_hours")
+			delete(cl, "schedule_since")
+		}
+		if cl["token_env"] == nil {
+			cl["token_env"] = raw["cleanup_token_env"]
+		}
+	}
+
+	if recommended {
+		wf["mode"] = pluginapi.WorkflowBuiltin
+		raw["workflow_steps"] = false
+		// Older deletes become the built-in step, as the consent says.
+		if deletesAny(ws) && !deleteOn(ws) {
+			del["enabled"] = true
+			if _, has := del["undo_minutes"]; !has {
+				del["undo_minutes"] = 1
+			}
+			if _, has := del["in_thread"]; !has {
+				del["in_thread"] = true
+			}
+		}
+		if cl, ok := raw["cleanup"].(map[string]any); ok {
+			cl["scope"], cl["min_age_hours"], cl["allow_zero_age"] = "thread", 0, true
+			delete(cl, "every_hours")
+			delete(cl, "schedule_since")
+		}
+	}
+
+	// One reaction does both. The delete owners stay as they are: Delete
+	// turned on for the first time deletes for the installer only.
+	if cl, ok := raw["cleanup"].(map[string]any); ok && (cl["enabled"] == true || turnOn) {
+		if _, has := cl["approval"]; !has && turnOn && installer != "" {
+			cl["approval"] = map[string]any{"who": "owner", "owners": []string{installer}}
+		}
+		if ap, ok := cl["approval"].(map[string]any); ok {
+			old := ws.CleanupApproval().Reactions
+			if len(old) == 0 || slices.Equal(old, ws.Trigger.Reactions) || recommended {
+				ap["reactions"] = reactions
+			}
+			if _, has := ap["match"]; !has {
+				ap["match"] = "any"
+			}
+		}
+	}
+
+	after, _ := json.Marshal(raw)
+	if string(after) == string(before) {
+		return "", "", ""
+	}
+	if e := config.UpdateValidated(a.opts.Config, ws.ID, raw, func(path string) error { _, err := config.Load(path, false); return err }); e != nil {
+		return "", "That change was not saved: the settings did not pass the check. Try another choice.", ""
+	}
+	if e := a.Manager.Reload(); e != nil {
+		return "", "Saved, but ChatKeeper could not restart this workspace. Open Logs for details.", ""
+	}
+	a.reconcileBuiltin()
+	a.forgetProbe(ws.ID)
+	if channelsChanged {
+		a.forgetDirectory(ws.ID)
+	}
+	if turnOn && builder {
+		// A new start: no delete epoch of an earlier rule stays armed, so
+		// nothing marked before now is ever deleted on its account.
+		a.dropEpoch(ws.ID)
+		return "Delete is on. The delete step in your " + manifest.Name + " workflows now deletes a thread after you confirm it there.", "", ""
+	}
+	if turnOn {
+		return "Delete is on. Threads marked from now on are saved, then deleted.", "", ""
+	}
+	return "Saved.", "", ""
+}
+
+// ruleAction handles the per-thread, brake and join buttons.
+func (a *App) ruleAction(w http.ResponseWriter, r *http.Request, running *app.Running) {
+	ws := running.Entry.Workspace
+	ctx := context.WithoutCancel(r.Context())
+	var err error
+	switch r.URL.Path {
+	case "/rules/run":
+		action := r.FormValue("action")
+		if action != runKeep && action != runDeleteNow && action != runRetry {
+			http.Error(w, "Choose a listed action.", http.StatusBadRequest)
+			return
+		}
+		err = a.pendingDeleteAction(ctx, ws.ID, pluginapi.Key{Channel: r.FormValue("channel"), RootTS: r.FormValue("root")}, action)
+	case "/rules/brake":
+		decision := r.FormValue("action")
+		if decision != brakeDelete && decision != brakeKeep {
+			http.Error(w, "Choose a listed action.", http.StatusBadRequest)
+			return
+		}
+		_, err = a.decideBrake(ctx, ws.ID, decision)
+	case "/rules/join":
+		channel := r.FormValue("channel")
+		if ws.AutoChannels || !slices.Contains(ws.Channels, channel) {
+			http.Error(w, "Choose one of this workspace's channels.", http.StatusBadRequest)
+			return
+		}
+		hook, ok := running.Entry.Plugin.(pluginapi.SimpleSetup)
+		if !ok {
+			http.Error(w, "This platform cannot join channels.", http.StatusConflict)
+			return
+		}
+		input, _ := json.Marshal(map[string]any{"channels": ws.Channels, "reactions": ws.Trigger.Reactions[:min(len(ws.Trigger.Reactions), 1)], "match": "any"})
+		env := pluginapi.Env{Credentials: a.savedCredentials(running.Entry), HTTP: a.opts.HTTP}
+		res, e := core.Call(ctx, 15*time.Second, func(c context.Context) (pluginapi.StepResult, error) {
+			return hook.SetupRule(c, setupState(ws), input, env)
+		})
+		if e == nil && !res.OK {
+			e = errors.New("join refused")
+		}
+		err = e
+		a.forgetProbe(ws.ID)
+		a.forgetDirectory(ws.ID)
+	}
+	if err != nil {
+		http.Error(w, "That did not work. Go back, refresh and try again.", http.StatusConflict)
+		return
+	}
+	http.Redirect(w, r, back(r, ws.ID), http.StatusSeeOther)
+}

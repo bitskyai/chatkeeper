@@ -5,61 +5,14 @@ import (
 	"encoding/json"
 	"errors"
 	"github.com/bitskyai/chatkeeper/pkg/pluginapi"
-	"github.com/coder/websocket"
+
 	"io"
 	"net/http"
 	"net/url"
-	"regexp"
+
 	"sort"
 	"strings"
-	"time"
 )
-
-// AppManifest is the single source for the browser link and example manifest.
-const AppManifest = `display_information:
-  name: ChatKeeper
-  description: Archive threads you mark with a reaction
-features:
-  bot_user:
-    display_name: ChatKeeper
-    always_online: false
-oauth_config:
-  scopes:
-    user:
-      - chat:write
-      - users:read
-      - channels:history
-      - groups:history
-    bot:
-      - channels:join
-      - channels:history
-      - channels:read
-      - groups:history
-      - groups:read
-      - reactions:read
-      - files:read
-      - users:read
-      - emoji:read
-      - chat:write
-      - reactions:write
-settings:
-  event_subscriptions:
-    bot_events:
-      - reaction_added
-      - reaction_removed
-      - message.channels
-      - message.groups
-      - channel_rename
-      - group_rename
-  socket_mode_enabled: true
-  org_deploy_enabled: false
-  token_rotation_enabled: false
-`
-
-var requiredScopes = []string{"channels:history", "channels:read", "groups:history", "groups:read", "reactions:read", "files:read", "users:read"}
-
-// optionalScopes unlock extras; setup continues without them.
-var optionalScopes = map[string]string{"emoji:read": "custom workspace emoji in the reaction picker", "chat:write": "optional cleanup of the bot’s own posts and built-in workflow replies", "reactions:write": "optional built-in workflow notify reaction"}
 
 const createBody = `Create the ChatKeeper app in Slack, then paste its two tokens here.
 In Slack: pick your workspace → Next → Create → Install to Workspace → Allow.`
@@ -101,17 +54,6 @@ func (Plugin) SetupFlow() []pluginapi.SetupStep {
 		{ID: "trigger", Title: "Choose reactions", Kind: "form", Body: "Pick one or more reactions. With live events (Socket Mode), adding one to any message in a thread, the first message or a reply, archives the whole thread instantly. Polling only reads reactions on the first message of each thread, so without an app-level token react on the first message. Skin tones count: :+1: matches every tone; type a toned name such as +1::skin-tone-3 to require that tone.", Schema: json.RawMessage(`{"type":"object","properties":{"reactions":{"type":"array","title":"Trigger reactions","items":{"type":"string"},"default":["file_cabinet"],"x-widget":"reaction-picker"},"match":{"type":"string","title":"Archive when","enum":["any","all"],"default":"any"}},"required":["reactions"]}`), Prepare: reactionChoices, Run: setupTrigger},
 		{ID: "ready", Title: "Connection ready", Kind: "instructions", Body: "Your connection is ready. Next choose where to save your archived threads."},
 	}
-}
-
-// AppTokenScope is the only scope an app-level token needs for Socket Mode.
-const AppTokenScope = "connections:write"
-
-// AppTokenName is the suggested name for the app-level token.
-const AppTokenName = "chatkeeper"
-
-// CreateAppURL opens Slack's create-from-manifest dialog prefilled with AppManifest.
-func CreateAppURL() string {
-	return "https://api.slack.com/apps?new_app=1&manifest_yaml=" + url.QueryEscape(AppManifest)
 }
 
 func authTest(ctx context.Context, c *Client, token string) (map[string]any, map[string]bool, error) {
@@ -198,79 +140,11 @@ func validateBot(ctx context.Context, _ pluginapi.SetupState, _ json.RawMessage,
 	return pluginapi.StepResult{OK: true, Data: b, Checks: checks, Messages: []string{msg}}, nil
 }
 
-var appPattern = regexp.MustCompile(`^A[A-Z0-9]{2,30}$`)
-
 func grantedText(ok bool) string {
 	if ok {
 		return "granted"
 	}
 	return "missing"
-}
-
-// AppsURL lists the user's Slack apps; it is the fallback when ids are unknown.
-const AppsURL = "https://api.slack.com/apps"
-
-// AppSettingsURL is an app's settings page. Slack moved app settings to
-// app.slack.com/app-settings/<team>/<app>/<page>; the old
-// api.slack.com/apps/<app>/<page> deep links no longer resolve.
-func AppSettingsURL(teamID, appID, page string) string {
-	if !id(teamID, "team") || !appPattern.MatchString(appID) {
-		return AppsURL
-	}
-	return "https://app.slack.com/app-settings/" + teamID + "/" + appID + "/" + page
-}
-
-// AppLinks deep-links the app's own settings pages once its ids are known.
-func AppLinks(teamID, appID string) []pluginapi.Link {
-	if AppSettingsURL(teamID, appID, "general") == AppsURL {
-		return []pluginapi.Link{{Label: "Open your Slack apps", URL: AppsURL, Help: HelpAppToken}}
-	}
-	return []pluginapi.Link{{Label: "Open Basic Information (App-Level Tokens)", URL: AppSettingsURL(teamID, appID, "general"), Help: HelpAppToken}, {Label: "Open Socket Mode", URL: AppSettingsURL(teamID, appID, "socket-mode"), Help: HelpSocketMode}}
-}
-
-// botApp resolves the workspace and the app that own the bot token: auth.test
-// gives the team and bot id and bots.info (users:read) maps the bot to its app.
-// Unresolved ids are "".
-func botApp(ctx context.Context, env pluginapi.Env) (teamID, appID string) {
-	token := env.Credentials["bot_token"]
-	if !validToken(token, "xoxb-") {
-		return "", ""
-	}
-	c := NewClient(token, env.HTTP)
-	doc, _, e := authTest(ctx, c, token)
-	if e != nil {
-		return "", ""
-	}
-	if id(doc["team_id"], "team") {
-		teamID = str(doc["team_id"])
-	}
-	if str(doc["bot_id"]) == "" {
-		return teamID, ""
-	}
-	info, e := c.Call(ctx, "bots.info", url.Values{"bot": {str(doc["bot_id"])}})
-	if e != nil {
-		return teamID, ""
-	}
-	if b, ok := info["bot"].(map[string]any); ok && appPattern.MatchString(str(b["app_id"])) {
-		appID = str(b["app_id"])
-	}
-	return teamID, appID
-}
-
-// expectedApp picks the ids for settings links: the live bot token lookup
-// first, else the ids saved by the bot token step or the workspace settings.
-func expectedApp(ctx context.Context, st pluginapi.SetupState, env pluginapi.Env) (teamID, appID string) {
-	teamID, appID = botApp(ctx, env)
-	var t, a string
-	_ = json.Unmarshal(st["team_id"], &t)
-	_ = json.Unmarshal(st["app_id"], &a)
-	if !id(teamID, "team") {
-		teamID = t
-	}
-	if !appPattern.MatchString(appID) {
-		appID = a
-	}
-	return teamID, appID
 }
 
 func appTokenLinks(ctx context.Context, st pluginapi.SetupState, env pluginapi.Env) (pluginapi.StepResult, error) {
@@ -317,123 +191,6 @@ func validateApp(ctx context.Context, st pluginapi.SetupState, _ json.RawMessage
 	}
 	checks = append(checks, pluginapi.Check{Label: "Same Slack app", Detail: got, OK: true})
 	return pluginapi.StepResult{OK: true, Checks: checks, Messages: []string{"Socket Mode connected. Reactions will be archived instantly."}}, nil
-}
-
-// verifiedApp resolves the app the current bot token belongs to. A live
-// lookup always wins over saved ids, which go stale when the bot token is
-// rotated; saved ids are used only when no bot token is available. why
-// explains an empty appID.
-func verifiedApp(ctx context.Context, st pluginapi.SetupState, env pluginapi.Env) (teamID, appID, why string) {
-	if validToken(env.Credentials["bot_token"], "xoxb-") {
-		teamID, appID = botApp(ctx, env)
-		if appID == "" {
-			return teamID, "", "the auth.test/bots.info lookup failed"
-		}
-		return teamID, appID, ""
-	}
-	_ = json.Unmarshal(st["team_id"], &teamID)
-	_ = json.Unmarshal(st["app_id"], &appID)
-	if !appPattern.MatchString(appID) {
-		return teamID, "", "no bot token or saved app id"
-	}
-	return teamID, appID, ""
-}
-
-// SocketCheck performs one complete Socket Mode handshake.
-func SocketCheck(ctx context.Context, c *Client, token string) (pluginapi.Check, bool) {
-	check, _, ok := socketHandshake(ctx, c, token)
-	return check, ok
-}
-
-// socketHandshake also returns the app id from hello's connection_info.
-func socketHandshake(ctx context.Context, c *Client, token string) (pluginapi.Check, string, bool) {
-	fail := func(detail string) (pluginapi.Check, string, bool) {
-		return pluginapi.Check{Label: "Socket Mode", Detail: detail}, "", false
-	}
-	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
-	defer cancel()
-	b, e := c.get(ctx, "POST", "https://slack.com/api/apps.connections.open", token, maxJSON, false)
-	if e != nil {
-		return fail("could not reach Slack")
-	}
-	doc, e := parse(b)
-	var api apiError
-	if errors.As(e, &api) {
-		switch api.code {
-		case "invalid_auth", "not_authed", "token_revoked", "token_expired", "account_inactive":
-			return fail("Slack rejected the app-level token (" + api.code + "). It may have been revoked or mistyped: click Open Basic Information, generate a new token with " + AppTokenScope + " and paste it")
-		case "not_allowed_token_type":
-			return fail("this is not an app-level token; paste the token that starts with xapp- from Basic Information > App-Level Tokens")
-		case "missing_scope":
-			return fail("the token lacks " + AppTokenScope + ". Click Open Basic Information, open the token under App-Level Tokens, click Add Scope and choose " + AppTokenScope + " (or generate a new token with it)")
-		case "ratelimited":
-			return fail("Slack is rate limiting connections; wait a minute and test again")
-		default:
-			return fail("Slack refused the connection (" + api.code + "). Click Open Socket Mode and switch on Enable Socket Mode, then test again")
-		}
-	}
-	if e != nil || SocketURL(str(doc["url"])) != nil {
-		return fail("Slack returned an invalid Socket Mode address")
-	}
-	conn, _, e := websocket.Dial(ctx, str(doc["url"]), &websocket.DialOptions{HTTPClient: c.http})
-	if e != nil {
-		return fail("the Socket Mode websocket could not connect. Check that Enable Socket Mode is on and your network allows wss:// to slack.com")
-	}
-	defer conn.CloseNow()
-	conn.SetReadLimit(1 << 20)
-	_, raw, e := conn.Read(ctx)
-	if e != nil {
-		return fail("connected, but Slack sent no hello")
-	}
-	var hello struct {
-		Type string `json:"type"`
-		Info struct {
-			AppID string `json:"app_id"`
-		} `json:"connection_info"`
-	}
-	if json.Unmarshal(raw, &hello) != nil || hello.Type != "hello" {
-		return fail("connected, but Slack did not confirm the session")
-	}
-	_ = conn.Close(websocket.StatusNormalClosure, "")
-	appID := ""
-	if appPattern.MatchString(hello.Info.AppID) {
-		appID = hello.Info.AppID
-	}
-	return pluginapi.Check{Label: "Socket Mode", Detail: "connected (hello received)", OK: true}, appID, true
-}
-
-func reactionChoices(ctx context.Context, _ pluginapi.SetupState, env pluginapi.Env) (pluginapi.StepResult, error) {
-	choices := []pluginapi.Choice{}
-	var messages []string
-	token := env.Credentials["bot_token"]
-	if validToken(token, "xoxb-") {
-		custom, e := customEmoji(ctx, NewClient(token, env.HTTP))
-		var api apiError
-		switch {
-		case e == nil:
-			choices = append(choices, custom...)
-		case errors.As(e, &api) && api.code == "missing_scope":
-			messages = append(messages, "Custom workspace emoji need the optional emoji:read permission. Standard emoji are listed; you can still type a custom name.")
-		default:
-			messages = append(messages, "Custom workspace emoji could not be loaded. You can still type a custom name.")
-		}
-	}
-	return pluginapi.StepResult{OK: true, Choices: append(choices, StandardEmoji()...), Messages: messages}, nil
-}
-
-// ReactionNames splits picker and free-text input into unique emoji names.
-func ReactionNames(values []string) []string {
-	out, seen := []string{}, map[string]bool{}
-	for _, v := range values {
-		for _, name := range strings.FieldsFunc(v, func(r rune) bool { return r == ',' || r == ' ' || r == '\t' || r == '\n' || r == '\r' }) {
-			name = strings.Trim(name, ":")
-			if name != "" && !seen[name] {
-				seen[name] = true
-				out = append(out, name)
-			}
-		}
-	}
-	return out
 }
 
 func setupTrigger(_ context.Context, _ pluginapi.SetupState, in json.RawMessage, _ pluginapi.Env) (pluginapi.StepResult, error) {

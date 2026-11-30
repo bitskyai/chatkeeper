@@ -1,0 +1,472 @@
+package web
+
+import (
+	"context"
+
+	"net/http"
+	"net/url"
+
+	"slices"
+	"sort"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/bitskyai/chatkeeper/internal/app"
+	"github.com/bitskyai/chatkeeper/internal/config"
+	"github.com/bitskyai/chatkeeper/internal/core"
+	"github.com/bitskyai/chatkeeper/pkg/pluginapi"
+)
+
+// The Rules page is the whole configuration of a workspace as one sentence
+// with inline controls (docs/design/simple-setup.md §2.2):
+//
+//	When [you ▾] react with [🗄️ ▾] in [all channels ChatKeeper is in ▾],
+//	ChatKeeper saves the whole thread to <folder> and deletes it from the
+//	platform after [1 minute ▾]. [Delete ● on]
+//
+// Every control saves as soon as it changes, through the validated config
+// writer. Turning delete on always shows the consent first. "Anyone" saves
+// only; deleting stays with the installer and the people they chose.
+// Configurations the sentence cannot express keep working and are listed
+// read-only under More options, with "Use recommended settings".
+
+// ruleMinutes are the undo windows the sentence offers.
+var ruleMinutes = []int{0, 1, 10, 60, 1440}
+
+// sentenceView is the rule as words, shared by the dashboard and Rules.
+type sentenceView struct {
+	Who, Verb, Emoji, Channels, Folder, Delay, Platform string
+	// Delete is true while anything deletes; Older when only settings the
+	// sentence cannot say (a batch schedule, platform steps) do.
+	Delete, Older, Anyone bool
+}
+
+type ruleChoice struct {
+	ID, Label, Glyph  string
+	Selected, Member  bool
+	Joinable, Private bool
+}
+
+type rulesView struct {
+	Workspace, CSRF, Platform string
+	Sentence                  sentenceView
+	WhoMode, Installer        string
+	People                    []ruleChoice
+	OwnerNotes                []string
+	ConfirmOwners             string
+	Emoji                     string
+	Reactions                 []ruleChoice
+	ChannelMode               string
+	Channels                  []ruleChoice
+	Minutes                   string
+	Delete, CanDelete         bool
+	// Builder: steps run from the platform's automation tool, so Delete
+	// turns its delete step on or off.
+	Builder                  bool
+	AccessNote, TokenURL     string
+	SaveFile                 bool
+	SaveFolder, ExportDir    string
+	Notify, Marker           bool
+	NotifyEmoji, MarkerEmoji string
+	Legacy                   []string
+	Recent                   []recentRow
+	Error, Notice            string
+	Join                     *ruleChoice
+	Open                     string
+	Managed                  bool
+	Others                   []string
+	// Self is the archive owner shown as "you" while the token's owner is
+	// unknown; the form keeps them among the owners.
+	Self string
+}
+
+func emojiGlyph(name string, choices []pluginapi.Choice) string {
+	for _, c := range choices {
+		if c.ID == name && c.Glyph != "" {
+			return c.Glyph
+		}
+	}
+	return simpleTemplateFuncs()["emoji"].(func(string) string)(name)
+}
+
+func minutesOf(d time.Duration) string { return strconv.FormatFloat(d.Minutes(), 'f', -1, 64) }
+
+// sentence describes the workspace's rule in words.
+func (a *App) sentence(running *app.Running, dir ruleDirectory, access pluginapi.DeleteAccess) sentenceView {
+	ws := running.Entry.Workspace
+	platform := running.Entry.Plugin.Manifest().Name
+	names := map[string]string{}
+	for _, p := range dir.people {
+		names[p.ID] = personLabel(p.Label, p.ID)
+	}
+	installer, inferred := shownInstaller(ws, access)
+	if n := personLabel(access.Name, installer); n != "a member" && !inferred {
+		names[installer] = n
+	}
+	v := sentenceView{Verb: "react", Folder: ws.Storage, Platform: platform, Delete: deletesAny(ws), Older: deletesAny(ws) && !deleteOn(ws), Delay: delayLabel(minutesOf(ws.Workflow.Delete.Undo))}
+	switch {
+	case ws.Trigger.Who != "owner":
+		v.Who, v.Verb, v.Anyone = "anyone", "reacts", true
+	default:
+		v.Who = "you"
+		if n := names[installer]; n != "" && n != "a member" && !inferred {
+			v.Who = "you (" + n + ")"
+		}
+		others := []string{}
+		for _, id := range ws.Trigger.Owners {
+			if id != installer {
+				n := names[id]
+				if n == "" {
+					n = "a member"
+				}
+				others = append(others, n)
+			}
+		}
+		if len(others) > 0 {
+			v.Who = "you and " + strings.Join(others, ", ")
+		}
+	}
+	emojis := []string{}
+	for _, r := range ws.Trigger.Reactions {
+		emojis = append(emojis, emojiGlyph(r, dir.reactions))
+	}
+	sep := " or "
+	if !core.MatchAny(ws.Trigger) {
+		sep = " and "
+	}
+	v.Emoji = strings.Join(emojis, sep)
+	if ws.AutoChannels {
+		v.Channels = "all channels ChatKeeper is in"
+	} else {
+		labels := map[string]string{}
+		for _, c := range dir.channels {
+			labels[c.ID] = strings.SplitN(c.Label, " ", 2)[0]
+		}
+		list := []string{}
+		for _, id := range ws.Channels {
+			l := channelLabel(running, id)
+			if l == "a channel" && strings.HasPrefix(labels[id], "#") {
+				l = labels[id]
+			}
+			list = append(list, l)
+		}
+		v.Channels = strings.Join(list, ", ")
+		if v.Channels == "" {
+			v.Channels = "no channels"
+		}
+	}
+	return v
+}
+
+var legacyNames = map[string]string{"wastebasket": "🗑️", "white_check_mark": "✅"}
+
+// legacySettings lists what a configuration sets that the sentence cannot
+// say, in words, for More options.
+func legacySettings(ws pluginapi.Workspace) []string {
+	out := []string{}
+	if !ws.Builtin() {
+		out = append(out, "Steps run from the platform's own automation tool (see Settings > Integrations).")
+	}
+	if len(ws.Trigger.Reactions) > 1 {
+		out = append(out, "Several reactions save a thread ("+colonList(ws.Trigger.Reactions)+").")
+	}
+	if !ws.Cleanup.Enabled {
+		return out
+	}
+	ap := ws.CleanupApproval()
+	if len(ap.Reactions) > 0 && !slices.Equal(ap.Reactions, ws.Trigger.Reactions) {
+		out = append(out, "A separate reaction deletes a thread ("+colonList(ap.Reactions)+").")
+	}
+	if ws.Cleanup.MinAge > 0 {
+		out = append(out, "Threads wait "+core.Plural(int(ws.Cleanup.MinAge.Round(time.Hour)/time.Hour), "hour", "hours")+" before they can be deleted.")
+	}
+	if ws.Cleanup.Scope == "messages" {
+		out = append(out, "Single messages are deleted instead of whole threads.")
+	}
+	if ws.Cleanup.Every > 0 {
+		out = append(out, "A batch delete runs every "+core.Every(ws.Cleanup.Every)+".")
+	}
+	return out
+}
+
+// legacySummary is the short form for the dashboard's problem card.
+func legacySummary(ws pluginapi.Workspace) string {
+	parts := []string{}
+	ap := ws.CleanupApproval()
+	if len(ap.Reactions) > 0 && !slices.Equal(ap.Reactions, ws.Trigger.Reactions) {
+		glyph := legacyNames[ap.Reactions[0]]
+		if glyph == "" {
+			glyph = ":" + ap.Reactions[0] + ":"
+		}
+		parts = append(parts, "separate "+glyph+" reaction")
+	}
+	if ws.Cleanup.MinAge > 0 {
+		parts = append(parts, strconv.Itoa(int(ws.Cleanup.MinAge.Round(time.Hour)/time.Hour))+"-hour wait")
+	}
+	if ws.Cleanup.Every > 0 {
+		parts = append(parts, "batch deletes")
+	}
+	if ws.Cleanup.Scope == "messages" {
+		parts = append(parts, "single messages")
+	}
+	if len(parts) == 0 {
+		parts = append(parts, "settings the rule cannot show")
+	}
+	return strings.Join(parts, ", ")
+}
+
+func (a *App) pickWorkspace(w http.ResponseWriter, r *http.Request) *app.Running {
+	id := r.FormValue("workspace")
+	list := a.Manager.List()
+	if id == "" && len(list) > 0 {
+		sort.Slice(list, func(i, j int) bool { return list[i].Entry.Workspace.ID < list[j].Entry.Workspace.ID })
+		id = list[0].Entry.Workspace.ID
+	}
+	running := a.running(id)
+	if running == nil {
+		http.Redirect(w, r, "/", http.StatusSeeOther)
+	}
+	return running
+}
+
+// back returns to the page the form was on: the dashboard or Rules.
+func back(r *http.Request, workspace string) string {
+	if u, e := url.Parse(r.Referer()); e == nil && strings.HasPrefix(u.Path, "/rules") {
+		return "/rules?" + url.Values{"workspace": {workspace}}.Encode()
+	}
+	return "/#workspace-" + workspace
+}
+
+// rules serves /rules and its actions.
+func (a *App) rules(w http.ResponseWriter, r *http.Request, csrf string) {
+	if r.Method != "GET" && r.Method != "HEAD" && r.Method != "POST" {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	running := a.pickWorkspace(w, r)
+	if running == nil {
+		return
+	}
+	ws := running.Entry.Workspace
+	switch r.URL.Path {
+	case "/rules/run", "/rules/brake", "/rules/join":
+		if r.Method != "POST" {
+			http.Redirect(w, r, "/rules?"+url.Values{"workspace": {ws.ID}}.Encode(), http.StatusSeeOther)
+			return
+		}
+		a.ruleAction(w, r, running)
+		return
+	case "/rules", "/rules/":
+	default:
+		http.NotFound(w, r)
+		return
+	}
+	ctx := context.WithoutCancel(r.Context())
+	notice, problem, confirm := "", "", ""
+	if r.Method == "POST" {
+		notice, problem, confirm = a.applyRule(ctx, ws.ID, r.PostForm)
+		if updated := a.running(ws.ID); updated != nil {
+			running = updated
+		}
+	}
+	v := a.rulesView(ctx, running, csrf)
+	v.Notice, v.Error = notice, problem
+	if confirm != "" {
+		// Show the choice waiting for its confirmation.
+		v.ConfirmOwners, v.WhoMode = confirm, r.PostForm.Get("who")
+		for i := range v.People {
+			v.People[i].Selected = slices.Contains(r.PostForm["owners"], v.People[i].ID)
+		}
+		v.Open = "who"
+	}
+	if j := r.FormValue("join"); j != "" && r.Method == "GET" {
+		for _, id := range running.Entry.Workspace.Channels {
+			if id == j {
+				c := ruleChoice{ID: id, Label: channelLabel(running, id)}
+				for _, ch := range v.Channels {
+					if ch.ID == id {
+						c.Label, c.Private = ch.Label, ch.Private
+					}
+				}
+				if c.Label == "a channel" {
+					c.Label = "this channel"
+				}
+				v.Join = &c
+			}
+		}
+	}
+	if v.Open == "" {
+		v.Open = r.FormValue("open")
+	}
+	a.render(w, page{Simple: true, Title: "Rules", Kind: "rules", CSRF: csrf, Rules: v, Platform: v.Platform})
+}
+
+func (a *App) rulesView(ctx context.Context, running *app.Running, csrf string) *rulesView {
+	entry := running.Entry
+	ws := entry.Workspace
+	manifest := entry.Plugin.Manifest()
+	dir := a.directory(ctx, entry, directoryAge)
+	p := a.probe(running)
+	v := &rulesView{Workspace: ws.ID, CSRF: csrf, Platform: manifest.Name, Managed: !config.Writable(a.opts.Config)}
+	v.Sentence = a.sentence(running, dir, p.access)
+	installer, inferred := shownInstaller(ws, p.access)
+	v.Installer = "you"
+	if inferred {
+		// Not listed as another person, but still sent, so a save made
+		// before the token's owner is known keeps them.
+		v.Self = installer
+	}
+	deletes := deleters(ws)
+	for _, person := range dir.people {
+		if person.ID == installer {
+			continue
+		}
+		c := ruleChoice{ID: person.ID, Label: personLabel(person.Label, person.ID), Selected: slices.Contains(ws.Trigger.Owners, person.ID)}
+		v.People = append(v.People, c)
+		if deletesAny(ws) && slices.Contains(deletes, person.ID) {
+			v.OwnerNotes = append(v.OwnerNotes, c.Label)
+		}
+	}
+	// Owners already configured stay listed even when the directory leaves
+	// them out (a bot, a removed account), so a save keeps them until
+	// someone unticks them.
+	for _, id := range append(slices.Clone(ws.Trigger.Owners), deletes...) {
+		if id == installer || slices.ContainsFunc(v.People, func(c ruleChoice) bool { return c.ID == id }) {
+			continue
+		}
+		c := ruleChoice{ID: id, Label: id, Selected: slices.Contains(ws.Trigger.Owners, id)}
+		if len(dir.people) > 0 {
+			c.Label = id + " (not a person; untick to remove)"
+		}
+		v.People = append(v.People, c)
+		if deletesAny(ws) && slices.Contains(deletes, id) {
+			v.OwnerNotes = append(v.OwnerNotes, id)
+		}
+	}
+	switch {
+	case ws.Trigger.Who != "owner":
+		v.WhoMode = "any"
+	case len(ws.Trigger.Owners) > 1:
+		v.WhoMode = "people"
+	default:
+		v.WhoMode = "owner"
+	}
+	if len(ws.Trigger.Reactions) > 0 {
+		v.Emoji = ws.Trigger.Reactions[0]
+	}
+	seen := map[string]bool{}
+	addReaction := func(c pluginapi.Choice) {
+		if seen[c.ID] || c.ID == "" || c.ID == ws.Workflow.Notify.Reaction || c.ID == ws.Workflow.Delete.Marker {
+			return
+		}
+		seen[c.ID] = true
+		v.Reactions = append(v.Reactions, ruleChoice{ID: c.ID, Label: c.Label, Glyph: emojiGlyph(c.ID, dir.reactions), Selected: c.ID == v.Emoji})
+	}
+	addReaction(pluginapi.Choice{ID: v.Emoji})
+	addReaction(pluginapi.Choice{ID: manifest.Defaults.Trigger})
+	for _, c := range dir.reactions {
+		if len(v.Reactions) >= 48 {
+			break
+		}
+		if c.Glyph != "" {
+			addReaction(c)
+		}
+	}
+	v.ChannelMode = "pick"
+	if ws.AutoChannels {
+		v.ChannelMode = "auto"
+	}
+	listed := map[string]bool{}
+	for _, c := range dir.channels {
+		listed[c.ID] = true
+		label := strings.SplitN(c.Label, " ", 2)[0]
+		rc := ruleChoice{ID: c.ID, Label: label, Member: c.Group == "member", Private: c.Group == "private"}
+		rc.Joinable = c.Group == "public"
+		if ws.AutoChannels {
+			rc.Selected = rc.Member
+		} else {
+			rc.Selected = slices.Contains(ws.Channels, c.ID)
+		}
+		v.Channels = append(v.Channels, rc)
+	}
+	for _, id := range ws.Channels {
+		if !listed[id] {
+			label := channelLabel(running, id)
+			if label == "a channel" {
+				label = "a private channel"
+			}
+			v.Channels = append(v.Channels, ruleChoice{ID: id, Label: label, Selected: true, Member: true})
+		}
+	}
+	v.Minutes = minutesOf(ws.Workflow.Delete.Undo)
+	if ws.Workflow.Delete.Undo == 0 && !ws.Workflow.Delete.Enabled {
+		v.Minutes = "1"
+	}
+	v.Delete, v.Builder = deletesAny(ws), builderSteps(ws)
+	v.TokenURL = connectURL(ws.ID)
+	switch {
+	case !p.done:
+		v.CanDelete = p.hasToken || ws.Cleanup.TokenEnv != ""
+	case p.access.Level == "own":
+		v.CanDelete = true
+		v.AccessNote = "You're not a " + manifest.Name + " admin, so " + manifest.Name + " only lets ChatKeeper delete your own messages. Threads with other people's messages are saved and stay in " + manifest.Name + "."
+	case p.access.Level == "all":
+		v.CanDelete = true
+	}
+	wf := ws.Workflow
+	v.SaveFile, v.SaveFolder, v.ExportDir = wf.SaveFile.Enabled, wf.SaveFile.Folder, a.exportDir(ws)
+	v.Notify = wf.Notify.Enabled
+	v.NotifyEmoji = emojiGlyph(firstNonEmpty(wf.Notify.Reaction, manifest.Defaults.Notify), dir.reactions)
+	v.Marker = wf.Delete.Marker != ""
+	v.MarkerEmoji = emojiGlyph(firstNonEmpty(wf.Delete.Marker, manifest.Defaults.Marker), dir.reactions)
+	v.Legacy = legacySettings(ws)
+	v.Recent = a.recentRows(ctx, running, 20)
+	for _, other := range a.Manager.List() {
+		if other.Entry.Workspace.ID != ws.ID {
+			v.Others = append(v.Others, other.Entry.Workspace.ID)
+		}
+	}
+	sort.Strings(v.Others)
+	return v
+}
+
+// builderSteps reports whether the workspace's steps run from the
+// platform's automation tool instead of the rule.
+func builderSteps(ws pluginapi.Workspace) bool { return !ws.Builtin() && ws.WorkflowSteps }
+
+// personName is how the who control names a person.
+func personName(people []pluginapi.Choice, id string) string {
+	for _, p := range people {
+		if p.ID == id {
+			return personLabel(p.Label, id)
+		}
+	}
+	return "a member"
+}
+
+// andList joins names as "Ana", "Ana and Cat", "Ana, Ben and Cat".
+func andList(names []string) string {
+	if len(names) < 2 {
+		return strings.Join(names, "")
+	}
+	return strings.Join(names[:len(names)-1], ", ") + " and " + names[len(names)-1]
+}
+
+func firstNonEmpty(s ...string) string {
+	for _, v := range s {
+		if v != "" {
+			return v
+		}
+	}
+	return ""
+}
+
+func mapIn(m map[string]any, key string) map[string]any {
+	v, _ := m[key].(map[string]any)
+	if v == nil {
+		v = map[string]any{}
+		m[key] = v
+	}
+	return v
+}
