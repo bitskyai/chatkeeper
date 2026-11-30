@@ -94,18 +94,18 @@ func WorkflowManifest(actions []pluginapi.ActionSpec) string {
 	return b.String()
 }
 
-const workflowInstructions = `1. In ChatKeeper, turn on Workflow steps below and keep ChatKeeper running: steps run on this computer or server over Socket Mode, so the app-level token (xapp-) is required.
-2. Open your Slack app (Your apps > ChatKeeper) > App Manifest, replace it with the manifest below, and Save Changes. It adds the steps, the function_executed event, Interactivity (for the confirmation buttons), function_runtime: remote and org_deploy_enabled: true.
-3. If Slack asks, reinstall the app (Install App > Reinstall to Workspace > Allow).
-4. In Slack open Tools > Workflows > New workflow > Build Workflow. Choose a start event, for example "When an emoji reaction is used", pick the emoji and channel.
-5. Add a ChatKeeper step (search "ChatKeeper" under Steps from apps). Set Message link to the trigger's message link and Person running the workflow to the person who reacted: ChatKeeper sends them a Confirm button before it shares or deletes anything.
-6. Chain more steps: every ChatKeeper output (Thread JSON, Thread Markdown, Title, Thread link, Message count, Archive link...) is a variable the next steps can insert, for example Google Sheets "Add a spreadsheet row", "Send a message", or Delete thread from Slack.
-7. Publish. React in that channel to test; the workflow's activity shows each step's result.`
+const workflowInstructions = `1. In ChatKeeper open Settings > Slack Workflow Builder. It says what is still missing: a paid Slack plan, the App-Level Token, or the steps in your Slack app.
+2. Click Update the app in Slack. Open App Manifest, add the lines ChatKeeper shows (or replace everything with its version) and click Save Changes. Then Install App > Reinstall to your workspace > Allow.
+3. Back in ChatKeeper click "I saved the changes and reinstalled". The card says Almost ready and ChatKeeper starts running steps.
+4. In Slack open Tools > Workflows > New > Build Workflow. Choose a start event, for example "When an emoji reaction is used", and pick the emoji and channel.
+5. Add a ChatKeeper step (search "ChatKeeper" under Steps from apps). Set Message link to {} Insert a variable > Link to message, and Person running the workflow to the person who reacted: ChatKeeper sends them a Confirm button before it shares or deletes anything.
+6. Publish and run it once. The first run is ChatKeeper's proof that the steps work: the card says Ready.
+7. Chain more steps: every ChatKeeper output (Thread JSON, Thread Markdown, Title, Thread link, Message count, Archive link...) is a variable the next steps can insert.`
 
-const workflowRequirements = `Custom workflow steps need a paid Slack plan (they cannot be developed or used on the Free plan); on Enterprise Grid the app must be installed at the organization level. Steps only run while ChatKeeper is running and connected: Slack waits for a result and a step's token expires after 15 minutes, so run the workflow again if ChatKeeper was offline.
+const workflowRequirements = `Workflow Builder steps need a paid Slack plan; on Enterprise Grid the app must be installed at the organization level. Steps run on this computer or server, so they only run while ChatKeeper is running and connected: Slack waits for a result and a step's token expires after 15 minutes, so run the workflow again if ChatKeeper was offline.
 Text outputs are capped at 39,000 bytes so they fit in a Slack message; for longer threads, later messages are left out, Truncated is true, and the Full JSON link (or Save thread file) has everything.
-Slack does not tell a step who ran the workflow (the Person input is whatever the workflow's builder chose), and guests can run workflows too. So ChatKeeper never trusts the Person alone: every step sends that person a direct message with a Confirm button and runs only when they click it within 10 minutes and are a member of the thread's channel, public or private. One click also approves that workflow run's other ChatKeeper steps in the same channel for 24 hours; Delete thread from Slack always asks again. Search only returns channels the confirming person is a member of. Waiting confirmations survive a ChatKeeper restart; their step tokens are kept encrypted in the credential store, never in the state folder, and removed once the step finishes.
-Delete thread from Slack also keeps every cleanup safety check: cleanup must be on, the thread must already be archived and complete, and the archived root must carry that owner's delete-approval reaction (make the workflow's emoji your delete-approval reaction).`
+Slack does not tell a step who ran the workflow (the Person input is whatever the workflow's builder chose), and guests can run workflows too. So ChatKeeper never trusts the Person alone: every step sends that person a direct message with a Confirm button and runs only when they click it within 10 minutes and are a member of the thread's channel, public or private. One click also approves that workflow run's other ChatKeeper steps in the same channel for 24 hours; Delete thread from Slack always asks again. Search only returns channels the confirming person is a member of. Waiting confirmations survive a ChatKeeper restart.
+Delete thread from Slack keeps every safety check of the built-in workflow: Delete must be on in Workflow, the thread must already be saved and complete, and the saved first message must carry the reaction of someone who may delete (make the workflow's emoji your workflow's emoji).`
 
 // ActionSetup implements pluginapi.ActionSetup.
 func (Plugin) ActionSetup(actions []pluginapi.ActionSpec) pluginapi.ActionGuide {
@@ -121,6 +121,7 @@ func (Plugin) ActionSetup(actions []pluginapi.ActionSpec) pluginapi.ActionGuide 
 		Manifest:     WorkflowManifest(actions),
 		Help:         workflowHelp,
 		Links: []pluginapi.Link{
+			{Label: "What each step takes and gives back", URL: "https://github.com/bitskyai/chatkeeper/blob/main/docs/slack-workflow-steps.md"},
 			{Label: "Your Slack apps", URL: "https://api.slack.com/apps"},
 			{Label: "Slack: custom workflow steps", URL: "https://docs.slack.dev/workflows/workflow-steps"},
 			{Label: "Google Sheets for Workflow Builder", URL: "https://slack.com/apps/A01AWGA48G6-google-sheets-for-workflow-builder"},
@@ -279,8 +280,13 @@ func (s *Session) parseStep(raw pluginapi.Message) (stepEvent, string, bool) {
 	return ev, token, true
 }
 
-// messageLinkFix is the exact fix for a step without a usable message link.
-const messageLinkFix = "In Workflow Builder, edit this step and set Message link to {} Insert a variable > Link to message"
+// messageLinkFix is the exact fix for a step without a usable message link;
+// noMessageLink is the whole sentence, shown in Slack and on the card.
+const (
+	messageLinkFix = "In Slack, edit the step → Message link → {} Insert a variable → Link to message."
+	noMessageLink  = "The step has no message link. " + messageLinkFix
+	badMessageLink = "The step's message link is not a Slack message link. " + messageLinkFix
+)
 
 // functionExecuted translates one step run and hands it to the host. It runs
 // on a step goroutine, never on the Socket Mode reader.
@@ -291,13 +297,17 @@ func (s *Session) functionExecuted(ctx context.Context, raw pluginapi.Message) {
 	}
 	s.initSteps()
 	complete := s.stepCompleter(ev.ExecutionID, token)
+	run := runtimeKey(s.client.token, s.appToken)
 	fail := func(message string) {
+		if strings.HasSuffix(message, messageLinkFix) {
+			stepFailures.Store(run, stepFailure{text: message, at: time.Now()})
+		}
 		c, cancel := context.WithTimeout(ctx, 10*time.Second)
 		defer cancel()
 		complete(c, pluginapi.ActionResult{}, errors.New(message))
 	}
 	if s.actions == nil {
-		fail("Workflow steps are turned off. In ChatKeeper, turn on Run workflow steps in Settings > Integrations.")
+		fail("Workflow steps are turned off. In ChatKeeper, open Settings and turn on Run workflow steps.")
 		return
 	}
 	known := false
@@ -323,14 +333,16 @@ func (s *Session) functionExecuted(ctx context.Context, raw pluginapi.Message) {
 		if link := str(ev.Inputs["message_link"]); link != "" {
 			var ok bool
 			if channel, ts, root, ok = threadFromLink(link); !ok {
-				fail("The message link is not a Slack message link. " + messageLinkFix)
+				fail(badMessageLink)
 				return
 			}
 		}
 		if !id(channel, "channel") || !id(ts, "ts") {
-			fail(messageLinkFix)
+			fail(noMessageLink)
 			return
 		}
+		// A run with a usable link: the card stops showing the last failure.
+		stepFailures.Store(run, stepFailure{at: time.Now()})
 		if root == "" {
 			var e error
 			// A deleted message has no thread to read; delete only acts on an
@@ -445,4 +457,293 @@ func number(v any) int {
 		}
 	}
 	return 0
+}
+
+// The Workflow Builder card (design 2.6). A paid plan and an App-Level Token
+// do not make the steps usable: the Slack app must carry them, and Slack has
+// no API that says it does. So ChatKeeper keeps two facts per workspace: that
+// the person finished the update panel for the current step list, and that a
+// function_executed event arrived since. Slack sends that event only to an
+// app whose function is used as a step, so the first one is the proof.
+
+// Card states, in Capability.Key.
+const (
+	stepsNotAvailable = "not_available"
+	stepsPlanUnknown  = "plan_unknown"
+	stepsNeedToken    = "needs_token"
+	stepsNotConnected = "not_connected"
+	stepsAdd          = "add_steps"
+	stepsAlmost       = "almost_ready"
+	stepsReady        = "ready"
+)
+
+// factSteps is where the two facts are kept (Env.Facts). It is not read
+// from Slack, so the refresher never touches it.
+const (
+	factSteps    pluginapi.FactKind = "steps"
+	stepsVersion                    = 1
+)
+
+// stepsQuiet is how long "Almost ready" waits for a first run before it
+// says what to check.
+const stepsQuiet = 10 * time.Minute
+
+type stepsRecord struct {
+	// App is the Slack app the facts are about.
+	App string `json:"app,omitempty"`
+	// Added is the fingerprint of the step list the person added to the
+	// app, Lines that list, AddedAt when they said so.
+	Added   string    `json:"added,omitempty"`
+	Lines   []string  `json:"lines,omitempty"`
+	AddedAt time.Time `json:"added_at"`
+	// Ran is the fingerprint of the step list a run arrived for, and
+	// RanWith a digest naming the tokens it arrived with: new tokens have
+	// to show their own first run.
+	Ran     string `json:"ran,omitempty"`
+	RanWith string `json:"ran_with,omitempty"`
+	// Failure is the last run's message-link problem, in words.
+	Failure   string    `json:"failure,omitempty"`
+	FailureAt time.Time `json:"failure_at"`
+}
+
+type stepFailure struct {
+	text string
+	at   time.Time
+}
+
+var (
+	// stepFailures is the last message-link result per running connection.
+	stepFailures sync.Map // credential pair -> stepFailure
+	stepsMu      sync.Mutex
+)
+
+// stepsKey is where a workspace's record is kept. It is not the workspace's
+// own id: what is kept under that is dropped whenever a token or the
+// channels change, and the app's steps do not change with them.
+func stepsKey(ws pluginapi.Workspace) string { return "~steps:" + ws.ID }
+
+// stepsNow is the step list this version of ChatKeeper needs in the app:
+// the lines the steps manifest has and the plain one lacks.
+var stepsNow = func() []string { return stepLines(AppManifest, WorkflowManifest(pluginapi.Actions())) }
+
+func stepsPrint(lines []string) string { return sha([]byte(strings.Join(lines, "\n"))) }
+
+func init() {
+	stepsState = func(ws pluginapi.Workspace, env pluginapi.Env) (added, ran bool) {
+		rec, now := stepsOf(ws, env)
+		// "Ready" on Home needs the open connection too (design 1.1).
+		return rec.Added == now, rec.Ran == now && liveConnected(env)
+	}
+}
+
+func appOf(ws pluginapi.Workspace) string {
+	_, app := stateIDs(settingsState(ws))
+	return app
+}
+
+func stepsStore(env pluginapi.Env) pluginapi.FactStore {
+	if env.Facts != nil {
+		return env.Facts
+	}
+	return ownFacts
+}
+
+func saveSteps(ws pluginapi.Workspace, env pluginapi.Env, rec stepsRecord) error {
+	if ws.ID == "" {
+		return nil
+	}
+	data, e := json.Marshal(rec)
+	if e != nil {
+		return e
+	}
+	return stepsStore(env).Put(pluginapi.FactRecord{Workspace: stepsKey(ws), Kind: factSteps, Version: stepsVersion, Data: data, FetchedAt: time.Now()})
+}
+
+// stepsOf is what is known about the workspace's steps, with what the
+// running connection saw since folded in, and the current fingerprint.
+func stepsOf(ws pluginapi.Workspace, env pluginapi.Env) (stepsRecord, string) {
+	lines := stepsNow()
+	now := stepsPrint(lines)
+	if ws.ID == "" {
+		return stepsRecord{}, now
+	}
+	stepsMu.Lock()
+	defer stepsMu.Unlock()
+	var rec stepsRecord
+	stored, found := stepsStore(env).Get(stepsKey(ws), factSteps)
+	changed := false
+	if !found || stored.Version != stepsVersion || json.Unmarshal(stored.Data, &rec) != nil {
+		rec = stepsRecord{}
+	}
+	if app := appOf(ws); app != "" && rec.App != "" && rec.App != app {
+		// Another Slack app: nothing is known about its steps.
+		rec, changed = stepsRecord{}, true
+	}
+	key := runtimeKey(env.Credentials["bot_token"], env.Credentials["app_token"])
+	// A list that differs only in what was taken away needs no update.
+	if rec.Added != "" && rec.Added != now && len(changedStepLines(rec.Lines, lines)) == 0 {
+		if rec.Ran == rec.Added {
+			rec.Ran = now
+		}
+		rec.Added, rec.Lines, changed = now, lines, true
+	}
+	// A run proves the steps for the list the person added. With nothing
+	// recorded (an app set up by hand before this card) it proves them too.
+	with := sha([]byte("steps\x00" + key))
+	if rec.Ran != "" && rec.RanWith != with {
+		rec.Ran, rec.RanWith, changed = "", "", true
+	}
+	if _, ran := executedSteps.Load(key); ran && rec.Ran != now && (rec.Added == now || rec.Added == "") {
+		if rec.Added == "" {
+			rec.Added, rec.Lines, rec.AddedAt = now, lines, time.Now()
+		}
+		rec.Ran, rec.RanWith, changed = now, with, true
+	}
+	if v, ok := stepFailures.Load(key); ok {
+		if f := v.(stepFailure); f.at.After(rec.FailureAt) {
+			rec.Failure, rec.FailureAt, changed = f.text, f.at, true
+		}
+	}
+	if changed {
+		if rec.App == "" {
+			rec.App = appOf(ws)
+		}
+		_ = saveSteps(ws, env, rec)
+	}
+	return rec, now
+}
+
+// changedStepLines are the lines of now that an app holding old lacks: a
+// whole step when anything in it changed, single lines elsewhere. With no
+// old list it is all of now.
+func changedStepLines(old, now []string) []string {
+	if len(old) == 0 {
+		return now
+	}
+	blocks := func(lines []string) (plain map[string]bool, steps map[string]string, order []string) {
+		plain, steps = map[string]bool{}, map[string]string{}
+		name, inSteps := "", false
+		for _, l := range lines {
+			switch {
+			case strings.HasPrefix(l, "# "):
+				inSteps, name = false, ""
+			case l == "functions:":
+				inSteps = true
+			case inSteps && strings.HasPrefix(l, "  ") && !strings.HasPrefix(l, "   "):
+				name = l
+				order = append(order, name)
+				steps[name] = l + "\n"
+			case inSteps && name != "":
+				steps[name] += l + "\n"
+			default:
+				plain[l] = true
+			}
+		}
+		return plain, steps, order
+	}
+	had, hadSteps, _ := blocks(old)
+	_, steps, order := blocks(now)
+	var out, pending []string
+	inSteps := false
+	for _, l := range now {
+		switch {
+		case strings.HasPrefix(l, "# "):
+			pending, inSteps = []string{l}, false
+		case l == "functions:":
+			inSteps = true
+		case inSteps:
+		case !had[l]:
+			out = append(append(out, pending...), l)
+			pending = nil
+		}
+	}
+	said := false
+	for _, name := range order {
+		if hadSteps[name] == steps[name] {
+			continue
+		}
+		if !said {
+			out, said = append(out, "# Under functions, add or replace:"), true
+		}
+		out = append(out, strings.Split(strings.TrimSuffix(steps[name], "\n"), "\n")...)
+	}
+	return out
+}
+
+// StepsCard is the Workflow Builder card: its state (Key), the one sentence
+// and the one fix; the update panel for the states that need the app
+// changed; and a note about the last run, when there is one. It reads what
+// is stored and never calls Slack beyond what AppUpdate does.
+func (p Plugin) StepsCard(ctx context.Context, ws pluginapi.Workspace, env pluginapi.Env) (card pluginapi.Capability, update pluginapi.AppUpdate, note string) {
+	q := url.Values{"workspace": {ws.ID}}
+	addApp := "/settings/connect?" + url.Values{"workspace": {ws.ID}, "step": {"app_token"}}.Encode()
+	snap := snapshotOf(ws, env)
+	plan := snap.plan()
+	rec, now := stepsOf(ws, env)
+	var read planFact
+	switch {
+	case !snap.load(pluginapi.FactPlan, &read):
+		return pluginapi.Capability{Key: stepsPlanUnknown, State: pluginapi.CapabilityUnknown, Why: "ChatKeeper is still reading your Slack plan. Look again in a moment."}, update, ""
+	case plan.State == pluginapi.PlanFree:
+		return pluginapi.Capability{Key: stepsNotAvailable, State: pluginapi.CapabilityUnavailable, Why: "Workflow Builder steps need a paid Slack plan. Your workspace is on Free. The built-in workflow does the same job.", FixLabel: "Open Workflow", FixURL: "/workflow?" + q.Encode()}, update, ""
+	case plan.State == pluginapi.PlanUnknown && asksForPlan():
+		return pluginapi.Capability{Key: stepsPlanUnknown, State: pluginapi.CapabilityUnknown, Why: "ChatKeeper can't see your Slack plan, so it can't tell whether steps will work.", FixLabel: "Update the app in Slack"}, p.AppUpdate(ctx, ws, env, []string{pluginapi.WantPlan}), ""
+	case !validToken(env.Credentials["app_token"], "xapp-"):
+		return pluginapi.Capability{Key: stepsNeedToken, State: pluginapi.CapabilityUnavailable, Why: "Workflow Builder steps need the App-Level Token.", FixLabel: "Add it", FixURL: addApp}, update, ""
+	case !liveConnected(env):
+		return pluginapi.Capability{Key: stepsNotConnected, State: pluginapi.CapabilityUnavailable, Why: "Workflow Builder steps arrive over the live connection to Slack, and it is not open right now. ChatKeeper keeps trying.", FixLabel: "Check the App-Level Token", FixURL: addApp}, update, ""
+	}
+	want := []string{pluginapi.WantSteps}
+	if asksForPlan() {
+		want = append(want, pluginapi.WantPlan)
+	}
+	update = p.AppUpdate(ctx, ws, env, want)
+	if rec.Added != now {
+		card = pluginapi.Capability{Key: stepsAdd, State: pluginapi.CapabilityLimited, Why: "Your Slack app doesn't have ChatKeeper's steps yet.", FixLabel: "Update the app in Slack"}
+		if rec.Added != "" {
+			// Only what this version changed; scope lines stay in front.
+			all := stepsNow()
+			if n := len(update.Lines) - len(all); n >= 0 {
+				update.Lines = append(update.Lines[:n:n], changedStepLines(rec.Lines, all)...)
+			}
+			card.Why = "This version of ChatKeeper changed its steps. Your Slack app still has the old ones."
+		}
+		return card, update, ""
+	}
+	team, _ := stateIDs(settingsState(ws))
+	builder := "https://slack.com/help/articles/17542172840595"
+	if id(team, "team") {
+		builder = "https://app.slack.com/workflow-builder/" + team
+	}
+	if rec.Failure != "" {
+		note = "Last run failed: " + strings.ToLower(rec.Failure[:1]) + rec.Failure[1:]
+	}
+	if rec.Ran != now {
+		if note == "" && time.Since(rec.AddedAt) > stepsQuiet {
+			note = "Nothing arrived yet. In Slack, check that the step is from ChatKeeper and the workflow is published."
+		}
+		return pluginapi.Capability{Key: stepsAlmost, State: pluginapi.CapabilityLimited, Why: "Almost ready. Add a ChatKeeper step to a workflow in Slack and run it once; ChatKeeper will confirm here.", FixLabel: "Open Workflow Builder", FixURL: builder}, update, note
+	}
+	return pluginapi.Capability{Key: stepsReady, State: pluginapi.CapabilityOK, Why: "Use ChatKeeper as steps inside your own Slack workflows.", FixLabel: "Open Workflow Builder", FixURL: builder}, update, note
+}
+
+func settingsState(ws pluginapi.Workspace) pluginapi.SetupState {
+	st := pluginapi.SetupState{}
+	_ = json.Unmarshal(ws.Settings, &st)
+	return st
+}
+
+// StepsAdded records that the person finished the update panel: the app now
+// carries the current step list. The first run is still to come.
+func (Plugin) StepsAdded(_ context.Context, ws pluginapi.Workspace, env pluginapi.Env) error {
+	rec, now := stepsOf(ws, env)
+	stepsMu.Lock()
+	defer stepsMu.Unlock()
+	if rec.Added != now {
+		rec.Ran = ""
+		// A run seen before the update says nothing about the new list.
+		executedSteps.Delete(runtimeKey(env.Credentials["bot_token"], env.Credentials["app_token"]))
+	}
+	rec.App, rec.Added, rec.Lines, rec.AddedAt = appOf(ws), now, stepsNow(), time.Now()
+	return saveSteps(ws, env, rec)
 }

@@ -378,6 +378,12 @@ func TestCapabilityReportPerPlan(t *testing.T) {
 			if c.app != "" {
 				env.Credentials["app_token"] = c.app
 			}
+			if c.steps {
+				// The person finished the update panel (the card, v2 PR 9).
+				if e := (Plugin{}).StepsAdded(context.Background(), ws, env); e != nil {
+					t.Fatal(e)
+				}
+			}
 			view(ws, env)
 			refreshing.settle()
 			facts := view(ws, env)
