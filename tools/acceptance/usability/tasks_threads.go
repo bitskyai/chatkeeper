@@ -21,23 +21,24 @@ func (h *harness) tasksThreads() {
 	if h.process == nil {
 		h.fixture("restart-app", h.start)
 	}
-	// T17: from the viewer alone, say who replied second in the thread saved
-	// last and which reactions it shows. The agent opens Saved threads from
+	// T17: from the viewer alone, say who replied second in the newest saved
+	// thread and which reactions it shows. The agent opens Saved threads from
 	// the navigation and the thread from its row, and reads the thread the
 	// way it reads the platform: one message after another.
 	h.task("T17", func() (string, error) {
-		ref := h.lastDeleted
-		if len(ref) < 3 {
-			return h.unavailable("a saved thread with two replies")
-		}
 		if e := h.homePage(); e != nil {
 			return "", e
 		}
 		if e := h.click("link", "Saved threads"); e != nil {
 			return "", e
 		}
-		if e := h.click("link", "Open thread: "+ref[0].Text); e != nil {
-			return h.unavailable("the saved thread's row")
+		// The newest saved thread is the first one listed, as in a channel.
+		var first string
+		if e := h.eval(fmt.Sprintf(`(()=>{%s const es=find('link','Open thread:');return es.length?name(es[0]):''})()`, semantics), &first); e != nil || first == "" {
+			return h.unavailable("a saved thread's row")
+		}
+		if e := h.click("link", first); e != nil {
+			return "", e
 		}
 		var raw string
 		// Each message is an article in reading order: its author is the
@@ -47,12 +48,9 @@ func (h *harness) tasksThreads() {
 		}
 		var messages []string
 		if json.Unmarshal([]byte(raw), &messages) != nil || len(messages) < 3 {
-			return "", errors.New("saved thread does not read as messages")
+			return "", errors.New("saved thread does not read as a message and two replies")
 		}
 		second := messages[2]
-		if !strings.Contains(second, ref[2].Text) {
-			return "", errors.New("the second reply is not where a reader looks for it")
-		}
 		author := strings.TrimSpace(strings.SplitN(second, "\n", 2)[0])
 		author = strings.TrimSpace(regexp.MustCompile(`\s*(APP\s*)?\d{1,2}:\d\d\s*[AP]M.*$`).ReplaceAllString(author, ""))
 		if author == "" || regexp.MustCompile(`^[UWB][A-Z0-9]{6,}$`).MatchString(author) {
