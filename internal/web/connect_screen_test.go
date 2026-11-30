@@ -19,6 +19,7 @@ import (
 	"github.com/zalando/go-keyring"
 )
 
+const allUserScopes = "chat:write,users:read,channels:history,groups:history"
 const allBotScopes = "channels:join,channels:history,channels:read,groups:history,groups:read,reactions:read,files:read,users:read,emoji:read,chat:write,reactions:write"
 
 // connectFixture opens the Connect screen of a fresh install against the
@@ -28,15 +29,23 @@ type connectFixture struct {
 	fake   *slacktest.Server
 	admin  bool
 	scopes string
+	// userScopes are what the fake says a User OAuth Token may do.
+	userScopes string
 	// refused is a token Slack no longer accepts.
 	refused string
 }
 
 func openConnect(t *testing.T) *connectFixture {
 	t.Helper()
+	return openConnectBehind(t, nil)
+}
+
+// openConnectBehind is openConnect with the app served through wrap.
+func openConnectBehind(t *testing.T, wrap func(http.Handler) http.Handler) *connectFixture {
+	t.Helper()
 	keyring.MockInit()
 	t.Setenv("HOME", t.TempDir())
-	f := &connectFixture{fake: slacktest.New(t), admin: true, scopes: allBotScopes}
+	f := &connectFixture{fake: slacktest.New(t), admin: true, scopes: allBotScopes, userScopes: allUserScopes}
 	f.fake.Overrides["auth.test"] = func(w http.ResponseWriter, r *http.Request) {
 		token := strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")
 		if token == f.refused {
@@ -44,7 +53,7 @@ func openConnect(t *testing.T) *connectFixture {
 			return
 		}
 		if strings.HasPrefix(token, "xoxp-") {
-			w.Header().Set("X-OAuth-Scopes", "chat:write,users:read,channels:history,groups:history")
+			w.Header().Set("X-OAuth-Scopes", f.userScopes)
 			fmt.Fprint(w, `{"ok":true,"team":"Fixture","team_id":"TFIXTURE","user_id":"UOWNER"}`)
 			return
 		}
@@ -59,7 +68,11 @@ func openConnect(t *testing.T) *connectFixture {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { a.Close() })
-	s := httptest.NewServer(a)
+	var h http.Handler = a
+	if wrap != nil {
+		h = wrap(a)
+	}
+	s := httptest.NewServer(h)
 	t.Cleanup(s.Close)
 	jar, _ := cookiejar.New(nil)
 	f.wizardClient = &wizardClient{t: t, base: s.URL, http: &http.Client{Jar: jar}}
@@ -163,8 +176,9 @@ func TestConnectPasteMovesTheTokenAndDeepLinks(t *testing.T) {
 		t.Fatalf("%+v", bot)
 	}
 	const base = "https://app.slack.com/app-settings/TFIXTURE/AFIXTURE/"
-	if bot.Link != base+"oauth" || got.field("cleanup_token").Link != base+"oauth" || got.field("app_token").Link != base+"general" {
-		t.Fatalf("links do not carry the app: %+v", got.Fields)
+	// The OAuth page is live gate G3: until it passes, the list of apps.
+	if bot.Link != "https://api.slack.com/apps" || got.field("cleanup_token").Link != "https://api.slack.com/apps" || got.field("app_token").Link != base+"general" {
+		t.Fatalf("links: %+v", got.Fields)
 	}
 	// No User OAuth Token yet: said in words, and Continue still works.
 	if user := got.field("cleanup_token"); user.State != "empty" || user.Text != "ChatKeeper can save threads but can't delete them: the User OAuth Token is missing." {
@@ -223,7 +237,7 @@ func TestConnectUpdatePanelAndCheckAgain(t *testing.T) {
 	f.scopes = strings.ReplaceAll(allBotScopes, ",reactions:write", "")
 	f.paste(url.Values{"token": {"xoxb-synthetic-panel"}})
 	report := f.paste(url.Values{"report": {"1"}, "refresh": {"1"}}).Report
-	for _, want := range []string{"Your app in Slack is missing something ChatKeeper asks for", "Update the ChatKeeper app", "Open App Manifest ↗", "Under oauth_config → scopes → bot, add:", "<code>      - reactions:write</code>", "Save Changes", "Open Install App ↗", "Check again", "Replace tokens", `href="https://app.slack.com/app-settings/TFIXTURE/AFIXTURE/app-manifest"`, `href="https://app.slack.com/app-settings/TFIXTURE/AFIXTURE/install-on-team"`} {
+	for _, want := range []string{"Your app in Slack is missing something ChatKeeper asks for", "Update the ChatKeeper app", "Open App Manifest ↗", "Under oauth_config → scopes → bot, add:", "<code>      - reactions:write</code>", "Save Changes", "Open Install App ↗", "Check again", "Replace tokens", `href="https://api.slack.com/apps"`} {
 		if !strings.Contains(report, want) {
 			t.Errorf("the panel lacks %q", want)
 		}
@@ -266,4 +280,118 @@ func TestConnectUpdatePanelAndCheckAgain(t *testing.T) {
 	if again := f.paste(url.Values{"report": {"1"}}).Report; strings.Contains(again, "Update the ChatKeeper app") {
 		t.Fatal("the panel stays after the app has everything")
 	}
+}
+
+// A User OAuth Token whose app lacks a permission is kept, pending: the
+// update panel lists exactly the line its app is missing, the token is not
+// one in use, and Check again takes it up once the app has the permission.
+func TestConnectKeepsAUserTokenWithMissingPermissionsPending(t *testing.T) {
+	f := openConnect(t)
+	f.userScopes = strings.ReplaceAll(allUserScopes, ",groups:history", "")
+	f.paste(url.Values{"token": {"xoxb-synthetic-pending"}})
+	got := f.paste(url.Values{"token": {"xoxp-synthetic-pending"}, "field": {"cleanup_token"}})
+	user := got.field("cleanup_token")
+	if user.State != "pending" || user.Hint != "xoxp-…ding" || user.Text != "This token can't delete yet: the Slack app is missing permissions. Update the app below, then click Check again." {
+		t.Fatalf("%+v", user)
+	}
+	if !got.Ready || got.Problem != user.Text || got.Identity != "" {
+		t.Fatalf("a pending token is not a working one, and does not stop Continue: %+v", got)
+	}
+	report := f.paste(url.Values{"report": {"1"}, "refresh": {"1"}}).Report
+	for _, want := range []string{"Your app in Slack is missing something ChatKeeper asks for", "Under oauth_config → scopes → user, add:", "<code>      - groups:history</code>"} {
+		if !strings.Contains(report, want) {
+			t.Errorf("the panel lacks %q:\n%s", want, report)
+		}
+	}
+	if n := strings.Count(report, `class="app-update-line"`); n != 1 {
+		t.Fatalf("the panel shows %d lines to add, want exactly the one that is missing:\n%s", n, report)
+	}
+	// Not in use: nothing here says the token can delete.
+	if strings.Contains(report, "You (Ana)") {
+		t.Fatalf("the report treats the pending token as working:\n%s", report)
+	}
+	// Showing the screen again keeps it, and asks Slack nothing.
+	calls := f.fake.Calls("auth.test")
+	if again := f.paste(nil).field("cleanup_token"); again.State != "pending" || again.Text != user.Text {
+		t.Fatalf("%+v", again)
+	}
+	if f.fake.Calls("auth.test") != calls {
+		t.Fatal("showing the fields again asked Slack")
+	}
+	check := func() (out struct {
+		Done     bool
+		Sentence string
+		Retoken  []string
+	}) {
+		t.Helper()
+		raw := f.do("POST", "/api/app-update/check", url.Values{"workspace": {"~setup"}})
+		if err := json.Unmarshal([]byte(raw), &out); err != nil {
+			t.Fatal(err, raw)
+		}
+		return out
+	}
+	// Still missing: still pending.
+	if got := check(); got.Done || got.Sentence != "Slack still doesn't list it. Did you click Save Changes before reinstalling?" || len(got.Retoken) != 0 {
+		t.Fatalf("%+v", got)
+	}
+	if again := f.paste(nil).field("cleanup_token"); again.State != "pending" {
+		t.Fatalf("%+v", again)
+	}
+	// The line was added and the app reinstalled: the token is taken up.
+	f.userScopes = allUserScopes
+	if got := check(); !got.Done || got.Sentence != "✓ The app has everything ChatKeeper asks for." {
+		t.Fatalf("%+v", got)
+	}
+	after := f.paste(url.Values{"report": {"1"}, "refresh": {"1"}})
+	if user := after.field("cleanup_token"); user.State != "ok" || user.Text != "✓ You (Ana) · admin" {
+		t.Fatalf("%+v", user)
+	}
+	if strings.Contains(after.Report, "Update the ChatKeeper app") {
+		t.Fatal("the panel stays after the app has everything")
+	}
+}
+
+// A pending token Slack refuses after the reinstall is dropped and asked for
+// again; one pasted over a pending token replaces it.
+func TestConnectPendingUserTokenRefusedOrReplaced(t *testing.T) {
+	f := openConnect(t)
+	f.userScopes = "chat:write,users:read"
+	f.paste(url.Values{"token": {"xoxb-synthetic-pending xoxp-synthetic-first"}})
+	if user := f.paste(nil).field("cleanup_token"); user.State != "pending" {
+		t.Fatalf("%+v", user)
+	}
+	f.refused = "xoxp-synthetic-first"
+	var out struct {
+		Sentence string
+		Retoken  []string
+	}
+	raw := f.do("POST", "/api/app-update/check", url.Values{"workspace": {"~setup"}})
+	if err := json.Unmarshal([]byte(raw), &out); err != nil || out.Sentence != "Slack issued a new token. Paste it here." || len(out.Retoken) != 1 || out.Retoken[0] != "cleanup_token" {
+		t.Fatal(err, raw)
+	}
+	if user := f.paste(nil).field("cleanup_token"); user.State != "problem" || user.Hint != "" {
+		t.Fatalf("a refused token is still kept: %+v", user)
+	}
+	if report := f.paste(url.Values{"report": {"1"}}).Report; strings.Contains(report, "scopes → user") {
+		t.Fatalf("the panel still reads the dropped token:\n%s", report)
+	}
+	f.userScopes = allUserScopes
+	if user := f.paste(url.Values{"token": {"xoxp-synthetic-second"}}).field("cleanup_token"); user.State != "ok" || user.Hint != "xoxp-…cond" {
+		t.Fatalf("%+v", user)
+	}
+	f.do("POST", "/setup/step", url.Values{"action": {"continue"}})
+	f.expect("Your rule", "Step 2 of 3")
+}
+
+// A pending token is not one in use: Continue checks the tokens in use, and
+// would stop on a User OAuth Token that cannot delete.
+func TestConnectContinuesWithoutThePendingToken(t *testing.T) {
+	f := openConnect(t)
+	f.userScopes = "chat:write"
+	f.paste(url.Values{"token": {"xoxb-synthetic-pending xoxp-synthetic-pending"}})
+	if user := f.paste(nil).field("cleanup_token"); user.State != "pending" {
+		t.Fatalf("%+v", user)
+	}
+	f.do("POST", "/setup/step", url.Values{"action": {"continue"}})
+	f.expect("Your rule", "Step 2 of 3")
 }

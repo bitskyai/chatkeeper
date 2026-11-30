@@ -59,6 +59,10 @@ const (
 	fieldEmpty   = "empty"
 	fieldWaiting = "waiting"
 	fieldProblem = "problem"
+	// fieldPending: the token is real but its app lacks permissions. It is
+	// kept apart from the tokens in use (wizard.Pending) so the update panel
+	// can say which lines are missing; nothing else is done with it.
+	fieldPending = "pending"
 )
 
 // connectField is one token field as the page shows it.
@@ -98,6 +102,7 @@ type slotData struct {
 	Identity string            `json:"identity"`
 	Note     string            `json:"note"`
 	Waiting  bool              `json:"waiting"`
+	Pending  bool              `json:"pending"`
 	Refused  bool              `json:"refused"`
 	Links    map[string]string `json:"links"`
 }
@@ -155,6 +160,8 @@ func (a *App) testSlot(ctx context.Context, step pluginapi.SetupStep, slot plugi
 		out.field.State, out.field.Text = fieldEmpty, text
 	case out.data.Waiting:
 		out.field.State, out.field.Text, out.field.Hint = fieldWaiting, text, maskToken(slot.Prefix, creds[slot.Key])
+	case out.data.Pending && text != "":
+		out.field.State, out.field.Text, out.field.Hint = fieldPending, text, maskToken(slot.Prefix, creds[slot.Key])
 	default:
 		out.field.State, out.field.Text = fieldProblem, text
 		if text == "" {
@@ -283,7 +290,7 @@ func (a *App) setupFields(ctx context.Context, z *wizard, step pluginapi.SetupSt
 	ready := true
 	for _, slot := range step.CredentialSlots {
 		f, ok := memo.fields[slot.Key]
-		if !ok || z.Credentials[slot.Key] == "" && f.State != fieldProblem {
+		if !ok || z.Credentials[slot.Key] == "" && z.Pending[slot.Key] == "" && f.State != fieldProblem {
 			f = a.testSlot(ctx, step, slot, z.Data, pluginapi.Credentials{}).field
 			switch {
 			case slot.Optional:
@@ -349,7 +356,9 @@ func (a *App) pasteTokens(w http.ResponseWriter, r *http.Request, z *wizard, ste
 		}
 	}
 	memo := z.memo()
+	// Pending tokens are checked again with the others, never used.
 	creds := maps.Clone(z.Credentials)
+	maps.Copy(creds, z.Pending)
 	maps.Copy(creds, pasted)
 	first := requiredSlot(step.CredentialSlots)
 	var keys []string
@@ -391,13 +400,24 @@ func (a *App) pasteTokens(w http.ResponseWriter, r *http.Request, z *wizard, ste
 			switch f.State {
 			case fieldOK, fieldWaiting:
 				z.Credentials[key] = creds[key]
+				delete(z.Pending, key)
 				if pasted[key] != "" {
 					delete(z.References, key)
 				}
+			case fieldPending:
+				// Kept for the update panel, which lists the permissions
+				// its app lacks. It is not one of the tokens in use.
+				if z.Pending == nil {
+					z.Pending = pluginapi.Credentials{}
+				}
+				z.Pending[key] = creds[key]
+				delete(z.Credentials, key)
+				delete(z.References, key)
 			default:
 				// A token that did not pass is not kept; one from the
 				// environment can be replaced for this setup.
 				delete(z.Credentials, key)
+				delete(z.Pending, key)
 				delete(z.References, key)
 			}
 			if key != first {
@@ -497,7 +517,7 @@ func (a *App) buildReport(ctx context.Context, platform string, src factSource, 
 		rep.Plan, rep.Capabilities = got.Plan, got.Capabilities
 	}
 	if up != nil {
-		rep.Update, rep.PlanHidden = appUpdateFor(ctx, up, src.ws, src.env, rep.Plan)
+		rep.Update, rep.PlanHidden = appUpdateFor(ctx, up, src.ws, src.updateEnv(), rep.Plan)
 	}
 	return rep
 }
@@ -548,15 +568,60 @@ func simpleConnectionResult(result pluginapi.StepResult) pluginapi.StepResult {
 
 // updateTarget finds what "Check again" is about: a saved workspace by its
 // id, or with setupWorkspace the one being connected in this session.
-func (a *App) updateTarget(r *http.Request, workspaceID string) (p pluginapi.Plugin, ws pluginapi.Workspace, env pluginapi.Env, reader pluginapi.FactReader, ok bool) {
+func (a *App) updateTarget(r *http.Request, workspaceID string) (p pluginapi.Plugin, src factSource, ok bool) {
 	src, found := a.factSourceOf(r, workspaceID)
 	if !found {
-		return nil, ws, env, nil, false
+		return nil, src, false
 	}
 	if p, ok = pluginapi.Lookup(src.ws.Platform); !ok {
-		return nil, ws, env, nil, false
+		return nil, src, false
 	}
-	return p, src.ws, src.env, src.reader, true
+	return p, src, true
+}
+
+// settlePending acts on what "Check again" found about a setup's pending
+// tokens: one that now passes joins the tokens in use, one the platform
+// refuses is dropped. It answers whether the tokens in use changed.
+func (a *App) settlePending(r *http.Request, src factSource, results map[string]slotCheck) bool {
+	if len(src.pending) == 0 {
+		return false
+	}
+	id, _ := a.session(r)
+	a.mu.Lock()
+	z := a.wizards[id]
+	a.mu.Unlock()
+	if z == nil {
+		return false
+	}
+	z.mu.Lock()
+	defer z.mu.Unlock()
+	if z.CredentialVersion != src.version {
+		return false
+	}
+	memo, changed := z.memo(), false
+	for key, token := range src.pending {
+		got, tested := results[key]
+		if !tested || z.Pending[key] != token {
+			continue
+		}
+		switch {
+		case got.field.State == fieldOK:
+			z.Credentials[key] = token
+			delete(z.Pending, key)
+			changed = true
+		case got.refused:
+			delete(z.Pending, key)
+		case got.field.State != fieldPending:
+			// Not answered this time (no connection): as it was.
+			continue
+		}
+		memo.fields[key] = got.field
+	}
+	if changed {
+		z.CredentialVersion++
+		memo.at = time.Now()
+	}
+	return changed
 }
 
 // appUpdateCheck is POST /api/app-update/check?workspace=&want=: "Check
@@ -575,12 +640,15 @@ func (a *App) appUpdateCheck(w http.ResponseWriter, r *http.Request) {
 	if id == "" {
 		id = setupWorkspace
 	}
-	p, ws, env, reader, ok := a.updateTarget(r, id)
+	p, src, ok := a.updateTarget(r, id)
 	up, can := p.(pluginapi.AppUpdater)
 	if !ok || !can {
 		jsonReply(w, http.StatusBadRequest, map[string]string{"error": "unknown workspace"})
 		return
 	}
+	ws, reader := src.ws, src.reader
+	// held is the tokens in use and the pending ones: all are looked at.
+	env, held := src.env, src.updateEnv()
 	var want []string
 	for _, v := range r.Form["want"] {
 		for _, one := range strings.Split(v, ",") {
@@ -602,13 +670,20 @@ func (a *App) appUpdateCheck(w http.ResponseWriter, r *http.Request) {
 		}
 		var keys []string
 		for _, slot := range step.CredentialSlots {
-			if env.Credentials[slot.Key] != "" {
+			if held.Credentials[slot.Key] != "" {
 				keys = append(keys, slot.Key)
 			}
 		}
 		out := pluginapi.AppUpdateCheck{Retoken: []string{}}
 		unreachable := ""
-		results := a.testSlots(ctx, step, st, env.Credentials, keys)
+		results := a.testSlots(ctx, step, st, held.Credentials, keys)
+		if a.settlePending(r, src, results) {
+			// A pending token passed: from here on it is one in use.
+			if _, again, found := a.updateTarget(r, id); found {
+				src = again
+				env, held = src.env, src.updateEnv()
+			}
+		}
 		for _, slot := range step.CredentialSlots {
 			got, tested := results[slot.Key]
 			switch {
@@ -637,7 +712,7 @@ func (a *App) appUpdateCheck(w http.ResponseWriter, r *http.Request) {
 		a.forgetFacts(ws.ID)
 	}
 	out := pluginapi.AppUpdateCheck{Retoken: []string{}}
-	if len(up.AppUpdate(ctx, ws, env, want).Lines) > 0 {
+	if len(up.AppUpdate(ctx, ws, held, want).Lines) > 0 {
 		out.Sentence = name + " still doesn't list it. Did you click Save Changes before reinstalling?"
 		jsonReply(w, http.StatusOK, out)
 		return

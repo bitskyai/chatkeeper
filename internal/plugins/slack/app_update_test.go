@@ -53,22 +53,24 @@ func TestTokenFieldsCarrySlacksNames(t *testing.T) {
 	}
 }
 
-// Each token is copied from its own page of this app once the app is known.
+// A token is copied from its own page of this app only where that page was
+// opened on a real workspace. The pages of live gate G3 are off until it
+// passes: their links open the list of apps.
 func TestSlotLinksOpenTheAppsOwnPages(t *testing.T) {
 	links := slack.SlotLinks("TFIXTURE", "AFIXTURE")
 	const base = "https://app.slack.com/app-settings/TFIXTURE/AFIXTURE/"
-	if links["cleanup_token"] != base+"oauth" || links["bot_token"] != base+"oauth" || links["app_token"] != base+"general" {
-		t.Fatal(links)
+	if links["cleanup_token"] != slack.AppsURL || links["bot_token"] != slack.AppsURL || links["app_token"] != base+"general" {
+		t.Fatal("an unverified page is linked by default", links)
 	}
 	for k, l := range slack.SlotLinks("", "") {
 		if l != slack.AppsURL {
 			t.Errorf("%s links to %s before the app is known", k, l)
 		}
 	}
-	// A page that does not open on a real workspace falls back to the list.
-	defer slack.DeepPage("oauth", false)()
-	if got := slack.SlotLinks("TFIXTURE", "AFIXTURE"); got["bot_token"] != slack.AppsURL || got["app_token"] != base+"general" {
-		t.Fatal("fallback", got)
+	// Behind the gate the per-app page is still there.
+	defer slack.DeepPage("oauth", true)()
+	if got := slack.SlotLinks("TFIXTURE", "AFIXTURE"); got["bot_token"] != base+"oauth" || got["cleanup_token"] != base+"oauth" || got["app_token"] != base+"general" {
+		t.Fatal("gate on", got)
 	}
 }
 
@@ -89,7 +91,7 @@ func TestOneTokenTestSaysWhoseItIs(t *testing.T) {
 		return res
 	}
 	bot := test("bot_token", env)
-	if !bot.OK || !strings.Contains(string(bot.Data), `"identity":"ChatKeeper in Fixture"`) || !strings.Contains(string(bot.Data), `"bot_token":"https://app.slack.com/app-settings/TFIXTURE/AFIXTURE/oauth"`) || !strings.Contains(string(bot.Data), `"app_token":"https://app.slack.com/app-settings/TFIXTURE/AFIXTURE/general"`) {
+	if !bot.OK || !strings.Contains(string(bot.Data), `"identity":"ChatKeeper in Fixture"`) || !strings.Contains(string(bot.Data), `"bot_token":"https://api.slack.com/apps"`) || !strings.Contains(string(bot.Data), `"app_token":"https://app.slack.com/app-settings/TFIXTURE/AFIXTURE/general"`) {
 		t.Fatal(bot.OK, string(bot.Data))
 	}
 	user := test("cleanup_token", env)
@@ -130,9 +132,18 @@ func TestAppUpdateListsOnlyWhatIsMissing(t *testing.T) {
 	if want := []string{"# Under oauth_config → scopes → bot, add:", "      - " + slack.PlanScope}; !slices.Equal(got.Lines, want) {
 		t.Fatalf("lines %q, want %q", got.Lines, want)
 	}
-	if got.EditURL != "https://app.slack.com/app-settings/TFIXTURE/AFIXTURE/app-manifest" || got.InstallURL != "https://app.slack.com/app-settings/TFIXTURE/AFIXTURE/install-on-team" {
-		t.Fatal(got.EditURL, got.InstallURL)
+	// Live gate G3: until these two pages are seen to open, the list of apps.
+	if got.EditURL != slack.AppsURL || got.InstallURL != slack.AppsURL {
+		t.Fatal("an unverified page is linked by default", got.EditURL, got.InstallURL)
 	}
+	func() {
+		defer slack.DeepPage("app-manifest", true)()
+		defer slack.DeepPage("install-on-team", true)()
+		on := update("xoxb-synthetic-old-app", everyBotScope, pluginapi.WantPlan)
+		if on.EditURL != "https://app.slack.com/app-settings/TFIXTURE/AFIXTURE/app-manifest" || on.InstallURL != "https://app.slack.com/app-settings/TFIXTURE/AFIXTURE/install-on-team" {
+			t.Fatal("gate on", on.EditURL, on.InstallURL)
+		}
+	}()
 	if !strings.Contains(got.FullManifest, "      - "+slack.PlanScope+"\n") || !strings.Contains(got.FullManifest, "display_information:") {
 		t.Fatal("the full manifest does not carry the scope")
 	}

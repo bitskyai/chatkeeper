@@ -44,6 +44,9 @@ type slotAnswer struct {
 	Note     string `json:"note,omitempty"`
 	// Waiting: the token is kept and checked once the bot token is there.
 	Waiting bool `json:"waiting,omitempty"`
+	// Pending: the token is real, but the app lacks permissions it needs.
+	// It is kept, not used, so the update panel can list what is missing.
+	Pending bool `json:"pending,omitempty"`
 	// Refused: Slack no longer accepts the token (it was replaced or revoked).
 	Refused bool `json:"refused,omitempty"`
 	// Links are the pages each token is copied from, by slot key.
@@ -51,11 +54,12 @@ type slotAnswer struct {
 }
 
 const (
-	noReach      = "ChatKeeper couldn't reach Slack. Check your internet connection, then paste the token again."
-	memberNote   = "You're not a Slack admin, so Slack only lets ChatKeeper delete your own messages. Threads with other people's messages are saved and stay in Slack."
-	noUserToken  = "ChatKeeper can save threads but can't delete them: the " + labelUser + " is missing."
-	noAppToken   = "ChatKeeper checks every 2 minutes. Add the " + labelApp + " to make it instant."
-	needBotFirst = "Kept. ChatKeeper checks it as soon as the " + labelBot + " is here."
+	noReach         = "ChatKeeper couldn't reach Slack. Check your internet connection, then paste the token again."
+	memberNote      = "You're not a Slack admin, so Slack only lets ChatKeeper delete your own messages. Threads with other people's messages are saved and stay in Slack."
+	noUserToken     = "ChatKeeper can save threads but can't delete them: the " + labelUser + " is missing."
+	noAppToken      = "ChatKeeper checks every 2 minutes. Add the " + labelApp + " to make it instant."
+	userNeedsUpdate = "This token can't delete yet: the Slack app is missing permissions. Update the app below, then click Check again."
+	needBotFirst    = "Kept. ChatKeeper checks it as soon as the " + labelBot + " is here."
 )
 
 func refusedText(label, page string) string {
@@ -129,7 +133,7 @@ func connectUser(ctx context.Context, team string, env pluginapi.Env) (slotAnswe
 	}
 	for _, s := range cleanupUserScopes {
 		if !scopes[s] {
-			return slotAnswer{}, "This token can't delete yet: the Slack app is missing permissions. Update the app below, then paste the new token."
+			return slotAnswer{Pending: true}, userNeedsUpdate
 		}
 	}
 	doc, e := c.Call(ctx, "users.info", url.Values{"user": {str(me["user_id"])}})

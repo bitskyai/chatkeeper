@@ -179,8 +179,9 @@ func (a *App) connectCheck(w http.ResponseWriter, r *http.Request, entry config.
 		if from != "" && from != key {
 			f.MovedFrom = from
 		}
-		if f.State == fieldWaiting {
-			f.State = fieldProblem
+		// A saved workspace keeps no token that is not in use.
+		if f.State == fieldWaiting || f.State == fieldPending {
+			f.State, f.Hint = fieldProblem, ""
 		}
 		// The token must belong to this workspace's team.
 		var team string

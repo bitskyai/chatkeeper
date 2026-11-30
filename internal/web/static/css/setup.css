@@ -24,6 +24,8 @@
 .token[data-state=problem] .token-status{color:#ae3535}
 .token[data-state=problem] input{border-color:#e5a5a5}
 .token[data-state=empty] .token-status,.token[data-state=waiting] .token-status{color:var(--muted);font-weight:400}
+.token[data-state=pending] .token-status{color:#8a5a00}
+.token[data-state=pending] input{border-color:#e0b84d}
 .token-note{margin:4px 0 0;font-size:14px}
 .token-why{margin:4px 0 0}
 .token-error{margin:0;padding:12px 18px;border-top:1px solid var(--border);color:#ae3535;font-size:14px}
@@ -45,5 +47,5 @@
 .app-update-line code{white-space:pre}
 .app-update-check{display:flex;align-items:center;gap:14px;flex-wrap:wrap;margin:6px 0}
 .app-update[data-done=true] [data-app-update-result]{color:#14744a;font-weight:600}
-@media(prefers-color-scheme:dark){.token[data-state=ok] .token-status,.app-update[data-done=true] [data-app-update-result]{color:#98e6bc}.token[data-state=problem] .token-status,.token-error{color:#ffb4b4}.app-update-line{background:#1b352a;color:#98e6bc}}
+@media(prefers-color-scheme:dark){.token[data-state=pending] .token-status{color:#ffd479}.token[data-state=ok] .token-status,.app-update[data-done=true] [data-app-update-result]{color:#98e6bc}.token[data-state=problem] .token-status,.token-error{color:#ffb4b4}.app-update-line{background:#1b352a;color:#98e6bc}}
 @media(max-width:600px){.connect-steps>li{padding-left:0;padding-top:44px}.connect-steps>li+li{padding-top:70px}.connect-steps>li+li::before{top:26px}}
