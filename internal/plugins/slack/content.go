@@ -7,6 +7,7 @@ import (
 	"github.com/bitskyai/chatkeeper/pkg/pluginapi"
 	"net/url"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -119,6 +120,70 @@ func invalid(format string, args ...any) error {
 // Content extracts bounded text and explicit files. Preview media is retained raw,
 // but never interpreted as a resource to fetch or embed.
 func Content(message pluginapi.Message) ([]map[string]any, []string, error) {
+	files, texts, _, e := extract(message)
+	return files, texts, e
+}
+
+// escape writes rich text the way the message text writes it, so a message
+// reads the same whether it is rendered from its blocks or from its text.
+var escape = strings.NewReplacer("&", "&amp;", "<", "&lt;", ">", "&gt;")
+
+// repeats reports whether a plain copy is, character for character, a piece
+// already shown or all of the pieces together. Only spacing at its two ends
+// is disregarded; a copy that differs in any other way is not a repeat.
+func repeats(plain string, pieces []string) bool {
+	plain = strings.TrimSpace(plain)
+	if plain == strings.TrimSpace(strings.Join(pieces, "\n")) {
+		return true
+	}
+	for _, piece := range pieces {
+		if plain == strings.TrimSpace(piece) {
+			return true
+		}
+	}
+	return false
+}
+
+// only reports whether a map has no fields beyond the named ones.
+func only(m map[string]any, names ...string) bool {
+	for k := range m {
+		if !slices.Contains(names, k) {
+			return false
+		}
+	}
+	return true
+}
+
+// dateText renders a date element: the words it is shown by, or its moment
+// when it has none, as a link when it carries an address. It also names the
+// fields it has rendered; none when the element holds neither.
+func dateText(n map[string]any) (string, []string) {
+	var s string
+	var used []string
+	if fallback, ok := n["fallback"].(string); ok && strings.TrimSpace(fallback) != "" {
+		s, used = escape.Replace(fallback), []string{"fallback"}
+		if _, ok := integer(n["timestamp"]); ok {
+			used = append(used, "timestamp")
+		}
+	} else if stamp, ok := integer(n["timestamp"]); ok && stamp >= 0 {
+		s, used = "date "+strconv.FormatInt(stamp, 10), []string{"timestamp"}
+	} else {
+		return "", nil
+	}
+	if _, ok := n["format"].(string); ok {
+		used = append(used, "format")
+	}
+	if address, ok := n["url"].(string); ok && address != "" {
+		s, used = "<"+escape.Replace(address)+"|"+s+">", append(used, "url")
+	}
+	return s, used
+}
+
+var usergroupPattern = regexp.MustCompile(`^S[A-Z0-9]+$`)
+
+// extract is Content that also reports how many of the texts came from the
+// message's own blocks (the rest come from its attachments).
+func extract(message pluginapi.Message) ([]map[string]any, []string, int, error) {
 	files := []map[string]any{}
 	var texts []string
 	budget := maxContentNodes
@@ -175,6 +240,114 @@ func Content(message pluginapi.Message) ([]map[string]any, []string, error) {
 	labels := []string{"text", "url", "name", "user_id", "channel_id", "alt_text", "title", "label", "description", "fallback", "accessibility_label"}
 	media := map[string]bool{"image_url": true, "thumb_url": true, "video_url": true, "audio_url": true, "video_html": true, "slack_file": true, "files": true}
 	var visit func(any, int) error
+	// leftover reads whatever a rich text element carries beyond the fields
+	// already rendered, so an unexpected field or nested content still shows.
+	leftover := func(n map[string]any, used []string, depth int) ([]string, error) {
+		var more map[string]any
+		for k, v := range n {
+			if k == "type" || slices.Contains(used, k) {
+				continue
+			}
+			if more == nil {
+				more = map[string]any{}
+			}
+			more[k] = v
+		}
+		if more == nil {
+			return nil, nil
+		}
+		outer := texts
+		texts = nil
+		e := visit(more, depth+1)
+		found := texts
+		texts = outer
+		return found, e
+	}
+	// inline renders the runs of one rich text line as a single text. Runs
+	// continue each other mid-sentence, so they are joined as they stand. On
+	// an error it still returns the line and the texts read so far.
+	inline := func(n map[string]any, depth int) (string, []string, error) {
+		runs, e := list(n, "elements")
+		if e != nil {
+			return "", nil, e
+		}
+		var line strings.Builder
+		var rest []string
+		for _, run := range runs {
+			m, _ := run.(map[string]any)
+			text, isText := m["text"].(string)
+			var s string
+			var used []string
+			switch str(m["type"]) {
+			case "text":
+				if isText {
+					s, used = escape.Replace(text), []string{"text"}
+				}
+			case "link":
+				if address, has := m["url"].(string); has && address != "" {
+					s, used = "<"+escape.Replace(address)+">", []string{"url"}
+					if isText {
+						used = append(used, "text")
+						if text != "" && text != address {
+							s = "<" + escape.Replace(address) + "|" + escape.Replace(text) + ">"
+						}
+					}
+				}
+			case "emoji":
+				if name := str(m["name"]); name != "" {
+					s, used = ":"+escape.Replace(name)+":", []string{"name"}
+					if tone, has := integer(m["skin_tone"]); has && tone >= 2 && tone <= 6 {
+						s += ":skin-tone-" + strconv.FormatInt(tone, 10) + ":"
+					}
+				}
+			case "user":
+				if id(m["user_id"], "user") {
+					s, used = "<@"+str(m["user_id"])+">", []string{"user_id"}
+				}
+			case "channel":
+				if id(m["channel_id"], "channel") {
+					s, used = "<#"+str(m["channel_id"])+">", []string{"channel_id"}
+				}
+			case "broadcast":
+				if scope := str(m["range"]); scope != "" {
+					s, used = "<!"+escape.Replace(scope)+">", []string{"range"}
+				}
+			case "usergroup":
+				if usergroupPattern.MatchString(str(m["usergroup_id"])) {
+					s, used = "@"+str(m["usergroup_id"]), []string{"usergroup_id"}
+				}
+			case "date":
+				// A date stands where it was written, among the words around
+				// it, as the words it is shown by and the link it carries.
+				s, used = dateText(m)
+			}
+			if used == nil {
+				// Any other run, or one with an unexpected shape, is read like
+				// every other element and its texts follow the line.
+				outer := texts
+				texts = nil
+				e = visit(run, depth+1)
+				rest = append(rest, texts...)
+				texts = outer
+				if e != nil {
+					break
+				}
+				continue
+			}
+			if e = spend(depth + 1); e != nil {
+				break
+			}
+			line.WriteString(s)
+			// A run may carry more than the fields written into the line; that
+			// is read too, and follows the line.
+			more, e2 := leftover(m, used, depth+1)
+			rest = append(rest, more...)
+			if e = e2; e != nil {
+				break
+			}
+		}
+		return strings.TrimSuffix(line.String(), "\n"), rest, e
+	}
 	visit = func(v any, depth int) error {
 		if e := spend(depth); e != nil {
 			return e
@@ -194,6 +367,69 @@ func Content(message pluginapi.Message) ([]map[string]any, []string, error) {
 		}
 		kind, _ := n["type"].(string)
 		switch kind {
+		case "rich_text_section", "rich_text_preformatted", "rich_text_quote":
+			line, rest, e := inline(n, depth)
+			if line != "" {
+				switch kind {
+				case "rich_text_preformatted":
+					line = "```" + line + "```"
+				case "rich_text_quote":
+					line = "&gt; " + strings.ReplaceAll(line, "\n", "\n&gt; ")
+				}
+				texts = append(texts, line)
+			}
+			texts = append(texts, rest...)
+			if e != nil {
+				return e
+			}
+			more, e := leftover(n, []string{"elements"}, depth)
+			texts = append(texts, more...)
+			return e
+		case "rich_text_list":
+			items, e := list(n, "elements")
+			if e != nil {
+				return e
+			}
+			indent, _ := integer(n["indent"])
+			if indent < 0 || indent > maxContentDepth {
+				indent = 0
+			}
+			offset, _ := integer(n["offset"])
+			for i, item := range items {
+				m, _ := item.(map[string]any)
+				if str(m["type"]) != "rich_text_section" {
+					if e = visit(item, depth+1); e != nil {
+						return e
+					}
+					continue
+				}
+				if e = spend(depth + 1); e != nil {
+					return e
+				}
+				line, rest, e := inline(m, depth+1)
+				mark, known := listMark(str(n["style"]), indent, offset+int64(i)+1)
+				if !known {
+					mark = "• "
+					if n["style"] == "ordered" {
+						mark = strconv.FormatInt(offset+int64(i)+1, 10) + ". "
+					}
+				}
+				if line != "" {
+					texts = append(texts, strings.Repeat("    ", int(indent))+mark+line)
+				}
+				texts = append(texts, rest...)
+				if e != nil {
+					return e
+				}
+				more, e := leftover(m, []string{"elements"}, depth+1)
+				texts = append(texts, more...)
+				if e != nil {
+					return e
+				}
+			}
+			more, e := leftover(n, []string{"elements"}, depth)
+			texts = append(texts, more...)
+			return e
 		case "file":
 			// A file block references a remote or shared file; it is shown by
 			// name only and never fetched from the block.
@@ -209,21 +445,19 @@ func Content(message pluginapi.Message) ([]map[string]any, []string, error) {
 			}
 			return nil
 		case "usergroup":
-			if regexp.MustCompile(`^S[A-Z0-9]+$`).MatchString(str(n["usergroup_id"])) {
+			if usergroupPattern.MatchString(str(n["usergroup_id"])) {
 				texts = append(texts, "@"+str(n["usergroup_id"]))
 			}
 			return nil
 		case "date":
-			fallback, ok := n["fallback"].(string)
-			if !ok {
-				stamp, valid := integer(n["timestamp"])
-				if !valid || stamp < 0 {
-					return nil
-				}
-				fallback = "date " + strconv.FormatInt(stamp, 10)
+			s, used := dateText(n)
+			if used == nil {
+				return nil
 			}
-			texts = append(texts, label(fallback))
-			return nil
+			texts = append(texts, strings.Join(strings.Fields(s), " "))
+			more, e := leftover(n, used, depth)
+			texts = append(texts, more...)
+			return e
 		case "message_mention":
 			text, _ := n["text"].(string)
 			link, _ := n["url"].(string)
@@ -309,65 +543,149 @@ func Content(message pluginapi.Message) ([]map[string]any, []string, error) {
 		}
 		return nil
 	}
+	// collect reads a value into pieces of its own, apart from the texts.
+	collect := func(v any, depth int) ([]string, error) {
+		outer := texts
+		texts = nil
+		e := visit(v, depth)
+		found := texts
+		texts = outer
+		return found, e
+	}
+	// loose keeps a value found where a text was expected: a number or a
+	// truth value as it is written, anything nested as whatever it says. It
+	// reports false when there was nothing to keep.
+	loose := func(v any, depth int) (bool, error) {
+		switch n := v.(type) {
+		case nil:
+			return false, nil
+		case string:
+			if n != "" {
+				texts = append(texts, n)
+			}
+			return n != "", nil
+		case map[string]any, []any:
+			found, e := collect(n, depth)
+			texts = append(texts, found...)
+			return true, e
+		}
+		texts = append(texts, fmt.Sprint(v))
+		return true, nil
+	}
 	var attachments func(map[string]any, int) error
+	// attachments never stops at a part it cannot read: it keeps what it has
+	// read, reads on, and reports the first error once every attachment's
+	// plain copy and footer are kept.
 	attachments = func(c map[string]any, depth int) error {
-		a, e := list(c, "attachments")
-		if e != nil {
-			return e
+		a, first := list(c, "attachments")
+		note := func(e error) {
+			if e != nil && first == nil {
+				first = e
+			}
 		}
 		for _, v := range a {
-			if e = spend(depth); e != nil {
-				return e
+			if e := spend(depth); e != nil {
+				note(e)
 			}
 			m, ok := v.(map[string]any)
 			if !ok {
+				_, e := loose(v, depth+1)
+				note(e)
 				continue
 			}
-			for _, k := range []string{"pretext", "author_name", "title", "text", "fallback", "footer"} {
-				if s, _ := m[k].(string); s != "" {
-					texts = append(texts, s)
-				}
+			before := len(texts)
+			// sure holds while every part of the attachment is one known
+			// exactly and read whole.
+			sure := first == nil && only(m, "id", "color", "fallback", "pretext", "author_name", "title", "text", "fields", "footer", "mrkdwn_in", "ts", "blocks", "files", "attachments")
+			if _, has := m["blocks"]; has && sure {
+				_, sure = written(m, false)
 			}
-			fields, e := list(m, "fields")
-			if e != nil {
-				return e
-			}
-			for _, f := range fields {
-				if e = spend(depth + 1); e != nil {
-					return e
-				}
-				fm, ok := f.(map[string]any)
-				if !ok {
-					continue
-				}
-				for _, k := range []string{"title", "value"} {
-					if s, _ := fm[k].(string); s != "" {
+			for _, k := range []string{"pretext", "author_name", "title", "text"} {
+				if s, isText := m[k].(string); isText {
+					if s != "" {
 						texts = append(texts, s)
 					}
+				} else if kept, e := loose(m[k], depth+1); kept || e != nil {
+					sure = false
+					note(e)
 				}
 			}
-			if e = fileList(m); e != nil {
-				return e
+			if raw, has := m["fields"]; has {
+				fields, isList := raw.([]any)
+				if !isList {
+					sure = false
+					_, e := loose(raw, depth+1)
+					note(e)
+				}
+				for _, f := range fields {
+					if e := spend(depth + 1); e != nil {
+						// Nothing more can be read; what was read stays.
+						note(e)
+						break
+					}
+					fm, isMap := f.(map[string]any)
+					if !isMap {
+						sure = false
+						_, e := loose(f, depth+2)
+						note(e)
+						continue
+					}
+					if !only(fm, "title", "value", "short") {
+						sure = false
+					}
+					for _, k := range []string{"title", "value"} {
+						if s, isText := fm[k].(string); isText {
+							if s != "" {
+								texts = append(texts, s)
+							}
+						} else if kept, e := loose(fm[k], depth+2); kept || e != nil {
+							sure = false
+							note(e)
+						}
+					}
+					// What a field carries beyond its title and value is read too.
+					more, e := leftover(fm, []string{"title", "value", "short"}, depth+2)
+					texts = append(texts, more...)
+					note(e)
+				}
 			}
-			if e = blocks(m, depth+1); e != nil {
-				return e
+			note(fileList(m))
+			note(blocks(m, depth+1))
+			// The fallback is a plain copy of the attachment for clients that
+			// cannot show it. It is left out only when it is exactly a piece
+			// already shown, or exactly all of them, and then only when the
+			// attachment was read whole and holds nothing that is not known.
+			if s, isText := m["fallback"].(string); isText {
+				if s != "" && (!sure || first != nil || !repeats(s, texts[before:])) {
+					texts = append(texts, s)
+				}
+			} else {
+				_, e := loose(m["fallback"], depth+1)
+				note(e)
 			}
-			if e = attachments(m, depth+1); e != nil {
-				return e
+			if s, isText := m["footer"].(string); isText {
+				if s != "" {
+					texts = append(texts, s)
+				}
+			} else {
+				_, e := loose(m["footer"], depth+1)
+				note(e)
 			}
+			note(attachments(m, depth+1))
 		}
-		return nil
+		return first
 	}
 	if e := fileList(message); e != nil {
-		return files, texts, e
+		return files, texts, 0, e
 	}
 	if e := blocks(message, 0); e != nil {
-		return files, texts, e
+		return files, texts, len(texts), e
 	}
+	own := len(texts)
 	if e := attachments(message, 0); e != nil {
-		return files, texts, e
+		return files, texts, own, e
 	}
-	return files, texts, nil
+	return files, texts, own, nil
 }
 
 var mentionPattern = regexp.MustCompile(`<@([UW][A-Z0-9]+)(?:\|[^<>]*)?>`)
@@ -413,14 +731,32 @@ type Hooks struct{}
 func (Hooks) Author(_ context.Context, user pluginapi.Message) (string, error) {
 	return Name(user), nil
 }
+
+// Text renders everything a message says and never drops any of it. The
+// blocks are always rendered. The message text is shown before them, with one
+// exception: when it only repeats them. It repeats them when it is, character
+// for character, a piece they already show, or the very text the platform
+// writes for those blocks (see written). Only spacing at the two ends of a
+// text is disregarded, never inside it. A block, element or field that is not
+// known, an unexpected shape and an extraction error all keep the text, on
+// either of those two grounds; a repeat is better than a loss.
 func (Hooks) Text(_ context.Context, m pluginapi.Message, users map[string]pluginapi.Message) (string, error) {
-	_, texts, e := Content(m)
+	_, texts, own, e := extract(m)
+	if text := str(m["text"]); text != "" {
+		// A text that is a piece of the blocks is left out only when every
+		// block, element and field is known as well: the same rule as for
+		// the text the platform writes.
+		// A name written beside a mention is not shown (the person's
+		// current name is), so it is not compared either.
+		_, known := written(m, false)
+		said := mentionPattern.ReplaceAllString(text, "<@$1>")
+		if e != nil || own == 0 || !known || !(repeats(said, texts[:own]) || writes(m, said)) {
+			texts = append([]string{text}, texts...)
+		}
+	}
 	if e != nil {
 		// Extraction limits affect only this item; preserve any text already found.
 		texts = append(texts, "[unrendered: "+pluginapi.Redact(e.Error())+"]")
-	}
-	if text := str(m["text"]); text != "" {
-		texts = append([]string{text}, texts...)
 	}
 	out := strings.Join(texts, "\n")
 	out = mentionPattern.ReplaceAllStringFunc(out, func(token string) string {

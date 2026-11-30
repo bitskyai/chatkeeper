@@ -8,8 +8,11 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"regexp"
+	"strconv"
 	"strings"
 	"testing"
+	"unicode"
 
 	"github.com/bitskyai/chatkeeper/internal/plugins/slack"
 	"github.com/bitskyai/chatkeeper/internal/plugins/slack/slacktest"
@@ -131,6 +134,91 @@ func TestFormatCorpus(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+// Nothing a corpus message says is lost. Every message renders in one of
+// two ways and no other: its text followed by all its pieces, or its pieces
+// alone. The pieces stand alone only when the text is exactly one of its own
+// pieces or all of them, or when the text says what its own pieces say. That
+// last "says" is judged here by the letters and digits alone, apart from the
+// code under test. The test also counts how often a text beside blocks is
+// shown once rather than twice, and how many of the twice-shown are repeats
+// that an exact comparison left alone.
+func TestCorpusLosesNothing(t *testing.T) {
+	paths, err := filepath.Glob("../../../testdata/slack/corpus/*.json")
+	if err != nil || len(paths) < 100 {
+		t.Fatalf("missing corpus: %d %v", len(paths), err)
+	}
+	mention := regexp.MustCompile(`<@([UW][A-Z0-9]+)(?:\|[^<>]*)?>`)
+	entity := strings.NewReplacer("&lt;", "<", "&gt;", ">", "&amp;", "&")
+	said := func(s string) string {
+		return strings.Map(func(r rune) rune {
+			if unicode.IsLetter(r) || unicode.IsDigit(r) {
+				return r
+			}
+			return -1
+		}, entity.Replace(s))
+	}
+	shown := func(parts ...string) string {
+		return mention.ReplaceAllString(strings.Join(parts, "\n"), "@$1")
+	}
+	once, both, alike, alone := 0, 0, 0, 0
+	for _, path := range paths {
+		raw, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var response struct {
+			Messages []pluginapi.Message `json:"messages"`
+		}
+		if json.Unmarshal(raw, &response) != nil {
+			continue
+		}
+		for i, m := range response.Messages {
+			where := filepath.Base(path) + " message " + strconv.Itoa(i)
+			_, pieces, e := slack.Content(m)
+			if e != nil {
+				continue
+			}
+			_, own, _ := slack.Content(pluginapi.Message{"blocks": m["blocks"]})
+			text, _ := m["text"].(string)
+			got, err := (slack.Hooks{}).Text(context.Background(), m, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			exact := strings.TrimSpace(text) == strings.TrimSpace(strings.Join(own, "\n"))
+			for _, piece := range own {
+				exact = exact || strings.TrimSpace(text) == strings.TrimSpace(piece)
+			}
+			switch {
+			case text == "":
+				if got != shown(pieces...) {
+					t.Fatalf("%s: rendered %q, its pieces are %q", where, got, pieces)
+				}
+			case len(own) > 0 && got == shown(pieces...) && (exact || said(text) == said(strings.Join(own, "\n"))):
+				once++
+			case got == shown(append([]string{text}, pieces...)...):
+				if len(own) == 0 {
+					alone++
+				} else {
+					both++
+					// A repeat that exactness did not recognise: allowed, counted.
+					for _, piece := range append([]string{strings.Join(own, "\n")}, own...) {
+						if said(text) == said(piece) {
+							alike++
+							break
+						}
+					}
+				}
+			default:
+				t.Fatalf("%s: text %q with pieces %q rendered as %q", where, text, pieces, got)
+			}
+		}
+	}
+	t.Logf("corpus: %d texts beside blocks shown once, %d shown with their blocks (%d of those say the same by letters and digits), %d texts without blocks", once, both, alike, alone)
+	if once < 10 || both < 20 || alone < 20 {
+		t.Fatalf("corpus exercised %d texts shown once, %d shown with their blocks, %d shown alone", once, both, alone)
 	}
 }
 
