@@ -78,7 +78,7 @@ type activityRow struct {
 type activityLine struct {
 	When when
 	Text string
-	// Tip is a tooltip with detail (the file name's folder, a due time).
+	// Tip is a tooltip with safe detail, such as a due time.
 	Tip string
 }
 

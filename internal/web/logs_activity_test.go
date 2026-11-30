@@ -6,6 +6,8 @@ import (
 	"bytes"
 	"log/slog"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"regexp"
 	"strings"
 	"testing"
@@ -60,6 +62,11 @@ func TestActivityFullRunInWords(t *testing.T) {
 	if strings.Contains(feed, "Needs you") {
 		t.Fatal("a run that worked needs nobody", feed)
 	}
+	// No file path, including its thread id, may hide in a tooltip.
+	beforeTech := strings.Split(raw, `id="technical-log"`)[0]
+	if strings.Contains(beforeTech, `title="`+f.home) || strings.Contains(beforeTech, builtinRoot+`.md`) {
+		t.Fatal("file tooltip leaks thread id")
+	}
 	// Filters: problems only and a search that matches nothing say so.
 	for _, path := range []string{"/activity?show=problems", "/activity?q=no-such-thread"} {
 		if got := feedOf(send("GET", path, nil).Body.String()); !strings.Contains(got, "Nothing matches these filters.") || strings.Contains(got, "Wrote ") {
@@ -110,6 +117,19 @@ func TestActivityProblemsHaveFixes(t *testing.T) {
 	if !strings.Contains(feed, "Slack refused to delete it. Your saved copy is safe.") || !strings.Contains(raw, `name="action" value="retry">Try again</button>`) || strings.Contains(feed, "cant_delete_message") {
 		t.Fatal("refused delete lacks its words or its fix", feed)
 	}
+	for _, state := range []string{statusHeld, statusWaiting} {
+		set(stepState{Status: state, Error: "waiting for a cleanup owner's delete-approval reaction", At: time.Now().Unix()})
+		raw = send("GET", "/activity?show=problems", nil).Body.String()
+		if !strings.Contains(feedOf(raw), "Needs you (1)") || !strings.Contains(raw, `value="keep">Keep`) || state == statusHeld && !strings.Contains(raw, `value="delete_now">Delete now`) {
+			t.Fatalf("%s lacks decision in Problems", state)
+		}
+	}
+
+	set(stepState{Status: statusWaiting, Error: "waiting for the earlier steps to succeed", At: time.Now().Unix()})
+	if got := feedOf(send("GET", "/activity?show=problems", nil).Body.String()); strings.Contains(got, "Needs you") {
+		t.Fatal("ordinary step wait asks for delete approval")
+	}
+
 	// A kept thread the person chose to keep is news, not a problem.
 	set(stepState{Status: statusSkipped, Error: keptOne, At: time.Now().Unix()})
 	feed = feedOf(send("GET", "/activity", nil).Body.String())
@@ -163,14 +183,52 @@ func TestActivityDownloadRedactsTokens(t *testing.T) {
 		t.Fatal(e)
 	}
 	defer sink.Close()
-	// Built at runtime so no token-shaped literal sits in the source.
-	bot, user := "xox"+"b-synthetic-0000", "xox"+"p-synthetic-1111"
-	sink.Logger.Error("refused", "credential", bot, "detail", "Bearer "+user)
+	bot, user, app := "xox"+"b-synthetic-0000", "xox"+"p-synthetic-1111", "xapp"+"-synthetic-2222"
+	sink.Logger.Error("refused", "credential", bot, "detail", "Bearer "+user, "app", app)
+	// Simulate a writer bypassing the logger, including JSON unicode escapes.
+	file, e := os.OpenFile(filepath.Join(home, "logs", "chatkeeper.log"), os.O_APPEND|os.O_WRONLY, 0600)
+	if e != nil {
+		t.Fatal(e)
+	}
+	_, e = file.WriteString(`{"msg":"refused Bearer synthetic-bearer", "token":"xapp-\u0073ynthetic-escaped", "bot":"xox\u0062-synthetic-escaped-bot", "bearer":"Bearer\u0020synthetic-escaped-bearer"}` + "\n")
+	if e != nil {
+		t.Fatal(e)
+	}
+	file.Close()
 	a := &App{opts: Options{Home: home}}
-	w := httptest.NewRecorder()
-	a.logsPage(w, httptest.NewRequest("GET", "/activity?download=1", nil), "csrf")
-	if !strings.Contains(w.Body.String(), "refused") || strings.Contains(w.Body.String(), "synthetic-0000") || strings.Contains(w.Body.String(), "synthetic-1111") {
-		t.Fatal("download leaks a token", w.Body.String())
+	for _, path := range []string{"/activity", "/activity?download=1"} {
+		w := httptest.NewRecorder()
+		a.logsPage(w, httptest.NewRequest("GET", path, nil), "csrf")
+		for _, secret := range []string{"synthetic-0000", "synthetic-1111", "synthetic-2222", "synthetic-bearer", "ynthetic-escaped"} {
+			if strings.Contains(w.Body.String(), secret) {
+				t.Errorf("%s leaks %s", path, secret)
+			}
+		}
+		if !strings.Contains(w.Body.String(), "refused") {
+			t.Fatal("lost safe log text")
+		}
+	}
+}
+
+func TestActivityRedactsThreadTitle(t *testing.T) {
+	f := newBuiltinFixture(t, `{save_file: {enabled: true, format: md}}`)
+	f.mu.Lock()
+	f.text = "Bearer synthetic-title xox" + "b-synthetic-title xapp" + "-synthetic-title"
+	f.mu.Unlock()
+	send := f.session()
+	f.react("white_check_mark", "UOWNER", true)
+	f.waitRun("file done", stepIs(stepSave, statusDone))
+
+	f.a.builtin.mu.Lock()
+	run, _ := f.a.loadRun("fixture", builtinKey)
+	run.Steps[stepDelete] = &stepState{Status: statusFailed, Final: true, Error: "cant_delete_message", At: time.Now().Unix()}
+	if err := f.a.saveRun("fixture", builtinKey, run, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	f.a.builtin.mu.Unlock()
+	raw := send("GET", "/activity", nil).Body.String()
+	if strings.Contains(raw, "synthetic-title") {
+		t.Fatal("Activity leaks thread title credentials")
 	}
 }
 

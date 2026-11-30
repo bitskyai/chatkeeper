@@ -1,7 +1,9 @@
 package web
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/url"
@@ -248,14 +250,25 @@ func (a *App) logsPage(w http.ResponseWriter, r *http.Request, csrf string) {
 // redactLine removes anything shaped like a credential from one log line.
 // Each quoted part of the JSON line is redacted on its own, so the line
 // keeps its shape.
+var jsonLogString = regexp.MustCompile(`"(?:\\.|[^"\\])*"`)
+
 func redactLine(line string) string {
-	parts := strings.Split(line, `"`)
-	for i, p := range parts {
-		if p != "" {
-			parts[i] = pluginapi.Redact(p)
-		}
+	// Decode JSON strings before redacting so unicode and quote escapes
+	// cannot hide credentials. Keep each record valid JSON.
+	if json.Valid([]byte(line)) {
+		return jsonLogString.ReplaceAllStringFunc(line, func(quoted string) string {
+			var value string
+			if json.Unmarshal([]byte(quoted), &value) != nil {
+				return quoted
+			}
+			var safe bytes.Buffer
+			encoder := json.NewEncoder(&safe)
+			encoder.SetEscapeHTML(false)
+			_ = encoder.Encode(redactLine(value))
+			return strings.TrimSuffix(safe.String(), "\n")
+		})
 	}
-	return strings.Join(parts, `"`)
+	return pluginapi.Redact(line)
 }
 
 func containsString(list []string, s string) bool {
@@ -377,6 +390,12 @@ func (a *App) threadRun(ctx context.Context, running *app.Running, it *recentIte
 		f.Workspace, f.CSRF = ws.ID, csrf
 		return []fixAction{f}
 	}
+	// File chips also carry the full path on Home; Activity omits it.
+	for i := range row.Chips {
+		if strings.HasPrefix(row.Chips[i].Text, "File") {
+			row.Chips[i].Tip = ""
+		}
+	}
 	info := a.rootInfo(ctx, running, it.k)
 	saved := time.Time{}
 	if running.Store != nil {
@@ -401,13 +420,12 @@ func (a *App) threadRun(ctx context.Context, running *app.Running, it *recentIte
 	if s := it.steps[stepSave]; s != nil {
 		switch s.Status {
 		case statusDone:
-			// The file's name carries the thread's id; the full path is
-			// the tooltip.
+			// Keep the id-bearing path in the Technical log only.
 			text := "Wrote the thread file"
 			if ext := strings.TrimPrefix(filepath.Ext(s.Path), "."); ext != "" {
 				text += " (" + ext + ")"
 			}
-			add(stepAt(s), text, s.Path)
+			add(stepAt(s), text, "")
 		case statusFailed:
 			add(stepAt(s), "Couldn't write the thread file", s.Error)
 			row.Problem, row.Why = true, "The thread is saved, but ChatKeeper couldn't write its thread file. Check that the folder can be written."
@@ -431,8 +449,21 @@ func (a *App) threadRun(ctx context.Context, running *app.Running, it *recentIte
 			} else {
 				add(stepAt(s), "Will delete it from "+platform+" at "+time.Unix(s.Due, 0).Local().Format("3:04 PM")+" unless the reaction is removed", dueTip(s))
 			}
-		case statusHeld:
-			add(stepAt(s), "Waiting for your decision: too many threads were queued for deletion at once", "")
+		case statusHeld, statusWaiting:
+			if s.Status == statusWaiting && !strings.Contains(s.Error, "delete-approval reaction") {
+				if c := deleteChip(platform, s, now); c.State == "kept" {
+					add(stepAt(s), c.Text, "")
+				}
+				break
+			}
+			row.Problem = true
+			row.Why = "Waiting for a cleanup owner's delete approval. Add the approval reaction in " + platform + ", or keep the thread."
+			row.Fix = fix(fixAction{Label: "Keep", Post: "/workflow/run", Action: runKeep, Channel: it.k.Channel, Root: it.k.RootTS})
+			if s.Status == statusHeld {
+				row.Why = "Waiting for your decision: too many threads were queued for deletion at once. Your saved copy is safe."
+				row.Fix = append(row.Fix, fix(fixAction{Label: "Delete now", Post: "/workflow/run", Action: runDeleteNow, Channel: it.k.Channel, Root: it.k.RootTS})...)
+			}
+			add(stepAt(s), row.Why, "")
 		case statusSkipped:
 			why := keptWhy(s.Error)
 			add(stepAt(s), "Kept in "+platform+": "+why, "")
