@@ -83,6 +83,23 @@ func TestInvalidConfig(t *testing.T) {
 		})
 	}
 }
+func TestPublicURL(t *testing.T) {
+	t.Setenv("FIXTURE_BOT_TOKEN", "xoxb-synthetic")
+	with := func(v string) string {
+		return strings.Replace(valid, "  port: 8787\n", "  port: 8787\n  public_url: "+v+"\n", 1)
+	}
+	for raw, want := range map[string]string{"https://keeper.example": "https://keeper.example", "https://keeper.example/": "https://keeper.example", "http://keeper.example:8080/chat/": "http://keeper.example:8080/chat", `"http://[::1]:9000"`: "http://[::1]:9000"} {
+		c, e := load(t, with(raw), true)
+		if e != nil || c.PublicURL != want {
+			t.Errorf("%s: %v, %v", raw, c, e)
+		}
+	}
+	for _, raw := range []string{`""`, "keeper.example", "ftp://keeper.example", "https://", "https://user@keeper.example", `"https://keeper.example?x=1"`, `"https://keeper.example/#top"`, "https://keeper.example:99999", `"https://keeper.example:"`, "17", `"https://keeper example"`} {
+		if _, e := load(t, with(raw), true); e == nil {
+			t.Errorf("accepted %s", raw)
+		}
+	}
+}
 func TestOverlap(t *testing.T) {
 	t.Setenv("FIXTURE_BOT_TOKEN", "xoxb-synthetic")
 	second := strings.SplitN(valid, "workspaces:\n", 2)[1]

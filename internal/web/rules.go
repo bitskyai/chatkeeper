@@ -429,6 +429,22 @@ func (a *App) rulesView(ctx context.Context, running *app.Running, csrf string) 
 			v.OwnerNotes = append(v.OwnerNotes, c.Label)
 		}
 	}
+	// Owners already configured stay listed even when the directory leaves
+	// them out (a bot, a removed account), so a save keeps them until
+	// someone unticks them.
+	for _, id := range append(slices.Clone(ws.Trigger.Owners), deletes...) {
+		if id == installer || slices.ContainsFunc(v.People, func(c ruleChoice) bool { return c.ID == id }) {
+			continue
+		}
+		c := ruleChoice{ID: id, Label: id, Selected: slices.Contains(ws.Trigger.Owners, id)}
+		if len(dir.people) > 0 {
+			c.Label = id + " (not a person; untick to remove)"
+		}
+		v.People = append(v.People, c)
+		if deletesAny(ws) && slices.Contains(deletes, id) {
+			v.OwnerNotes = append(v.OwnerNotes, id)
+		}
+	}
 	switch {
 	case ws.Trigger.Who != "owner":
 		v.WhoMode = "any"

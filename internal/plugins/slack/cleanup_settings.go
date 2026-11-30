@@ -55,7 +55,7 @@ func (Plugin) CleanupSetup(ctx context.Context, w pluginapi.Workspace, env plugi
 		for _, v := range members {
 			u, _ := v.(map[string]any)
 			uid := str(u["id"])
-			if !id(uid, "user") || u["deleted"] == true {
+			if !id(uid, "user") || !person(u) {
 				continue
 			}
 			out.Members = append(out.Members, pluginapi.Choice{ID: uid, Label: memberLabel(u)})
@@ -73,6 +73,17 @@ func (Plugin) CleanupSetup(ctx context.Context, w pluginapi.Workspace, env plugi
 	sort.Slice(out.Members, func(i, j int) bool { return out.Members[i].Label < out.Members[j].Label })
 	out.Channels = channelChoices(ctx, c, team)
 	return out, nil
+}
+
+// person reports whether a users.list member is someone who can react: not
+// a deleted account, a bot, an app's user or Slackbot.
+func person(u map[string]any) bool {
+	for _, k := range []string{"deleted", "is_bot", "is_app_user", "is_workflow_bot"} {
+		if u[k] == true {
+			return false
+		}
+	}
+	return str(u["id"]) != "USLACKBOT"
 }
 
 // memberLabel is "Display name (@handle)"; the handle is left out when it is

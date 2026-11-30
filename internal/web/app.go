@@ -16,6 +16,7 @@ import (
 	"github.com/bitskyai/chatkeeper/pkg/pluginapi"
 	"html/template"
 	"maps"
+	"net"
 	"net/http"
 	"net/url"
 	"os"
@@ -39,6 +40,9 @@ type Options struct {
 	HTTP                                                            *http.Client
 	SecureCookies                                                   bool
 	Dev                                                             bool
+	// Address is the host:port the listener is bound to, when it is known;
+	// links back to this ChatKeeper use it instead of the configured one.
+	Address string
 }
 type App struct {
 	viewerCache      map[string]*Viewer
@@ -196,7 +200,8 @@ func NewApp(o Options) (*App, error) {
 	}
 	if len(o.AllowedHosts) == 0 {
 		o.AllowedHosts = []string{o.Host}
-		if config.Loopback(o.Host) {
+		// localhost reaches a loopback listener and one on every interface.
+		if ip := net.ParseIP(o.Host); config.Loopback(o.Host) || ip != nil && ip.IsUnspecified() {
 			o.AllowedHosts = append(o.AllowedHosts, "localhost")
 		}
 	}
