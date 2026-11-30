@@ -3,6 +3,7 @@ package slack
 import (
 	"context"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -18,10 +19,54 @@ type budgetGate struct {
 	methods map[string]*methodBudget
 	changed chan struct{}
 	window  time.Duration
+	clock   BudgetClock
 }
 
 func newGate() callGate {
-	return &budgetGate{methods: map[string]*methodBudget{}, changed: make(chan struct{}), window: time.Minute}
+	clock := BudgetClock(realBudgetClock{})
+	if option := budgetClock.Load(); option != nil {
+		clock = option.clock
+	}
+	return newBudgetGate(clock)
+}
+
+// BudgetClock controls budget time and waiting independently of snapshot freshness.
+// Wait returns when until is reached, ctx is cancelled, or changed is closed.
+type BudgetClock interface {
+	Now() time.Time
+	Wait(ctx context.Context, until time.Time, changed <-chan struct{})
+}
+type clockOption struct{ clock BudgetClock }
+
+var budgetClock atomic.Pointer[clockOption]
+
+// SetBudgetClock installs a clock for newly constructed workspace gates. Call
+// only while callers are quiescent; restore after all refreshes have settled.
+// Nil selects the real clock. No token or transport gets special treatment.
+func SetBudgetClock(clock BudgetClock) func() {
+	var option *clockOption
+	if clock != nil {
+		option = &clockOption{clock: clock}
+	}
+	old := budgetClock.Swap(option)
+	gates.Clear()
+	return func() { budgetClock.Store(old); gates.Clear() }
+}
+
+type realBudgetClock struct{}
+
+func (realBudgetClock) Now() time.Time { return time.Now() }
+func (realBudgetClock) Wait(ctx context.Context, until time.Time, changed <-chan struct{}) {
+	timer := time.NewTimer(time.Until(until))
+	defer timer.Stop()
+	select {
+	case <-ctx.Done():
+	case <-changed:
+	case <-timer.C:
+	}
+}
+func newBudgetGate(clock BudgetClock) *budgetGate {
+	return &budgetGate{methods: map[string]*methodBudget{}, changed: make(chan struct{}), window: time.Minute, clock: clock}
 }
 
 func methodAllowance(method string) int {
@@ -66,7 +111,7 @@ func (g *budgetGate) Wait(ctx context.Context, method string, p priority) error 
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		now := time.Now()
+		now := g.clock.Now()
 		for len(m.sent) > 0 && !m.sent[0].Add(g.window).After(now) {
 			m.sent = m.sent[1:]
 		}
@@ -94,19 +139,13 @@ func (g *budgetGate) Wait(ctx context.Context, method string, p priority) error 
 			m.sent = append(m.sent, now)
 			return nil
 		}
-		delay := time.Until(next)
+		delay := next.Sub(now)
 		if delay <= 0 {
 			delay = g.window
 		}
 		changed := g.changed
-		timer := time.NewTimer(delay)
 		g.mu.Unlock()
-		select {
-		case <-ctx.Done():
-		case <-changed:
-		case <-timer.C:
-		}
-		timer.Stop()
+		g.clock.Wait(ctx, now.Add(delay), changed)
 		g.mu.Lock()
 	}
 }
@@ -121,7 +160,7 @@ func (g *budgetGate) Observe(method string, retryAfter time.Duration) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	m := g.method(method)
-	m.until = maxTime(m.until, time.Now().Add(retryAfter))
+	m.until = maxTime(m.until, g.clock.Now().Add(retryAfter))
 	if !specialMethod(method) {
 		limit := m.limit
 		if limit == 0 {

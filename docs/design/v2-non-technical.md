@@ -108,7 +108,7 @@ Implementation is **staged**, so the smallest safe part ships first:
 | Stage | PR | What | Not yet |
 |---|---|---|---|
 | A (minimum) | 1 | The refresher in `internal/plugins/slack/snapshot.go` writing to the in-memory `FactStore` (contract in 4.2), keyed by (workspace, kind); single-flight per key; serve-old-while-refreshing; every page reads only the snapshot; the existing per-token cooldown in `web.go` stays and publishes its state (`RateState`) for the slow-down line. | A restart refetches each kind once. No budget beyond single-flight and the cooldown. |
-| B | 1b | Snapshots persisted in SQLite (a second `pluginapi.FactStore`, 4.2), so a restart inside the "kept for" time refetches nothing; a per-method budget at half the published minimum, with user actions served before background refreshes; polling capture spaces `conversations.history` so channels × calls stays under 25/min and stretches the interval (and says so) when there are too many channels. | — |
+| B | 1b | Snapshots persisted in the independently versioned disposable `state/snapshots.json` cache (a second `pluginapi.FactStore`, 4.2; no app.db migration), so a restart inside the "kept for" time refetches nothing; a per-method budget at half the published minimum, with user actions served before background refreshes; polling capture spaces `conversations.history` so channels × calls stays under 25/min and stretches the interval (and says so) when there are too many channels. | — |
 | C | 9 | 30-minute live soak on a real workspace (4.4). | — |
 
 Stage A alone fixes what the owner saw in rc.11; B makes it hold across restarts and large workspaces. If G2 fails, B's history budget becomes 1 call/min with pages of 15 and the UI recommends the App-Level Token more strongly (4.5).
@@ -646,7 +646,7 @@ These are what let the parallel PRs meet without editing each other's files. Eac
 - **Before the workspace is saved** (setup screens 1 and 2): the page passes `"Workspace" "~setup"` (`setupWorkspace`) instead of an id. `requestDirectory` and `POST /api/facts/refresh` then read the workspace being connected in the visitor's own session, with the tokens pasted so far, through the same `FactReader`; a setup handler that already holds the setup calls `setupDirectory(ctx, z)`. Both are empty until a token is pasted, are read again when a token is pasted again, and are forgotten when the setup finishes, expires or is signed out of. Their facts are kept under an id of the form `~setup:<random>`, which is never a saved workspace's id. Signatures frozen in PR 0 (`web/directory.go`), bodies PR 1; PR 2, PR 3 and PR 5 only call them.
 - Both raise the DOM event `ck:pick` with `{name, value, label}` so the editor can redraw its sentence without knowing the picker's inside.
 
-**Snapshot and budget contract** (PR 0 declares all of it, with a working pass-through and a fake; PR 1 builds the refresher; PR 1b the SQLite store, the budget and the pacer)
+**Snapshot and budget contract** (PR 0 declares all of it, with a working pass-through and a fake; PR 1 builds the refresher; PR 1b the disposable snapshot cache, the budget and the pacer)
 
 "Snapshot" in this document is the locally stored copy of what Slack told us about a workspace. In code it is called *facts*, because `pluginapi.Snapshot` already means a saved thread.
 
