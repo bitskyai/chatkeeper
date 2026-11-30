@@ -139,6 +139,9 @@ func (h *harness) messages(method, root string) ([]message, error) {
 	return nil, errors.New("independent evidence pagination exceeded")
 }
 func (h *harness) thread() ([]message, error) {
+	if e := h.settled(4 * time.Minute); e != nil {
+		return nil, e
+	}
 	var out []message
 	root := ""
 	for i, token := range []string{h.bot, h.user, h.second, h.bot} {

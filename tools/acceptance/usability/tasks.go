@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"github.com/bitskyai/chatkeeper/internal/config"
 	"net/url"
+	"os"
 	"path/filepath"
 	"regexp"
 	"strings"
@@ -197,6 +198,16 @@ func (h *harness) tasks() {
 		if name == "" {
 			return "", errors.New("second account has no display name")
 		}
+		// The Workflow page lists people in the people picker (design
+		// 2.3); opening it is one of the task's clicks.
+		if !h.has("checkbox", name) && h.has("button", "Choose people or apps") {
+			if e := h.click("button", "Choose people or apps"); e != nil {
+				return "", e
+			}
+			if e := h.waitFor("checkbox", name, 5*time.Second); e != nil {
+				return "", e
+			}
+		}
 		if !h.has("checkbox", name) {
 			return h.unavailable("second account picker; select configured second member")
 		}
@@ -368,4 +379,43 @@ func (h *harness) waitForInitialScan() error {
 		}
 	}
 	return failure
+}
+
+// settled waits until ChatKeeper has finished the check that follows a
+// change to the workflow. Until then a marked thread counts as marked
+// before the change and is kept (design 3, #95), so a fixture thread posted
+// earlier proves nothing. A person who edits the workflow and then finds a
+// thread in Slack takes far longer than this script; the wait stands in for
+// that, and is bounded: a check that takes longer fails the fixture.
+func (h *harness) settled(patience time.Duration) error {
+	uri := url.URL{Scheme: "file", Path: filepath.Join(h.home, "state", "app.db"), RawQuery: "mode=ro"}
+	db, err := sql.Open("sqlite", uri.String())
+	if err != nil {
+		return nil
+	}
+	defer db.Close()
+	// A change saved a moment ago starts its check in the same moment.
+	if info, e := os.Stat(filepath.Join(h.home, "config.yaml")); e == nil {
+		if wait := time.Until(info.ModTime().Add(time.Second)); wait > 0 {
+			if e := h.pause(wait); e != nil {
+				return e
+			}
+		}
+	}
+	for end := time.Now().Add(patience); ; {
+		var deleting, armed, all int
+		// No row: Delete is off (or nothing is set up), nothing to wait for.
+		if db.QueryRow("SELECT count(*), coalesce(max(all_armed),0) FROM delete_epochs").Scan(&deleting, &all) != nil || deleting == 0 || all > 0 {
+			return nil
+		}
+		if db.QueryRow("SELECT count(*) FROM delete_armed").Scan(&armed) == nil && armed > 0 {
+			return nil
+		}
+		if time.Now().After(end) {
+			return fmt.Errorf("the check after the workflow change did not finish in %s", patience)
+		}
+		if e := h.pause(250 * time.Millisecond); e != nil {
+			return e
+		}
+	}
 }

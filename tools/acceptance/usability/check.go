@@ -119,6 +119,10 @@ var appManifest = regexp.MustCompile(`(?i)\bapp manifest\b`)
 var rebuiltPages = map[string]bool{}
 
 func rebuiltPage(route string) bool {
+	// The three setup screens share /setup and its sub-addresses.
+	if strings.HasPrefix(route, "/setup/") && rebuiltPages["/setup"] {
+		return true
+	}
 	return rebuiltPages[route] || rebuiltPages[strings.TrimSuffix(route, "/")]
 }
 

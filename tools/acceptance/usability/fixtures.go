@@ -117,3 +117,17 @@ func (h *harness) clickRow(ref []message, role, label string) error {
 	}
 	return h.snapshot("thread-action")
 }
+
+// waitFor waits until a control with this role and name is on the screen,
+// as a person waits for a list to open before choosing from it.
+func (h *harness) waitFor(role, label string, d time.Duration) error {
+	for deadline := time.Now().Add(d); !h.has(role, label); {
+		if time.Now().After(deadline) {
+			return fmt.Errorf("did not see %s %s before deadline", role, label)
+		}
+		if e := h.pause(100 * time.Millisecond); e != nil {
+			return e
+		}
+	}
+	return nil
+}

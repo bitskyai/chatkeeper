@@ -12,12 +12,13 @@ import (
 	"time"
 )
 
+// The setup screens are rebuilt: Connect, and Your workflow with the
+// Workflow page's editor. They share one address with Try it, so all three
+// are held to the redesign's words: "what works here" on Connect names
+// Workflow Builder, and the second screen is about the workflow.
+func init() { rebuiltPages["/setup"] = true }
+
 // tasksSetup registers T16 and T22 (the Connect screen and the update-the-app panel).
-// Pages this area rebuilt are added to rebuiltPages in an init here.
-//
-// The Connect screen shares its address with the other two setup screens, so
-// it is not in rebuiltPages; T16 holds its copy to the redesign's word list
-// itself.
 func (h *harness) tasksSetup() {
 	// A fresh home: both tasks happen on the first screen of a new install.
 	originalHome := h.home

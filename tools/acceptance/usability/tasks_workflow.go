@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"path/filepath"
+	"strings"
 	"time"
 
 	"github.com/bitskyai/chatkeeper/internal/config"
@@ -37,12 +38,17 @@ func (h *harness) pickWaitingEmoji(name string) error {
 	if e := h.click("button", "Waiting emoji"); e != nil {
 		return e
 	}
-	// Each list names its emoji with the field's name first.
-	choice := "Waiting emoji: " + name
-	if !h.has("radio", choice) {
+	// The field opens the emoji picker (design 2.3); the emoji is found by
+	// its name, as T14 finds its own.
+	// The picker names an emoji in words: "flowing sand", not "flowing_sand".
+	words := strings.ReplaceAll(name, "_", " ")
+	if e := h.typeInto("Search all emoji", words); e != nil {
+		return e
+	}
+	if e := h.waitFor("button", words, 5*time.Second); e != nil {
 		return h.uiMissing("emoji " + name + " in the list")
 	}
-	if e := h.click("radio", choice); e != nil {
+	if e := h.click("button", words); e != nil {
 		return e
 	}
 	for deadline := time.Now().Add(5 * time.Second); time.Now().Before(deadline); {

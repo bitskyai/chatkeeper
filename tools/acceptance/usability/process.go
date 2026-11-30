@@ -147,6 +147,7 @@ func (h *harness) proxyHandler(w http.ResponseWriter, r *http.Request) {
 	}
 	method := strings.TrimPrefix(r.URL.Path, "/api/")
 	timestamp := ""
+	h.trace(method, r.Header.Get("Authorization"))
 	if isMutation(method) {
 		body, e := io.ReadAll(io.LimitReader(r.Body, (1<<20)+1))
 		if e != nil || len(body) > 1<<20 {
@@ -245,4 +246,29 @@ func isMutation(method string) bool {
 }
 func (h *harness) allowedMutation(method, channel string) bool {
 	return channel != "" && (channel == h.channel || (method == "conversations.join" && h.secondJoin.Load() && h.secondChannel != "" && channel == h.secondChannel))
+}
+
+// trace appends one line for each call the app makes to the file named by
+// CK_HARNESS_TRACE: the time, the task under way, whose token it was and the
+// method. It is how a late save or delete is traced to the calls behind it.
+// No token and no argument is written.
+func (h *harness) trace(method, credential string) {
+	file := os.Getenv("CK_HARNESS_TRACE")
+	if file == "" {
+		return
+	}
+	who := "other"
+	switch credential {
+	case "Bearer " + h.bot:
+		who = "bot"
+	case "Bearer " + h.user:
+		who = "user"
+	}
+	task, _ := h.tracing.Load().(string)
+	h.traceMu.Lock()
+	defer h.traceMu.Unlock()
+	if f, e := os.OpenFile(file, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0600); e == nil {
+		fmt.Fprintf(f, "%s %s %s %s\n", time.Now().Format("15:04:05.000"), task, who, method)
+		_ = f.Close()
+	}
 }

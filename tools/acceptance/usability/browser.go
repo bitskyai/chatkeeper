@@ -84,10 +84,13 @@ func (h *harness) text() string {
 	}
 	return s
 }
+
+// waitText waits up to timeout. (The poll's own limit is 30 seconds unless
+// it is told otherwise, so a longer wait used to end early.)
 func (h *harness) waitText(s string, timeout time.Duration) error {
 	ctx, cancel := context.WithTimeout(h.ctx, timeout)
 	defer cancel()
-	if chromedp.Do(ctx, chromedp.Poll[chromedp.Void](fmt.Sprintf(`document.body.innerText.includes(%q)`, s), chromedp.WithPollingInterval(250*time.Millisecond))) != nil {
+	if chromedp.Do(ctx, chromedp.Poll[chromedp.Void](fmt.Sprintf(`document.body.innerText.includes(%q)`, s), chromedp.WithPollingInterval(250*time.Millisecond), chromedp.WithPollingTimeout(timeout))) != nil {
 		return fmt.Errorf("did not see %s before deadline", s)
 	}
 	return nil
@@ -157,6 +160,7 @@ func (h *harness) snapshot(label string) error {
 func (h *harness) task(id string, fn func() (string, error)) bool {
 	r := result{ID: id, Status: "PASS", Guesses: []string{}, Screenshots: []string{}}
 	h.current = &r
+	h.tracing.Store(id)
 	h.seenScreens = map[string]bool{}
 	start := time.Now()
 	detail, e := fn()
@@ -179,6 +183,9 @@ func (h *harness) task(id string, fn func() (string, error)) bool {
 		r.Detail = e.Error()
 	}
 	h.report.Results = append(h.report.Results, r)
+	// One line per task as it ends: a run takes most of an hour, and its
+	// report is written only at the end.
+	fmt.Fprintf(os.Stderr, "%s %s %s %.0fs %s\n", time.Now().Format("15:04:05"), r.ID, r.Status, r.Seconds, redact(r.Detail))
 	return r.Status == "PASS"
 }
 

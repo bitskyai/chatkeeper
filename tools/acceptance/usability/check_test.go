@@ -74,6 +74,16 @@ func TestRebuiltPageCopy(t *testing.T) {
 	if !rebuiltPage("/fixture") || !rebuiltPage("/fixture/") || rebuiltPage("/elsewhere") {
 		t.Fatal("rebuilt pages are named by route")
 	}
+	// Setup is one flow under one address: all of its screens or none.
+	if !rebuiltPage("/setup/") || !rebuiltPage("/setup/step") || !rebuiltPage("/setup/post-test") || rebuiltPage("/setup-other") {
+		t.Fatal("the setup screens are rebuilt together")
+	}
+	if v := pageViolations("/setup/step", "Workflow Builder steps need the App-Level Token."); len(v) != 0 {
+		t.Fatal("what works here on Connect:", v)
+	}
+	if len(pageViolations("/setup/step", "polling every 2 minutes")) == 0 || len(pageViolations("/setup/step", "cleanup token")) == 0 {
+		t.Fatal("setup screens are held to the redesign's list and the old words")
+	}
 }
 func TestBudgets(t *testing.T) {
 	r := result{ID: "T1", Seconds: 179, Clicks: 15, Pastes: 2, Screens: 3}
