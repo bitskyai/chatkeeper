@@ -57,7 +57,7 @@ func TestSetupValidation(t *testing.T) {
 			if !res.OK || !strings.Contains(string(res.Data), `"app_id":"AFIXTURE"`) {
 				t.Fatal(res)
 			}
-			if !strings.Contains(strings.Join(res.Messages, " "), "✓ ChatKeeper's token · Fixture") {
+			if !strings.Contains(strings.Join(res.Messages, " "), "✓ Bot User OAuth Token · ChatKeeper in Fixture") {
 				t.Fatal(res.Messages)
 			}
 

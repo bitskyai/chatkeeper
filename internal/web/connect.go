@@ -6,6 +6,8 @@ import (
 	"maps"
 	"net/http"
 	"net/url"
+	"slices"
+	"strings"
 	"time"
 
 	"github.com/bitskyai/chatkeeper/internal/config"
@@ -23,6 +25,51 @@ type connectView struct {
 	Guide     string
 	Workspace string
 	Slots     []pluginapi.CredentialSlot
+	// Fields are the token fields as they are now, in the slots' order.
+	Fields []connectField
+}
+
+// Field pairs a slot with its field, for the template.
+type slotField struct {
+	pluginapi.CredentialSlot
+	Field connectField
+}
+
+// TokenRows lists the token fields with what is known about each.
+func (v *connectView) TokenRows() []slotField {
+	var out []slotField
+	for i, s := range v.Slots {
+		row := slotField{CredentialSlot: s, Field: connectField{Slot: s.Key, Link: s.LinkURL}}
+		if i < len(v.Fields) {
+			row.Field = v.Fields[i]
+		}
+		out = append(out, row)
+	}
+	return out
+}
+
+// TokenRows lists the token fields of the setup screen. What is known about
+// each arrives after the page, from POST /setup/paste.
+func (p page) TokenRows() []slotField {
+	return (&connectView{Slots: p.CredentialSlots}).TokenRows()
+}
+
+// savedFields describes a running workspace's token fields without asking
+// the platform anything: which tokens are saved, and where each is copied.
+func (a *App) savedFields(ctx context.Context, entry config.Entry, step pluginapi.SetupStep) []connectField {
+	creds := a.savedCredentials(entry)
+	var out []connectField
+	for _, slot := range step.CredentialSlots {
+		f := a.testSlot(ctx, step, slot, setupState(entry.Workspace), pluginapi.Credentials{}).field
+		switch {
+		case creds[slot.Key] != "":
+			f.State, f.Text, f.Hint = fieldOK, "✓ Saved", maskToken(slot.Prefix, creds[slot.Key])
+		case slot.Optional:
+			f.Text = "Not added"
+		}
+		out = append(out, f)
+	}
+	return out
 }
 
 // connectStep is the plugin's setup step with credential slots.
@@ -55,14 +102,14 @@ func (a *App) connect(w http.ResponseWriter, r *http.Request, csrf string) {
 		http.Redirect(w, r, "/#workspace-"+entry.Workspace.ID, http.StatusSeeOther)
 		return
 	}
-	v := &connectView{Workspace: entry.Workspace.ID}
+	v := &connectView{Workspace: entry.Workspace.ID, Fields: a.savedFields(r.Context(), entry, step)}
 	for _, slot := range step.CredentialSlots {
 		// Any one token may be replaced on its own.
 		slot.Required = false
 		v.Slots = append(v.Slots, slot)
 	}
 	pg := page{Simple: true, Title: "Paste a new token", Kind: "connect", CSRF: csrf, Connect: v, Platform: entry.Plugin.Manifest().Name, Managed: !config.Writable(a.opts.Config)}
-	pg.Body = "Copy the token from the page " + pg.Platform + " shows for your app after installing, then paste it here. Each token is checked as soon as you paste it and saved when it works."
+	pg.Body = "In " + pg.Platform + ", click Copy next to the token and paste it here. Each token is checked as soon as you paste it and saved when it works."
 	// An optional upgrade (Make it instant) shows how to create its token,
 	// then takes it in the same paste box.
 	for _, up := range entry.Plugin.SetupFlow() {
@@ -86,19 +133,30 @@ func (a *App) connect(w http.ResponseWriter, r *http.Request, csrf string) {
 			}
 		}
 	}
+	// Each field's "Where is this?" help.
+	newHelper(entry.Plugin).decorate(&pg, step.Help)
 	a.render(w, pg)
 }
 
 // connectCheck tests the pasted tokens against this workspace and saves
-// each one that passes.
+// each one that passes. It answers what a paste during setup answers.
 func (a *App) connectCheck(w http.ResponseWriter, r *http.Request, entry config.Entry, step pluginapi.SetupStep) {
 	if !config.Writable(a.opts.Config) {
 		http.Error(w, "Configuration is managed; change credentials on the host.", http.StatusConflict)
 		return
 	}
-	pasted, err := sortPastedCredentials(r.FormValue("paste"), step.CredentialSlots)
+	from := r.FormValue("field")
+	text := r.FormValue("token")
+	if text == "" {
+		text = r.FormValue("paste")
+	}
+	pasted, err := sortPastedCredentials(text, step.CredentialSlots)
 	if err != nil {
-		http.Error(w, "Paste one token of each kind.", http.StatusBadRequest)
+		problem := notAToken
+		if strings.Contains(err.Error(), "conflicting") {
+			problem = twoOfOneKind
+		}
+		pasteProblem(w, from, problem, a.savedFields(r.Context(), entry, step), true)
 		return
 	}
 	ws := entry.Workspace
@@ -108,40 +166,36 @@ func (a *App) connectCheck(w http.ResponseWriter, r *http.Request, entry config.
 	maps.Copy(creds, pasted)
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), 3*time.Second)
 	defer cancel()
-	reply := map[string]pasteReply{}
-	saved := false
+	results := a.testSlots(ctx, step, setupState(ws), creds, slices.Collect(maps.Keys(pasted)))
+	first := requiredSlot(step.CredentialSlots)
 	savedKeys := []string{}
-	// The connection token first, so the others are checked against it.
-	keys := []string{}
+	checked := map[string]connectField{}
 	for _, slot := range step.CredentialSlots {
-		if pasted[slot.Key] != "" {
-			keys = append(keys, slot.Key)
+		got, ok := results[slot.Key]
+		if !ok {
+			continue
 		}
-	}
-	for _, key := range keys {
-		input, _ := json.Marshal(map[string]string{"credential_key": key})
-		env := pluginapi.Env{Credentials: maps.Clone(creds), HTTP: a.opts.HTTP}
-		result, e := core.Call(ctx, 3*time.Second, func(c context.Context) (pluginapi.StepResult, error) {
-			return step.Test(c, setupState(ws), input, env)
-		})
-		if e == nil && result.OK && len(result.Data) > 0 {
-			// The token must belong to this workspace's team.
-			var got map[string]any
-			_ = json.Unmarshal(result.Data, &got)
-			if team, _ := raw["team_id"].(string); team != "" && got["team_id"] != nil && got["team_id"] != team {
-				result = pluginapi.StepResult{Messages: []string{"This token belongs to a different workspace."}}
-			}
+		key, f := slot.Key, got.field
+		if from != "" && from != key {
+			f.MovedFrom = from
 		}
-		res := pasteResult(simpleConnectionResult(result), e, creds)
-		if res.OK {
+		if f.State == fieldWaiting {
+			f.State = fieldProblem
+		}
+		// The token must belong to this workspace's team.
+		var team string
+		_ = json.Unmarshal(got.data.TeamID, &team)
+		if want, _ := raw["team_id"].(string); f.State == fieldOK && key == first && want != "" && team != "" && team != want {
+			f.State, f.Text, f.Note, f.Hint = fieldProblem, "This token belongs to a different workspace.", "", ""
+		}
+		if f.State == fieldOK {
 			name := credentialReference(entry.Plugin, raw, key)
 			if key == "cleanup_token" && ws.Cleanup.TokenEnv != "" {
 				name = ws.Cleanup.TokenEnv
 			}
 			if name == "" || a.Secrets.Set(name, pasted[key]) != nil {
-				res = pasteReply{Messages: []string{"This token works but could not be saved. Environment credentials must be changed on the host."}}
+				f.State, f.Text, f.Note, f.Hint = fieldProblem, "This token works but could not be saved. Environment credentials must be changed on the host.", "", ""
 			} else {
-				saved = true
 				savedKeys = append(savedKeys, key)
 				if key == "cleanup_token" && ws.Cleanup.TokenEnv == "" {
 					cl, _ := raw["cleanup"].(map[string]any)
@@ -154,18 +208,29 @@ func (a *App) connectCheck(w http.ResponseWriter, r *http.Request, entry config.
 				}
 			}
 		}
-		reply[key] = res
+		checked[key] = f
 	}
-	if saved {
+	if len(savedKeys) > 0 {
 		a.stepsOnWithLiveToken(entry, savedKeys)
 		_ = a.Manager.Reload()
 		a.reconcileBuiltin()
 		a.forgetProbe(ws.ID)
 		a.forgetDirectory(ws.ID)
+		if running := a.running(ws.ID); running != nil {
+			entry = running.Entry
+		}
 	}
-	w.Header().Set("Content-Type", "application/json")
+	fields := a.savedFields(r.Context(), entry, step)
+	for i, f := range fields {
+		if got, ok := checked[f.Slot]; ok {
+			if got.State == fieldOK {
+				got.Text += " · saved"
+			}
+			fields[i] = got
+		}
+	}
 	w.Header().Set("Cache-Control", "no-store")
-	_ = json.NewEncoder(w).Encode(reply)
+	jsonReply(w, http.StatusOK, connectReply{PasteResult: pasteAnswer(fields, pasted, from), Fields: fields, Ready: true})
 }
 
 // connectURL is the repair page of a workspace.

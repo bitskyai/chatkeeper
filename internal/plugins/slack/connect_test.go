@@ -62,13 +62,13 @@ func TestConnectTokenLinesAndDeleteAccess(t *testing.T) {
 				t.Fatal(err)
 			}
 			text := strings.Join(res.Messages, "\n")
-			if !strings.Contains(text, "✓ ChatKeeper's token · Fixture") {
+			if !strings.Contains(text, "✓ Bot User OAuth Token · ChatKeeper in Fixture") {
 				t.Fatal(text)
 			}
 			if want != "none" {
-				line := "✓ Your token · @fixture · admin — can delete everyone's messages"
+				line := "✓ User OAuth Token · You (fixture) · admin"
 				if want == "own" {
-					line = "✓ Your token · @fixture · not an admin — only your own messages"
+					line = "✓ User OAuth Token · You (fixture) · not an admin\nYou're not a Slack admin, so Slack only lets ChatKeeper delete your own messages."
 				}
 				if !res.OK || !strings.Contains(text, line) {
 					t.Fatal(text, res.OK)
@@ -93,7 +93,7 @@ func TestUserTokenCanBePastedBeforeBot(t *testing.T) {
 		fmt.Fprint(w, `{"ok":true,"user":{"id":"UOWNER","name":"fixture","is_admin":true}}`)
 	}
 	res, err := step(t, "connect").Test(context.Background(), nil, json.RawMessage(`{"credential_key":"cleanup_token"}`), pluginapi.Env{Credentials: pluginapi.Credentials{"cleanup_token": "xoxp-synthetic"}, HTTP: f.Client()})
-	if err != nil || res.OK || !strings.Contains(strings.Join(res.Messages, " "), "pending: will be checked against ChatKeeper's token") {
+	if err != nil || res.OK || !strings.Contains(strings.Join(res.Messages, " "), "Kept. ChatKeeper checks it as soon as the Bot User OAuth Token is here.") {
 		t.Fatal(res, err)
 	}
 	f.Overrides["auth.test"] = func(w http.ResponseWriter, r *http.Request) {
@@ -126,12 +126,12 @@ func TestAppTokenBeforeBotWaitsForIdentity(t *testing.T) {
 	env := pluginapi.Env{Credentials: pluginapi.Credentials{"app_token": "xapp-synthetic"}, HTTP: f.Client()}
 	input := json.RawMessage(`{"credential_key":"app_token"}`)
 	result, err := step(t, "connect").Test(context.Background(), nil, input, env)
-	if err != nil || result.OK || !strings.Contains(strings.Join(result.Messages, " "), "Paste ChatKeeper's token") {
+	if err != nil || result.OK || !strings.Contains(strings.Join(result.Messages, " "), "as soon as the Bot User OAuth Token is here") {
 		t.Fatal("missing dependency not explained", result, err)
 	}
 	env.Credentials["bot_token"] = "xoxb-synthetic"
 	result, err = step(t, "connect").Test(context.Background(), nil, input, env)
-	if err != nil || !result.OK || !strings.Contains(strings.Join(result.Messages, " "), "✓ Instant mode · connected") {
+	if err != nil || !result.OK || !strings.Contains(strings.Join(result.Messages, " "), "✓ App-Level Token · Instant") {
 		t.Fatal(result, err)
 	}
 }

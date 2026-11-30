@@ -277,7 +277,7 @@ func TestBrowserHelpPopovers(t *testing.T) {
 	}
 
 	// The compact flow keeps help on Connect, with permissions collapsed.
-	run(chromedp.Evaluate[chromedp.Void](`document.querySelector('#token-paste').value = "xoxb-synthetic"; document.querySelector('#token-paste').dispatchEvent(new Event('input'));`))
+	run(chromedp.Evaluate[chromedp.Void](`document.querySelector('#token-bot_token').value = "xoxb-synthetic"; document.querySelector('#token-bot_token').dispatchEvent(new Event('input', {bubbles: true}));`))
 	run(chromedp.Poll[chromedp.Void](`!document.querySelector('button[value="continue"]').disabled`))
 	nav("main .actions button[type=submit]:last-of-type", "Your rule")
 	nav(`button[formaction="/setup/back"]`, "Connect Slack")

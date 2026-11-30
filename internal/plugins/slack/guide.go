@@ -36,6 +36,9 @@ const (
 	HelpWorkflowConfirm = "workflow.confirm"
 )
 
+// slotHelp is the help topic of one token field ("Where is this?").
+func slotHelp(slot string) string { return "token." + slot }
+
 // workflowHelp is the help shown on Settings > Integrations, in order.
 var workflowHelp = []string{HelpWorkflowEnable, HelpWorkflowNew, HelpWorkflowAddStep, HelpWorkflowConfirm, HelpWorkflowOutputs, HelpWorkflowPublish}
 
@@ -125,8 +128,8 @@ func (Plugin) HelpTopics() []pluginapi.HelpTopic {
 			Alt:  "Slack's Create from a manifest dialog with the manifest editor (1) and the Workspace picker (2) highlighted.",
 			More: []pluginapi.HelpImage{{Image: "create_app_choose.png", Alt: "Slack's Create new app chooser with Paste a manifest highlighted."}},
 			Steps: []string{
-				"Click **Create ChatKeeper in Slack** here. A Slack tab opens. If Slack asks you to sign in, sign in to the workspace you want to archive, then click the button here again.",
-				"If Slack shows **Create from a manifest** with ChatKeeper's manifest already in the editor, go to the next step. If it shows **Create new app** instead, click **Paste a manifest**, then **Continue**; click **YAML** above the editor, select everything in it and paste the manifest you copy from this page (**App manifest (YAML)**).",
+				"Click **Create Slack app** here. A Slack tab opens. If Slack asks you to sign in, sign in to the workspace you want to archive, then click the button here again.",
+				"If Slack shows **Create from a manifest** with ChatKeeper's manifest already in the editor, go to the next step. If it shows **Create new app** instead, click **Paste a manifest**, then **Continue**; click **YAML** above the editor, select everything in it and paste the manifest you copy from this page (**App manifest (YAML)**, under **Having trouble?**).",
 				"Under **Workspace**, open **Select a workspace** and choose your workspace.",
 				"Click **Next**. Slack shows a summary of the permissions (step 2 of 2).",
 				"Click **Create**. Slack opens your new app's **Basic Information** page. Keep that tab open for the next steps.",
@@ -142,7 +145,7 @@ func (Plugin) HelpTopics() []pluginapi.HelpTopic {
 				"In your app's settings, click **Install App** in the left menu (under **Settings**). The page is called **Installed App Settings**.",
 				"Click the green **Install to** <your workspace> button. If the app is already installed, the button says **Reinstall to** <your workspace>; click it after changing scopes.",
 				"Slack shows what the app may do. Click **Allow**.",
-				"Open **OAuth & Permissions**. One install gives both **User OAuth Token** and **Bot User OAuth Token** under **OAuth Tokens**. Paste either or both into ChatKeeper’s single box.",
+				"Open **OAuth & Permissions**. One install gives both **User OAuth Token** and **Bot User OAuth Token** under **OAuth Tokens**. Click **Copy** next to each and paste it into ChatKeeper. Any field takes any token.",
 			},
 			Mistakes: []string{
 				"**Request to Install** instead of Install: your workspace requires admin approval. Send the request and wait for an admin to approve it.",
@@ -154,10 +157,10 @@ func (Plugin) HelpTopics() []pluginapi.HelpTopic {
 				"Open **Install App** (or **OAuth & Permissions**) in the left menu of your app's settings.",
 				"Find **OAuth Tokens** and the field labelled **Bot User OAuth Token**. It starts with xoxb-; the User OAuth Token above it starts with xoxp-.",
 				"Click **Copy** next to it. The token starts with **xoxb-**.",
-				"Come back to **Connect Slack** and paste it into the single token box. It checks automatically; you can paste both tokens together.",
+				"Come back to ChatKeeper and paste it. It is checked as soon as you paste; a token pasted in the wrong field moves to the right one.",
 			},
 			Mistakes: []string{
-				"The single box also accepts the **User OAuth Token** (xoxp-). Do not paste the Client Secret or Signing Secret.",
+				"Do not paste the Client Secret or Signing Secret from **Basic Information**: they are not tokens.",
 				"No tokens shown: the app is not installed yet. Click **Install to** <your workspace> first.",
 			}},
 		{Key: HelpBotScopes, Title: "Add Bot Token Scopes", Image: "bot_scopes.png",
@@ -192,7 +195,7 @@ func (Plugin) HelpTopics() []pluginapi.HelpTopic {
 				"After reinstalling with User Token Scopes, open **OAuth & Permissions** (or **Install App**).",
 				"Under **OAuth Tokens** there are now two tokens. Use the top one, labelled **User OAuth Token**.",
 				"Click **Copy** next to **User OAuth Token**. It starts with **xoxp-**.",
-				"On **Connect Slack**, paste it into the single token box; it checks automatically. To replace access later, reconnect from Settings.",
+				"Paste it into ChatKeeper; it is checked as soon as you paste. To replace it later, use Settings.",
 			},
 			Mistakes: []string{
 				"Copying the **Bot User OAuth Token** (xoxb-): it can only delete ChatKeeper's own posts. For other people's posts it must start with xoxp-.",
@@ -207,7 +210,7 @@ func (Plugin) HelpTopics() []pluginapi.HelpTopic {
 				"In **Generate an app-level token**, type chatkeeper into **Token Name**.",
 				"Click **Add Scope** and choose **connections:write**. It is the only scope needed.",
 				"Click **Generate**. Click **Copy** next to the token (it starts with **xapp-**), then **Done**.",
-				"Paste it here into **App-Level Token (xapp-)** and click **Test connection**.",
+				"Paste it into ChatKeeper under **App-Level Token**. It is checked as soon as you paste.",
 			},
 			Mistakes: []string{
 				"Pasting the bot token (xoxb-) here: the app-level token starts with xapp-.",
@@ -225,6 +228,40 @@ func (Plugin) HelpTopics() []pluginapi.HelpTopic {
 			},
 			Mistakes: []string{
 				"Socket Mode off: Test connection fails and ChatKeeper falls back to checking every two minutes.",
+			}},
+		{Key: slotHelp("cleanup_token"), Title: "Where is the User OAuth Token?", Image: "copy_user_token.png",
+			Alt: "The User OAuth Token field (xoxp-) highlighted above the Bot User OAuth Token (xoxb-) on Slack's Installed App Settings page.",
+			Steps: []string{
+				"In Slack's settings for the ChatKeeper app, click **OAuth & Permissions** in the left menu.",
+				"Under **OAuth Tokens**, find **User OAuth Token**. It is the first one and starts with xoxp-.",
+				"Click **Copy** next to it, come back and paste.",
+			},
+			Mistakes: []string{
+				"No tokens shown: the app is not installed yet. Click **Install to** <your workspace>, then **Allow**.",
+				"It deletes as you. Slack only lets admins and owners delete other people's messages.",
+			}},
+		{Key: slotHelp("bot_token"), Title: "Where is the Bot User OAuth Token?", Image: "copy_bot_token.png",
+			Alt: "The Bot User OAuth Token field and its Copy button highlighted on Slack's Installed App Settings page, below the User OAuth Token.",
+			Steps: []string{
+				"In Slack's settings for the ChatKeeper app, click **OAuth & Permissions** in the left menu.",
+				"Under **OAuth Tokens**, find **Bot User OAuth Token**. It is the second one and starts with xoxb-.",
+				"Click **Copy** next to it, come back and paste.",
+			},
+			Mistakes: []string{
+				"No tokens shown: the app is not installed yet. Click **Install to** <your workspace>, then **Allow**.",
+				"The Client Secret and Signing Secret on **Basic Information** are not tokens.",
+			}},
+		{Key: slotHelp("app_token"), Title: "Where is the App-Level Token?", Image: "app_token.png",
+			Alt:  "The App-Level Tokens section of Slack's Basic Information page with the Generate Token and Scopes button highlighted.",
+			More: []pluginapi.HelpImage{{Image: "app_token_dialog.png", Alt: "Slack's Generate an app-level token dialog with the Token Name field (1) and the Add Scope button (2) highlighted."}},
+			Steps: []string{
+				"In Slack's settings for the ChatKeeper app, open **Basic Information** and scroll down to **App-Level Tokens**.",
+				"Click **Generate Token and Scopes**. Type chatkeeper as the name, click **Add Scope** and choose **connections:write**.",
+				"Click **Generate**, then **Copy**, come back and paste. It starts with xapp-.",
+			},
+			Mistakes: []string{
+				"This token is optional. Without it ChatKeeper still works and checks every 2 minutes.",
+				"Generate it inside the same Slack app the other two tokens come from.",
 			}},
 		{Key: HelpInviteBot, Title: "Invite the bot to a channel", Image: "invite_bot.png", Illustration: true,
 			Alt: "Illustration: a Slack channel message box with /invite @ChatKeeper typed in.",
