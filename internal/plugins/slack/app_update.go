@@ -170,6 +170,11 @@ func (Plugin) AppUpdate(ctx context.Context, ws pluginapi.Workspace, env plugina
 		}
 		var lines []string
 		for _, s := range manifestScopes(full, kind) {
+			// The plan scope is asked for only when the plan is wanted, so
+			// the caller can tell "the plan is hidden" from anything else.
+			if s == planScope && !plan {
+				continue
+			}
 			if !f.scopes[s] {
 				lines = append(lines, "      - "+s)
 			}
