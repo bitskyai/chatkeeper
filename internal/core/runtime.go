@@ -79,6 +79,9 @@ type Runtime struct {
 	lastNameTry time.Time
 	// polled is how many channels the last round read (see captureEvery).
 	polled atomic.Int64
+	// promptSweep is set when the next check of all channels is waited for
+	// rather than routine (see pluginapi.WithRoutine).
+	promptSweep atomic.Bool
 }
 
 func New(ws pluginapi.Workspace, p pluginapi.Plugin, env pluginapi.Env, store storage.Store) *Runtime {
@@ -537,6 +540,9 @@ func (r *Runtime) backfill(ctx context.Context, s pluginapi.Session, trace *Chec
 		if err := ctx.Err(); err != nil {
 			return changed, err
 		}
+		if e := r.serveArchives(ctx, s); fatal(e) {
+			return changed, e
+		}
 		var report *ChannelCheck
 		chErr := false
 		if trace != nil {
@@ -711,6 +717,9 @@ func (r *Runtime) backfill(ctx context.Context, s pluginapi.Session, trace *Chec
 		for k := range set {
 			if err := ctx.Err(); err != nil {
 				return changed, err
+			}
+			if e := r.serveArchives(ctx, s); fatal(e) {
+				return changed, e
 			}
 			ok, e := r.Refresh(ctx, s, k)
 			if report != nil {
@@ -894,6 +903,9 @@ func (r *Runtime) runOnce(ctx context.Context) error {
 	setupTicker := time.NewTicker(5 * time.Second)
 	defer setupTicker.Stop()
 	defer ticker.Stop()
+	// The first check of a session is waited for: it is what tells threads
+	// marked before a workflow from those marked after it.
+	r.promptSweep.Store(true)
 	r.Queue.Push(pluginapi.Event{Kind: "backfill"})
 	// One consumer owns mutable capture state. Timer enqueueing stays responsive to floods.
 	go func() {
@@ -947,7 +959,10 @@ func (r *Runtime) runOnce(ctx context.Context) error {
 			continue
 		}
 		if event.Kind == "backfill" {
-			_, e = r.Backfill(child, s)
+			// A check started by the timer, or by the plugin after a lost
+			// connection, is routine: the plugin may pace it. The first of
+			// a session and a repair are not.
+			_, e = r.Backfill(pluginapi.WithRoutine(child, !r.promptSweep.Swap(false)), s)
 		} else {
 			key := pluginapi.Key{Channel: event.Channel, RootTS: event.RootTS}
 			if !r.active[key.Channel] || event.Kind != "reaction" && !r.marked[key] {
@@ -988,6 +1003,7 @@ func (r *Runtime) enqueue(e pluginapi.Event) bool {
 	}
 	ok := r.Queue.Push(e)
 	if !ok {
+		r.promptSweep.Store(true)
 		r.logger().Warn("capture queue overflow; full repair scheduled")
 	}
 	return ok

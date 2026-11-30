@@ -6,6 +6,8 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+
+	"github.com/bitskyai/chatkeeper/pkg/pluginapi"
 )
 
 // priority orders calls waiting for the same budget: a person waiting comes
@@ -70,13 +72,18 @@ func withPriority(ctx context.Context, p priority) context.Context {
 	return context.WithValue(ctx, priorityKey{}, p)
 }
 
-// priorityOf is the priority a context carries; an unmarked call is capture.
+// priorityOf is the priority a context carries; an unmarked call is capture,
+// and the host's routine work is background.
 func priorityOf(ctx context.Context) priority {
 	if p, ok := ctx.Value(flightPriorityKey{}).(*flightPriority); ok {
 		return priority(p.value.Load())
 	}
 	if p, ok := ctx.Value(priorityKey{}).(priority); ok {
 		return p
+	}
+	// The host's periodic check of every channel: nobody waits for it.
+	if pluginapi.Routine(ctx) {
+		return prioBackground
 	}
 	return prioCapture
 }

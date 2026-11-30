@@ -55,6 +55,10 @@ type fixtureSession struct {
 	failHistory atomic.Bool
 	remove      atomic.Bool
 	badSnapshot atomic.Bool
+	// roots is how many threads History lists (one when zero); onHistory
+	// and onRoot see each call's context.
+	roots             int
+	onHistory, onRoot func(context.Context)
 }
 
 func (s *fixtureSession) Capabilities() pluginapi.Capabilities {
@@ -66,8 +70,11 @@ func (s *fixtureSession) VerifyIdentity(context.Context) (pluginapi.Identity, er
 func (s *fixtureSession) Channels(context.Context) ([]pluginapi.Channel, error) {
 	return []pluginapi.Channel{{ID: "CFIXTURE"}}, nil
 }
-func (s *fixtureSession) History(_ context.Context, ch, oldest string) ([]pluginapi.RootRef, error) {
+func (s *fixtureSession) History(ctx context.Context, ch, oldest string) ([]pluginapi.RootRef, error) {
 	s.history.Add(1)
+	if s.onHistory != nil {
+		s.onHistory(ctx)
+	}
 	if s.floodReady != nil {
 		<-s.floodReady
 	}
@@ -81,10 +88,17 @@ func (s *fixtureSession) History(_ context.Context, ch, oldest string) ([]plugin
 	if s.failHistory.Load() {
 		return nil, ErrPlugin
 	}
-	return []pluginapi.RootRef{{Channel: ch, RootTS: "100.000001", Reactions: []pluginapi.Reaction{{Name: "mark", Count: 1}}}}, nil
+	out := []pluginapi.RootRef{{Channel: ch, RootTS: "100.000001", Reactions: []pluginapi.Reaction{{Name: "mark", Count: 1}}}}
+	for i := 1; i < s.roots; i++ {
+		out = append(out, pluginapi.RootRef{Channel: ch, RootTS: fmt.Sprintf("%d.000001", 100+i), Reactions: []pluginapi.Reaction{{Name: "mark", Count: 1}}})
+	}
+	return out, nil
 }
 func (s *fixtureSession) Root(ctx context.Context, _ string, _ string) (pluginapi.Root, error) {
 	n := s.rootCalls.Add(1)
+	if s.onRoot != nil {
+		s.onRoot(ctx)
+	}
 	if s.rootEntered != nil {
 		if n == 1 {
 			close(s.rootEntered)

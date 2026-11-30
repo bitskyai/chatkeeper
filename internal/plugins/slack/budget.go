@@ -5,11 +5,16 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+
+	"github.com/bitskyai/chatkeeper/pkg/pluginapi"
 )
 
 type budgetRequest struct {
 	p      priority
 	flight *flightPriority
+	// routine: the call belongs to the check of every channel the host
+	// started on its timer (pluginapi.WithRoutine).
+	routine bool
 }
 
 func (r *budgetRequest) priority() priority {
@@ -23,7 +28,13 @@ type methodBudget struct {
 	sent  []time.Time
 	until time.Time
 	limit int
-	queue []*budgetRequest
+	// learned is when limit was last lowered by a 429, or raised again.
+	learned time.Time
+	// spare is how many routine reads may be sent now, and earned when the
+	// last of them was earned (see paced).
+	spare  int
+	earned time.Time
+	queue  []*budgetRequest
 }
 type budgetGate struct {
 	mu      sync.Mutex
@@ -76,6 +87,11 @@ func (realBudgetClock) Wait(ctx context.Context, until time.Time, changed <-chan
 	case <-timer.C:
 	}
 }
+
+// relearnAfter is how many quiet windows pass before an allowance lowered by
+// a 429 is raised again.
+const relearnAfter = 10
+
 func newBudgetGate(clock BudgetClock) *budgetGate {
 	return &budgetGate{methods: map[string]*methodBudget{}, changed: make(chan struct{}), window: time.Minute, clock: clock}
 }
@@ -86,7 +102,14 @@ func methodAllowance(method string) int {
 		return 10
 	case "users.info", "files.info":
 		return 50
-	case "auth.test", "chat.postMessage", "file.download":
+	case "auth.test":
+		// Special tier, published as "hundreds of requests per minute". Every
+		// start of a workspace and every action a person takes begins with
+		// it, several in a row, so it has a per-minute allowance like the
+		// tiers and is never spaced a second apart: that made a start take
+		// seconds, during which nothing was captured or deleted.
+		return 50
+	case "chat.postMessage", "file.download":
 		return 1
 	default:
 		return 25
@@ -107,6 +130,7 @@ func (g *budgetGate) Wait(ctx context.Context, method string, p priority) error 
 	g.mu.Lock()
 	m := g.method(method)
 	r := &budgetRequest{p: p}
+	r.routine = pluginapi.Routine(ctx)
 	if fp, ok := ctx.Value(flightPriorityKey{}).(*flightPriority); ok {
 		r.flight = fp
 		fp.mu.Lock()
@@ -147,7 +171,16 @@ func (g *budgetGate) Wait(ctx context.Context, method string, p priority) error 
 			}
 		}
 		next := m.until
-		allowance := methodAllowance(method)
+		full := methodAllowance(method)
+		// A lower allowance learned from a 429 is not kept for ever: after
+		// ten quiet minutes it is doubled, up to the usual one.
+		if m.limit > 0 && !m.learned.IsZero() && !now.Before(m.learned.Add(relearnAfter*g.window)) {
+			m.limit, m.learned = m.limit*2, now
+			if m.limit >= full {
+				m.limit = 0
+			}
+		}
+		allowance := full
 		if m.limit > 0 {
 			allowance = m.limit
 		}
@@ -157,14 +190,54 @@ func (g *budgetGate) Wait(ctx context.Context, method string, p priority) error 
 		} else if len(m.sent) >= allowance {
 			next = maxTime(next, m.sent[0].Add(g.window))
 		}
-		if method == "conversations.history" && len(m.sent) > 0 {
-			next = maxTime(next, m.sent[len(m.sent)-1].Add(g.window/time.Duration(allowance)))
+		// The routine check of every channel reads every marked thread
+		// again, so it is what uses an allowance up. It keeps a fifth of it
+		// back for the work somebody waits for (a new reaction, a deletion
+		// that is due), and it is spread over the minute: a few reads go
+		// together, then one at a time at an even pace. A whole minute's
+		// allowance at once made the next read wait up to a minute: longer
+		// than a capture step may take, so capture was restarted instead of
+		// continuing, and a deletion that was due waited behind it.
+		routine := r.routine && paced(method)
+		if routine {
+			share := routineShare(allowance)
+			if n := len(m.sent); n >= share {
+				next = maxTime(next, m.sent[n-share].Add(g.window))
+			}
+			together := max(1, share*2/5)
+			pace := g.window / time.Duration(max(1, share-together))
+			if m.earned.IsZero() {
+				m.spare, m.earned = together, now
+			}
+			// Each pace of time earns one more read, up to those that may
+			// go together.
+			if n := int(now.Sub(m.earned) / pace); n > 0 {
+				m.spare, m.earned = m.spare+n, m.earned.Add(time.Duration(n)*pace)
+			}
+			if m.spare >= together {
+				m.spare, m.earned = together, now
+			}
+			if m.spare == 0 {
+				next = maxTime(next, m.earned.Add(pace))
+			}
 		}
 		if first == r && !next.After(now) {
+			if routine {
+				m.spare--
+			}
 			m.sent = append(m.sent, now)
 			return nil
 		}
 		delay := next.Sub(now)
+		// A wait the caller cannot afford is refused now, as an active
+		// Retry-After is (waitCooldown): the capture step ends and the next
+		// one continues, instead of the step running out of time.
+		// (An injected clock does not pass real time while it waits.)
+		if _, real := g.clock.(realBudgetClock); real {
+			if deadline, ok := ctx.Deadline(); ok && delay > 0 && time.Until(deadline) < delay {
+				return errRateLimited
+			}
+		}
 		if delay <= 0 {
 			delay = g.window
 		}
@@ -191,11 +264,32 @@ func (g *budgetGate) Observe(method string, retryAfter time.Duration) {
 		if limit == 0 {
 			limit = methodAllowance(method)
 		}
-		m.limit = max(1, limit/2)
+		m.limit, m.learned = max(1, limit/2), g.clock.Now()
 	}
 	g.signal()
 }
 
+// paced names the reads capture makes for every thread on every check of
+// all channels, the calls that use an allowance up. The routine check
+// (pluginapi.WithRoutine) leaves a fifth of the allowance alone (5 of 25)
+// and keeps a pace: two fifths of its share may go together (8 of 20), the
+// rest one at a time (every 5 seconds). What somebody waits for (a new
+// reaction, a deletion that is due, the first check after a change to the
+// workflow) is sent as it comes, up to the allowance.
+func paced(method string) bool {
+	switch method {
+	case "conversations.history", "conversations.replies", "reactions.get", "chat.getPermalink":
+		return true
+	}
+	return false
+}
+
+// routineShare is how much of a method's allowance the routine check may
+// use in a minute: all but a fifth.
+func routineShare(allowance int) int { return allowance - allowance/5 }
+
+// specialMethod names the calls sent at most once a second: posting has a
+// published limit of about one message a second, and file downloads none.
 func specialMethod(method string) bool {
-	return method == "auth.test" || method == "chat.postMessage" || method == "file.download"
+	return method == "chat.postMessage" || method == "file.download"
 }

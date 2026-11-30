@@ -68,3 +68,21 @@ func (r *Runtime) archiveNow(ctx context.Context, s pluginapi.Session, req archi
 	req.done <- archiveResult{snapshot: snap, err: e}
 	return nil
 }
+
+// serveArchives captures the threads asked for with ArchiveNow while a check
+// of all channels is under way, between two of its threads. A deletion that
+// is due waits for such a capture; without this it waited for the whole
+// check, which a busy workspace or a paced plugin makes long. The request is
+// about one thread and is not routine, whatever the check is.
+func (r *Runtime) serveArchives(ctx context.Context, s pluginapi.Session) error {
+	for {
+		select {
+		case req := <-r.archives:
+			if e := r.archiveNow(pluginapi.WithRoutine(ctx, false), s, req); fatal(e) {
+				return e
+			}
+		default:
+			return nil
+		}
+	}
+}
