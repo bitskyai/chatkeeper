@@ -476,6 +476,18 @@ func (r *Runtime) Backfill(ctx context.Context, s pluginapi.Session) (int, error
 	return r.backfill(ctx, s, nil)
 }
 
+// A thread whose read fails during a check of all channels is read again
+// later in the same check: after sweepPause, until sweepPatience has been
+// waited in that channel, and unless it had failed in an earlier check. A plugin out of calls for
+// the minute (after several workflow changes in a row, or told to slow
+// down) refuses reads for a while; without the second try the check ended
+// incomplete and the next came with the timer. Until a check is complete,
+// newly marked threads count as marked before the change.
+const (
+	sweepPause    = 10 * time.Second
+	sweepPatience = 80 * time.Second
+)
+
 // RecentWindow bounds incremental polls. A reaction can be added to a root of any
 // age, and history reads filter by post time, so each poll rescans roots posted in
 // this window; older roots are rescanned by the hourly full pass or Check now.
@@ -714,14 +726,42 @@ func (r *Runtime) backfill(ctx context.Context, s pluginapi.Session, trace *Chec
 				set[pluginapi.Key{Channel: event.Channel, RootTS: event.RootTS}] = true
 			}
 		}
+		pending := make([]pluginapi.Key, 0, len(set))
 		for k := range set {
+			pending = append(pending, k)
+		}
+		// A thread that already failed in an earlier check is not waited
+		// for: its trouble is not a passing one.
+		again, broken := map[pluginapi.Key]bool{}, map[pluginapi.Key]bool{}
+		for k := range set {
+			_, broken[k] = r.failures[k]
+		}
+		var waited time.Duration
+		pause := false
+		for len(pending) > 0 {
+			k := pending[0]
+			pending = pending[1:]
 			if err := ctx.Err(); err != nil {
 				return changed, err
 			}
 			if e := r.serveArchives(ctx, s); fatal(e) {
 				return changed, e
 			}
+			if again[k] && pause {
+				// Each round of further tries comes after one pause.
+				pause = false
+				waited += sweepPause
+				if e := r.pauseServing(ctx, s, sweepPause); e != nil {
+					return changed, e
+				}
+			}
 			ok, e := r.Refresh(ctx, s, k)
+			if e != nil && !fatal(e) && trace == nil && !broken[k] && waited < sweepPatience && ctx.Err() == nil {
+				// Again, after the other threads and a pause.
+				again[k], pause = true, true
+				pending = append(pending, k)
+				continue
+			}
 			if report != nil {
 				report.result(k.RootTS, ok, r.marked[k], r.Cause(e), r.gaps[k])
 			}

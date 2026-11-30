@@ -59,6 +59,8 @@ type fixtureSession struct {
 	// and onRoot see each call's context.
 	roots             int
 	onHistory, onRoot func(context.Context)
+	// rootErrs is how many more Root calls fail.
+	rootErrs atomic.Int64
 }
 
 func (s *fixtureSession) Capabilities() pluginapi.Capabilities {
@@ -98,6 +100,9 @@ func (s *fixtureSession) Root(ctx context.Context, _ string, _ string) (pluginap
 	n := s.rootCalls.Add(1)
 	if s.onRoot != nil {
 		s.onRoot(ctx)
+	}
+	if s.rootErrs.Add(-1) >= 0 {
+		return pluginapi.Root{}, ErrPlugin
 	}
 	if s.rootEntered != nil {
 		if n == 1 {

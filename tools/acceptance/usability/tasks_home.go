@@ -145,6 +145,12 @@ func (h *harness) tasksHome() {
 		if e := h.start(); e != nil {
 			return errors.New("restart failed")
 		}
+		// The start reads every marked thread again and uses most of the
+		// minute's calls for it. Nobody marks a thread in the second
+		// ChatKeeper starts; the task begins once that minute is over.
+		if e := h.pause(75 * time.Second); e != nil {
+			return e
+		}
 		return h.homePage()
 	}) {
 		h.task("T11-restart", slowedDown)

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"github.com/bitskyai/chatkeeper/pkg/pluginapi"
+	"time"
 )
 
 // ErrNotCaptured reports a thread outside the workspace's captured channels.
@@ -83,6 +84,27 @@ func (r *Runtime) serveArchives(ctx context.Context, s pluginapi.Session) error 
 			}
 		default:
 			return nil
+		}
+	}
+}
+
+// pauseServing waits d inside a check, still serving the captures asked for
+// with ArchiveNow. It returns early with the context's error or a fatal one.
+func (r *Runtime) pauseServing(ctx context.Context, s pluginapi.Session, d time.Duration) error {
+	timer := time.NewTimer(d)
+	defer timer.Stop()
+	tick := time.NewTicker(250 * time.Millisecond)
+	defer tick.Stop()
+	for {
+		if e := r.serveArchives(ctx, s); fatal(e) {
+			return e
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-timer.C:
+			return nil
+		case <-tick.C:
 		}
 	}
 }

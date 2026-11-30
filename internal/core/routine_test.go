@@ -103,3 +103,40 @@ func TestArchiveNowIsServedInsideACheck(t *testing.T) {
 		}
 	}
 }
+
+// A thread whose read is refused during a check (a plugin out of calls for
+// the minute) is read again later in the same check, so the check ends
+// complete instead of leaving the rest to the timer.
+func TestCheckReadsAFailedThreadAgain(t *testing.T) {
+	s := &fixtureSession{mode: "poll", roots: 3}
+	s.remove.Store(true)
+	// All three threads are refused, then one of them once more.
+	s.rootErrs.Store(4)
+	synctest.Test(t, func(t *testing.T) {
+		r := makeRuntime(t, s, fixtureHooks{})
+		start := time.Now()
+		if _, e := r.Backfill(context.Background(), s); e != nil {
+			t.Fatal("the check ended incomplete:", e)
+		}
+		if got := s.rootCalls.Load(); got != 7 {
+			t.Fatalf("reads: %d, want three threads and four further tries", got)
+		}
+		if waited := time.Since(start); waited != 2*sweepPause {
+			t.Fatal("one pause before each round of further tries:", waited)
+		}
+		// Patience ends: the check says it is incomplete.
+		s.rootErrs.Store(1000)
+		start = time.Now()
+		if _, e := r.Backfill(context.Background(), s); e == nil {
+			t.Fatal("a check with failing threads was reported complete")
+		}
+		if waited := time.Since(start); waited != sweepPatience {
+			t.Fatal("waited for failing threads:", waited)
+		}
+		// Threads that failed in the check before are not waited for again.
+		start = time.Now()
+		if _, e := r.Backfill(context.Background(), s); e == nil || time.Since(start) != 0 {
+			t.Fatal("waited for threads known to fail:", e, time.Since(start))
+		}
+	})
+}
