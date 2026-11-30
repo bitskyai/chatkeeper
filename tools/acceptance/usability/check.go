@@ -65,10 +65,42 @@ func violations(s string, simple bool) []string {
 		}
 	}
 	if simple {
-		for _, w := range []string{"cleanup", "approval", "workflow", "source", "trigger"} {
+		for _, w := range simpleWords {
 			if regexp.MustCompile(`(?i)\b` + w + `\b`).MatchString(s) {
 				out = append(out, w)
 			}
+		}
+	}
+	return out
+}
+
+// simpleWords are the product's old words, banned on the simple pages.
+// "workflow" and "trigger" are the product's own words now.
+var simpleWords = []string{"cleanup", "approval", "source"}
+
+// rebuiltWords are banned on every page the redesign has rebuilt
+// (docs/design/v2-non-technical.md, section 2), outside Activity's
+// technical view. The one exception: the update-the-app panel may say
+// "App Manifest", the name of the page the person has to find.
+var rebuiltWords = []string{"socket mode", "manifest", "plugin", "polling", "epoch"}
+
+var appManifest = regexp.MustCompile(`(?i)\bapp manifest\b`)
+
+// rebuiltPages are the routes held to rebuiltWords. Each tasks_<area>.go
+// adds the pages its pull request rebuilt, in its init.
+var rebuiltPages = map[string]bool{}
+
+func rebuiltPage(route string) bool {
+	return rebuiltPages[route] || rebuiltPages[strings.TrimSuffix(route, "/")]
+}
+
+// rebuiltViolations lists the rebuiltWords a rebuilt page shows.
+func rebuiltViolations(s string) []string {
+	var out []string
+	s = appManifest.ReplaceAllString(s, "")
+	for _, w := range rebuiltWords {
+		if regexp.MustCompile(`(?i)\b` + strings.ReplaceAll(w, " ", `\s+`) + `s?\b`).MatchString(s) {
+			out = append(out, w)
 		}
 	}
 	return out
@@ -136,12 +168,13 @@ func (r report) write(dir string) error {
 }
 
 func simpleCopyPage(route, _ string) bool {
-	return route == "/" || route == "/setup" || strings.HasPrefix(route, "/setup/") || route == "/rules" || strings.HasPrefix(route, "/rules/") || route == "/dashboard" || strings.HasPrefix(route, "/dashboard/")
+	return route == "/" || route == "/setup" || strings.HasPrefix(route, "/setup/") || route == "/workflow" || strings.HasPrefix(route, "/workflow/") || route == "/dashboard" || strings.HasPrefix(route, "/dashboard/")
 }
 
-// copyExempt names the only page whose visible copy is not checked: Logs,
-// by route. Nothing a page declares about itself can exempt it.
-func copyExempt(route string) bool { return route == "/logs" || route == "/logs/" }
+// copyExempt names the only page whose visible copy is not checked:
+// Activity (it was called Logs), by route. Nothing a page declares about
+// itself can exempt it.
+func copyExempt(route string) bool { return route == "/activity" }
 
 func (h *harness) uiMissing(detail string) error {
 	got, e := h.unavailable(detail)

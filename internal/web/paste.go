@@ -168,3 +168,7 @@ func simpleConnectionResult(result pluginapi.StepResult) pluginapi.StepResult {
 	result.FieldErrors = nil
 	return result
 }
+
+// appUpdateCheck is POST /api/app-update/check: "Check again" on the
+// update-the-app panel. It answers pluginapi.AppUpdateCheck.
+func (a *App) appUpdateCheck(w http.ResponseWriter, r *http.Request) { notBuilt(w) }

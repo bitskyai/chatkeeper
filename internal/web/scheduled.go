@@ -208,7 +208,7 @@ func scheduledChip(platform string, o *scheduledOutcome, on bool) (recentChip, b
 }
 
 // scheduledURL is where Logs lists a workspace's scheduled runs.
-func scheduledURL(ws string) string { return "/logs/#scheduled-" + url.PathEscape(ws) }
+func scheduledURL(ws string) string { return "/activity#scheduled-" + url.PathEscape(ws) }
 
 // scheduledProblem is the dashboard problem of a schedule whose last
 // finished run failed, with its one fix. A later run that works clears it.

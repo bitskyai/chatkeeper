@@ -62,7 +62,7 @@ func TestRESTAuthValidationAndOpenAPI(t *testing.T) {
 	if e := a.newSession(rw, rr); e != nil {
 		t.Fatal(e)
 	}
-	for _, path := range []string{"/api/search?q=archive", "/search?q=archive", "/mcp"} {
+	for _, path := range []string{"/api/search?q=archive", "/threads?q=archive", "/mcp"} {
 		r := httptest.NewRequest("GET", "http://127.0.0.1"+path, nil)
 		r.AddCookie(rw.Result().Cookies()[0])
 		w := httptest.NewRecorder()
@@ -204,7 +204,7 @@ func TestRESTArchiveQueriesPaginationAndSearchHTML(t *testing.T) {
 		path     string
 		code     int
 		contains string
-	}{{"/api/search?q=Synthetic&workspace=one&channel=CFIXTURE&from=100&to=101", 200, "100.000001"}, {"/api/threads/one/CFIXTURE/100.000001", 200, "Synthetic reply"}, {"/search?q=Synthetic&limit=1", 200, "Next page"}, {"/search?q=caf%C3%A9", 200, "CFIXTURE"}, {"/api/search?q=NEAR(foo,%20bad)", 400, "error"}, {"/api/search?q=*", 400, "error"}} {
+	}{{"/api/search?q=Synthetic&workspace=one&channel=CFIXTURE&from=100&to=101", 200, "100.000001"}, {"/api/threads/one/CFIXTURE/100.000001", 200, "Synthetic reply"}, {"/threads?q=Synthetic&limit=1", 200, "Next page"}, {"/threads?q=caf%C3%A9", 200, "CFIXTURE"}, {"/api/search?q=NEAR(foo,%20bad)", 400, "error"}, {"/api/search?q=*", 400, "error"}} {
 		w := get(tc.path)
 		if w.Code != tc.code || !strings.Contains(w.Body.String(), tc.contains) {
 			t.Fatal(tc, w.Code, w.Body)

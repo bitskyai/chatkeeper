@@ -6,13 +6,11 @@ import (
 	"context"
 	"crypto/sha256"
 	"crypto/subtle"
-	"embed"
 	"errors"
 	"github.com/bitskyai/chatkeeper/internal/core"
 	"github.com/bitskyai/chatkeeper/internal/export"
 	"github.com/bitskyai/chatkeeper/internal/storage"
 	"github.com/bitskyai/chatkeeper/pkg/pluginapi"
-	"html/template"
 	"io"
 	"net"
 	"net/http"
@@ -22,10 +20,6 @@ import (
 	"sync"
 	"time"
 )
-
-//go:embed templates/*.html
-var templates embed.FS
-var pages = template.Must(template.New("viewer").Funcs(simpleTemplateFuncs()).ParseFS(templates, "templates/*.html"))
 
 type Source struct {
 	Store   storage.Store
@@ -363,4 +357,32 @@ func savedLabel(ctx context.Context, source Source, s *pluginapi.Snapshot, k plu
 		label += " · deleted from " + firstNonEmpty(source.Platform, "the chat")
 	}
 	return label
+}
+
+// threads is Saved threads (/threads): today the search form and its results.
+func (a *App) threads(w http.ResponseWriter, r *http.Request) {
+	if r.URL.Path != "/threads" {
+		http.NotFound(w, r)
+		return
+	}
+	a.readAPI(w, r)
+}
+
+// savedThread serves a saved thread and the lists above it (/view/...), to
+// the signed-in administrator or to the holder of the API token.
+func (a *App) savedThread(w http.ResponseWriter, r *http.Request) {
+	a.Manager.Read(func() {
+		id, _ := a.session(r)
+		if id != "" {
+			a.refreshCookie(w, r)
+			a.serveViewer(w, r, "")
+			return
+		}
+		token := a.Manager.BearerToken()
+		if token == "" {
+			w.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+		a.serveViewer(w, r, token)
+	})
 }

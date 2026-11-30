@@ -26,7 +26,7 @@ func newRulesFixture(t *testing.T) (*builtinFixture, func(method, path string, v
 		ownerToken(t, f)
 	})
 	send := f.session()
-	w := send("GET", "/rules?workspace=fixture", nil)
+	w := send("GET", "/workflow?workspace=fixture", nil)
 	if w.Code != 200 {
 		t.Fatal(w.Code, w.Body.String())
 	}
@@ -70,7 +70,7 @@ func body(t *testing.T, r *http.Response) string {
 }
 
 // The words and shapes design §6.2 keeps off the simple pages.
-var banned = regexp.MustCompile(`(?i:\b(?:cleanup|approval|workflow|source|trigger)\b)|\b[TCUBAFDGW][A-Z0-9]*[0-9][A-Z0-9]*\b|\b[0-9]{10}\.[0-9]{6}\b|\b[a-z][a-z_.]*:(?:read|write|history|join|manage)\b`)
+var banned = regexp.MustCompile(`(?i:\b(?:cleanup|approval|source)\b)|\b[TCUBAFDGW][A-Z0-9]*[0-9][A-Z0-9]*\b|\b[0-9]{10}\.[0-9]{6}\b|\b[a-z][a-z_.]*:(?:read|write|history|join|manage)\b`)
 
 // visible strips tags, scripts and attributes so only the copy is checked.
 func visible(html string) string {
@@ -80,7 +80,7 @@ func visible(html string) string {
 
 func TestRulesSentenceAndDeleteToggle(t *testing.T) {
 	f, do, _ := newRulesFixture(t)
-	page := body(t, do("GET", "/rules?workspace=fixture", nil))
+	page := body(t, do("GET", "/workflow?workspace=fixture", nil))
 	for _, want := range []string{`data-flow="simple"`, "<h1>Rules</h1>", "react with", "ChatKeeper saves the whole thread to", "and deletes it from Slack after", `role="switch" aria-checked="true"`, "More options", "Recent"} {
 		if !strings.Contains(page, want) {
 			t.Fatalf("Rules lacks %q", want)
@@ -90,7 +90,7 @@ func TestRulesSentenceAndDeleteToggle(t *testing.T) {
 		t.Fatalf("Rules shows %q", m)
 	}
 	// Turning delete off saves at once and the sentence says so.
-	page = body(t, do("POST", "/rules?workspace=fixture", url.Values{"delete": {"off"}}))
+	page = body(t, do("POST", "/workflow?workspace=fixture", url.Values{"delete": {"off"}}))
 	if !strings.Contains(page, "and leaves it in Slack.") || !strings.Contains(page, `aria-checked="false"`) {
 		t.Fatal("delete off not shown")
 	}
@@ -98,20 +98,20 @@ func TestRulesSentenceAndDeleteToggle(t *testing.T) {
 		t.Fatal("delete still on")
 	}
 	// Turning it on needs the consent.
-	page = body(t, do("POST", "/rules?workspace=fixture", url.Values{"delete": {"on"}}))
+	page = body(t, do("POST", "/workflow?workspace=fixture", url.Values{"delete": {"on"}}))
 	if !strings.Contains(page, "Confirm that marked threads will be deleted") || f.workspace().Workflow.Delete.Enabled {
 		t.Fatal("delete turned on without consent")
 	}
-	page = body(t, do("POST", "/rules?workspace=fixture", url.Values{"delete": {"on"}, "consent": {"1"}}))
+	page = body(t, do("POST", "/workflow?workspace=fixture", url.Values{"delete": {"on"}, "consent": {"1"}}))
 	ws := f.workspace()
 	if !deleteOn(ws) || ws.Workflow.Delete.Undo != time.Minute || !strings.Contains(page, "Delete is on.") {
 		t.Fatal("delete not on after consent", ws.Workflow.Delete, visible(page))
 	}
 	// Minutes come from the listed values only.
-	if page = body(t, do("POST", "/rules?workspace=fixture", url.Values{"delete": {"on"}, "minutes": {"7"}})); !strings.Contains(page, "Choose one of the listed times.") {
+	if page = body(t, do("POST", "/workflow?workspace=fixture", url.Values{"delete": {"on"}, "minutes": {"7"}})); !strings.Contains(page, "Choose one of the listed times.") {
 		t.Fatal("unlisted minutes accepted")
 	}
-	body(t, do("POST", "/rules?workspace=fixture", url.Values{"delete": {"on"}, "minutes": {"10"}}))
+	body(t, do("POST", "/workflow?workspace=fixture", url.Values{"delete": {"on"}, "minutes": {"10"}}))
 	if f.workspace().Workflow.Delete.Undo != 10*time.Minute {
 		t.Fatal("minutes not saved")
 	}
@@ -120,7 +120,7 @@ func TestRulesSentenceAndDeleteToggle(t *testing.T) {
 // Anyone saves; only the installer and chosen people delete.
 func TestRulesAnyoneSavesOnlyOwnersDelete(t *testing.T) {
 	f, do, _ := newRulesFixture(t)
-	page := body(t, do("POST", "/rules?workspace=fixture", url.Values{"who_changed": {"1"}, "who": {"any"}, "delete": {"on"}}))
+	page := body(t, do("POST", "/workflow?workspace=fixture", url.Values{"who_changed": {"1"}, "who": {"any"}, "delete": {"on"}}))
 	if !strings.Contains(page, "only when the reaction is from you") {
 		t.Fatal("anyone clause missing")
 	}
@@ -132,11 +132,11 @@ func TestRulesAnyoneSavesOnlyOwnersDelete(t *testing.T) {
 	f.a.probeMu.Lock()
 	f.a.dirs = map[string]*ruleDirectory{"fixture": {at: time.Now(), people: []pluginapi.Choice{{ID: "UOWNER", Label: "Owner"}, {ID: "UANA", Label: "Ana"}}}}
 	f.a.probeMu.Unlock()
-	page = body(t, do("POST", "/rules?workspace=fixture", url.Values{"who_changed": {"1"}, "who": {"people"}, "owners": {"UANA"}, "delete": {"on"}}))
+	page = body(t, do("POST", "/workflow?workspace=fixture", url.Values{"who_changed": {"1"}, "who": {"people"}, "owners": {"UANA"}, "delete": {"on"}}))
 	if !strings.Contains(page, "Ana will be able to delete threads by reacting.") || !strings.Contains(page, "data-owners-continue") || strings.Contains(strings.Join(f.workspace().CleanupApproval().Owners, ","), "UANA") {
 		t.Fatal("no confirmation for the added person")
 	}
-	page = body(t, do("POST", "/rules?workspace=fixture", url.Values{"who_changed": {"1"}, "owners_consent": {"1"}, "who": {"people"}, "owners": {"UANA"}, "delete": {"on"}}))
+	page = body(t, do("POST", "/workflow?workspace=fixture", url.Values{"who_changed": {"1"}, "owners_consent": {"1"}, "who": {"people"}, "owners": {"UANA"}, "delete": {"on"}}))
 	if !strings.Contains(page, "Ana can also delete threads by reacting.") {
 		t.Fatal("no note for the added person")
 	}
@@ -145,12 +145,12 @@ func TestRulesAnyoneSavesOnlyOwnersDelete(t *testing.T) {
 		t.Fatal("people not saved", ws.Trigger, ws.CleanupApproval())
 	}
 	// Back to you only.
-	body(t, do("POST", "/rules?workspace=fixture", url.Values{"who_changed": {"1"}, "who": {"owner"}, "owners": {"UANA"}, "delete": {"on"}}))
+	body(t, do("POST", "/workflow?workspace=fixture", url.Values{"who_changed": {"1"}, "who": {"owner"}, "owners": {"UANA"}, "delete": {"on"}}))
 	if ws = f.workspace(); strings.Join(ws.Trigger.Owners, ",") != "UOWNER" || strings.Join(ws.CleanupApproval().Owners, ",") != "UOWNER" {
 		t.Fatal("you only not saved", ws.Trigger)
 	}
 	// An unknown person cannot be added by posting an id.
-	body(t, do("POST", "/rules?workspace=fixture", url.Values{"who_changed": {"1"}, "owners_consent": {"1"}, "who": {"people"}, "owners": {"UMALLORY"}, "delete": {"on"}}))
+	body(t, do("POST", "/workflow?workspace=fixture", url.Values{"who_changed": {"1"}, "owners_consent": {"1"}, "who": {"people"}, "owners": {"UMALLORY"}, "delete": {"on"}}))
 	if ws = f.workspace(); strings.Contains(strings.Join(ws.CleanupApproval().Owners, ","), "UMALLORY") {
 		t.Fatal("unknown person gained delete")
 	}
@@ -159,12 +159,12 @@ func TestRulesAnyoneSavesOnlyOwnersDelete(t *testing.T) {
 // One emoji does both; the approval follows it.
 func TestRulesEmojiChangesBoth(t *testing.T) {
 	f, do, _ := newRulesFixture(t)
-	body(t, do("POST", "/rules?workspace=fixture", url.Values{"reaction": {"bookmark"}, "delete": {"on"}}))
+	body(t, do("POST", "/workflow?workspace=fixture", url.Values{"reaction": {"bookmark"}, "delete": {"on"}}))
 	ws := f.workspace()
 	if strings.Join(ws.Trigger.Reactions, ",") != "bookmark" || strings.Join(ws.CleanupApproval().Reactions, ",") != "bookmark" {
 		t.Fatal("emoji not applied to both", ws.Trigger, ws.CleanupApproval())
 	}
-	if page := body(t, do("POST", "/rules?workspace=fixture", url.Values{"reaction": {"<script>"}, "delete": {"on"}})); !strings.Contains(page, "Choose an emoji from the list.") {
+	if page := body(t, do("POST", "/workflow?workspace=fixture", url.Values{"reaction": {"<script>"}, "delete": {"on"}})); !strings.Contains(page, "Choose an emoji from the list.") {
 		t.Fatal("bad emoji accepted")
 	}
 }
@@ -178,7 +178,7 @@ func TestRulesLegacySettings(t *testing.T) {
 		f.cleanup = "{enabled: true, token_env: WORKFLOW_DELETE_TOKEN, min_age_hours: 24, approval: {who: owner, owners: [UOWNER], reactions: [wastebasket]}}"
 	})
 	send := f.session()
-	page := send("GET", "/rules?workspace=fixture", nil).Body.String()
+	page := send("GET", "/workflow?workspace=fixture", nil).Body.String()
 	for _, want := range []string{"Older settings in effect", "A separate reaction deletes a thread", "Threads wait 24 hours", "Use recommended settings"} {
 		if !strings.Contains(page, want) {
 			t.Fatalf("legacy view lacks %q", want)
@@ -190,17 +190,17 @@ func TestRulesLegacySettings(t *testing.T) {
 	}
 	csrf := csrfOf(t, page)
 	// Another change keeps the older settings exactly.
-	send("POST", "/rules?workspace=fixture", url.Values{"csrf": {csrf}, "delete": {"on"}, "minutes": {"10"}})
+	send("POST", "/workflow?workspace=fixture", url.Values{"csrf": {csrf}, "delete": {"on"}, "minutes": {"10"}})
 	ws := f.workspace()
 	if ws.Cleanup.MinAge != 24*time.Hour || strings.Join(ws.CleanupApproval().Reactions, ",") != "wastebasket" {
 		t.Fatal("older settings changed silently", ws.Cleanup)
 	}
 	// Recommended without consent changes nothing.
-	send("POST", "/rules?workspace=fixture", url.Values{"csrf": {csrf}, "delete": {"on"}, "recommended": {"1"}})
+	send("POST", "/workflow?workspace=fixture", url.Values{"csrf": {csrf}, "delete": {"on"}, "recommended": {"1"}})
 	if f.workspace().Cleanup.MinAge != 24*time.Hour {
 		t.Fatal("recommended applied without consent")
 	}
-	if p := send("POST", "/rules?workspace=fixture", url.Values{"csrf": {csrf}, "delete": {"on"}, "recommended": {"1"}, "consent": {"1"}}).Body.String(); !strings.Contains(p, "Saved.") {
+	if p := send("POST", "/workflow?workspace=fixture", url.Values{"csrf": {csrf}, "delete": {"on"}, "recommended": {"1"}, "consent": {"1"}}).Body.String(); !strings.Contains(p, "Saved.") {
 		t.Fatal(visible(p))
 	}
 	ws = f.workspace()
@@ -217,11 +217,11 @@ func TestOldPagesRedirectToRules(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	csrf := csrfOf(t, send("GET", "/rules?workspace=fixture", nil).Body.String())
+	csrf := csrfOf(t, send("GET", "/workflow?workspace=fixture", nil).Body.String())
 	for _, method := range []string{"GET", "POST"} {
 		for _, path := range []string{"/settings/cleanup?workspace=fixture", "/settings/workflow?workspace=fixture", "/cleanup/?workspace=fixture", "/legacy/settings/cleanup?workspace=fixture", "/legacy/settings/workflow?workspace=fixture", "/legacy/cleanup/?workspace=fixture", "/cleanup/preview?workspace=fixture", "/cleanup/apply?workspace=fixture"} {
 			w := send(method, path, url.Values{"csrf": {csrf}, "workspace": {"fixture"}, "action": {"disable"}})
-			if w.Code != http.StatusSeeOther || w.Header().Get("Location") != "/rules?workspace=fixture" {
+			if w.Code != http.StatusSeeOther || w.Header().Get("Location") != "/workflow?workspace=fixture" {
 				t.Fatal(path, w.Code, w.Header())
 			}
 		}
@@ -248,12 +248,12 @@ func TestOldPagesRedirectToRules(t *testing.T) {
 func TestDashboardOneGlance(t *testing.T) {
 	f, do, _ := newRulesFixture(t)
 	page := body(t, do("GET", "/", nil))
-	for _, want := range []string{`data-flow="simple"`, "Working · instant", "Edit rule", "ChatKeeper saves the whole thread to", `<a href="/">Home</a><a href="/search">Search</a><a href="/logs/">Logs</a><a href="/settings/">Settings</a>`} {
+	for _, want := range []string{`data-flow="simple"`, "Working · instant", "Edit rule", "ChatKeeper saves the whole thread to", `<a href="/">Home</a><a href="/workflow">Workflow</a><a href="/threads">Saved threads</a><a href="/activity">Activity</a><a href="/settings/">Settings</a>`} {
 		if !strings.Contains(page, want) {
 			t.Fatalf("dashboard lacks %q: %s", want, visible(page))
 		}
 	}
-	for _, gone := range []string{"Check now", "Technical log", "Workflow", "Cleanup"} {
+	for _, gone := range []string{"Check now", "Technical log", "Cleanup"} {
 		if strings.Contains(page, gone) {
 			t.Fatalf("dashboard still shows %q", gone)
 		}
@@ -261,7 +261,7 @@ func TestDashboardOneGlance(t *testing.T) {
 	if m := banned.FindString(visible(page)); m != "" {
 		t.Fatalf("dashboard shows %q", m)
 	}
-	logs := body(t, do("GET", "/logs/", nil))
+	logs := body(t, do("GET", "/activity", nil))
 	if !strings.Contains(logs, "Check now") || !strings.Contains(logs, "Technical log") {
 		t.Fatal("Logs lacks Check now or the technical log")
 	}
@@ -271,7 +271,7 @@ func TestDashboardOneGlance(t *testing.T) {
 	if !strings.Contains(page, "23 threads are queued for deletion.") || !strings.Contains(page, ">Delete them<") || !strings.Contains(page, ">Keep them all<") || !strings.Contains(page, "Needs attention") {
 		t.Fatal("brake card missing")
 	}
-	r := do("POST", "/rules/brake?workspace=fixture", url.Values{"action": {"keep"}})
+	r := do("POST", "/workflow/brake?workspace=fixture", url.Values{"action": {"keep"}})
 	if r.StatusCode != http.StatusSeeOther {
 		t.Fatal(r.StatusCode)
 	}
@@ -315,12 +315,12 @@ func TestRulesNoOtherPeople(t *testing.T) {
 	const note = "There is no one else to choose yet."
 	disabled := regexp.MustCompile(`name="who" value="people"[^>]* disabled`)
 	f.a.dirs = map[string]*ruleDirectory{"fixture": {at: time.Now(), people: []pluginapi.Choice{{ID: "UOWNER", Label: "Owner"}}}}
-	page := body(t, do("GET", "/rules?workspace=fixture", nil))
+	page := body(t, do("GET", "/workflow?workspace=fixture", nil))
 	if !strings.Contains(page, note) || !disabled.MatchString(page) {
 		t.Fatal("sole person: choice not explained or still enabled", page)
 	}
 	f.a.dirs = map[string]*ruleDirectory{"fixture": {at: time.Now(), people: []pluginapi.Choice{{ID: "UOWNER", Label: "Owner"}, {ID: "UANA", Label: "Ana"}}}}
-	page = body(t, do("GET", "/rules?workspace=fixture", nil))
+	page = body(t, do("GET", "/workflow?workspace=fixture", nil))
 	if strings.Contains(page, note) || disabled.MatchString(page) || !strings.Contains(page, `name="owners" value="UANA"`) {
 		t.Fatal("with another person the choice must stay usable", page)
 	}

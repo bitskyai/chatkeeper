@@ -64,7 +64,7 @@ func TestBrowserBuiltinWorkflow(t *testing.T) {
 			}
 			run(chromedp.Navigate(f.a.LaunchURL(server.URL)), chromedp.Poll[chromedp.Void](`document.querySelector('h1') !== null`))
 			for _, surface := range []struct{ path, title, control string }{
-				{"/rules", "Rules", "More options"},
+				{"/workflow", "Rules", "More options"},
 				{"/settings/advanced", "Advanced", "Move archive"},
 				{"/settings/integrations", "Integrations", "Run workflow steps"},
 			} {

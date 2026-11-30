@@ -59,17 +59,17 @@ func (a *App) dashboard(w http.ResponseWriter, r *http.Request, csrf string, set
 			continue
 		}
 		probe := a.probe(running)
-		dir := a.directory(r.Context(), running.Entry, -1)
+		dir := a.cachedDirectory(r.Context(), running.Entry, -1)
 		if dir.at.IsZero() {
 			// Names for the sentence: fetched once, in the background.
 			entry := running.Entry
-			go a.directory(a.ctx, entry, directoryAge)
+			go a.cachedDirectory(a.ctx, entry, directoryAge)
 		}
 		wr.Sentence = a.sentence(running, dir, probe.access)
 		wr.Problems = a.problems(running, probe, csrf)
 		wr.Status = a.status(running, probe, wr.Problems)
 		wr.Recent = a.recentRows(r.Context(), running, 10)
-		wr.RulesURL = "/rules?" + url.Values{"workspace": {ws.ID}}.Encode()
+		wr.RulesURL = "/workflow?" + url.Values{"workspace": {ws.ID}}.Encode()
 		pg.Workspaces = append(pg.Workspaces, wr)
 	}
 	for _, p := range pluginapi.Plugins() {
@@ -86,7 +86,7 @@ func (a *App) dashboard(w http.ResponseWriter, r *http.Request, csrf string, set
 
 // redirectToRules sends a page Rules replaced to the workspace's Rules.
 func redirectToRules(w http.ResponseWriter, r *http.Request) {
-	target := "/rules"
+	target := "/workflow"
 	if id := r.FormValue("workspace"); id != "" {
 		target += "?" + url.Values{"workspace": {id}}.Encode()
 	}

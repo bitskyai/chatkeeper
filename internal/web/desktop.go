@@ -87,6 +87,8 @@ func (a *App) desktopAPI(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		jsonReply(w, 200, a.desktopStatus(time.Now()))
+	case "/api/desktop/pick-folder":
+		a.pickFolder(w, r)
 	default:
 		jsonReply(w, 404, map[string]string{"error": "not found"})
 	}

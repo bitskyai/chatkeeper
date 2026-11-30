@@ -117,7 +117,7 @@ func TestBrowserRulesAndDashboard(t *testing.T) {
 			// Rules from Edit rule.
 			var edit string
 			run(browserEvaluate(`[...document.querySelectorAll('a')].find(a => a.innerText.trim() === 'Edit rule').getAttribute('href')`, &edit))
-			if edit != "/rules?workspace=fixture" {
+			if edit != "/workflow?workspace=fixture" {
 				t.Fatalf("Edit rule goes to %q", edit)
 			}
 			run(chromedp.Navigate(server.URL+edit), chromedp.Poll[chromedp.Void](`document.querySelector('h1')?.innerText === 'Rules'`), has("More options"))
@@ -156,7 +156,7 @@ func TestBrowserRulesAndDashboard(t *testing.T) {
 			capture("rules-more")
 
 			// Logs holds the technical parts.
-			run(chromedp.Navigate(server.URL+"/logs/"), has("Check now"), has("Technical log"))
+			run(chromedp.Navigate(server.URL+"/activity"), has("Check now"), has("Technical log"))
 		})
 	}
 }

@@ -49,7 +49,7 @@ func TestBrowserEvidenceIsScoped(t *testing.T) {
 }
 
 func TestCopyVocabularyIsLimitedToSimplePages(t *testing.T) {
-	if !simpleCopyPage("/rules/", "") || !simpleCopyPage("/setup/step", "") {
+	if !simpleCopyPage("/workflow/", "") || !simpleCopyPage("/setup/step", "") {
 		t.Fatal("simple page not scanned")
 	}
 	if simpleCopyPage("/view/thread", "") {
@@ -81,9 +81,9 @@ func TestSimpleFlowSignalFailsMissingControls(t *testing.T) {
 	}
 }
 
-// Logs is the only page exempt from the copy check, and only by its route.
+// Activity is the only page exempt from the copy check, and only by its route.
 func TestCopyExemptionIsLogsRouteOnly(t *testing.T) {
-	for route, want := range map[string]bool{"/logs": true, "/logs/": true, "/": false, "/rules": false, "/setup/step": false, "/settings/": false, "/logs/extra": false, "/rules/logs": false} {
+	for route, want := range map[string]bool{"/activity": true, "/": false, "/workflow": false, "/setup/step": false, "/settings/": false, "/activity/extra": false, "/workflow/activity": false} {
 		if copyExempt(route) != want {
 			t.Errorf("copyExempt(%q) = %v", route, !want)
 		}
@@ -109,7 +109,7 @@ func TestDeclaredFlowCannotDowngradeFindings(t *testing.T) {
 	for _, c := range []struct {
 		route string
 		fails int
-	}{{"/rules", 1}, {"/logs/", 0}} {
+	}{{"/workflow", 1}, {"/activity", 0}} {
 		h.report.Results = nil
 		if e := chromedp.Do(ctx, chromedp.Navigate(server.URL+c.route)); e != nil {
 			t.Fatal(e)

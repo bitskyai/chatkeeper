@@ -40,7 +40,7 @@ func TestBrowserLogs(t *testing.T) {
 	defer cancel()
 	var text string
 	var injected bool
-	if e = chromedp.Do(ctx, chromedp.Navigate(server.URL+"/login?token=synthetic-launch"), chromedp.Navigate(server.URL+"/logs/?filter=archive"), chromedp.WaitVisible(chromedp.CSS("#log-lines")), browserCapture(&text, chromedp.Text(chromedp.CSS("#log-lines"))), browserEvaluate("window.logXSS === true", &injected)); e != nil {
+	if e = chromedp.Do(ctx, chromedp.Navigate(server.URL+"/login?token=synthetic-launch"), chromedp.Navigate(server.URL+"/activity?filter=archive"), chromedp.WaitVisible(chromedp.CSS("#log-lines")), browserCapture(&text, chromedp.Text(chromedp.CSS("#log-lines"))), browserEvaluate("window.logXSS === true", &injected)); e != nil {
 		t.Fatal(e)
 	}
 	if injected || !strings.Contains(text, "<script>") {

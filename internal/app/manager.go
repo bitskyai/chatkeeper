@@ -47,6 +47,8 @@ type Manager struct {
 	apiToken   string
 	closed     bool
 	OnCapture  func(string, pluginapi.Key)
+	// Facts, when set, is handed to every session as Env.Facts.
+	Facts pluginapi.FactStore
 	// OnArchive runs after every archive save of a thread (changed or not);
 	// it must not block: it runs on the capture goroutine.
 	OnArchive func(string, pluginapi.Key)
@@ -182,7 +184,7 @@ func (m *Manager) reload() (err error) {
 		if r.Suspended {
 			r.SuspensionReason = "cleanup running"
 		}
-		env := pluginapi.Env{Credentials: entry.Credentials, HTTP: m.HTTP}
+		env := pluginapi.Env{Credentials: entry.Credentials, HTTP: m.HTTP, Facts: m.Facts}
 		if m.StateDir != nil {
 			env.StateDir = m.StateDir(entry.Workspace.ID)
 		}

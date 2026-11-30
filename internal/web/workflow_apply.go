@@ -71,7 +71,7 @@ func (a *App) applyRule(ctx context.Context, id string, f url.Values) (string, s
 	wf := mapIn(raw, "workflow")
 	del := mapIn(wf, "delete")
 	recommended := f.Get("recommended") == "1" && f.Get("consent") == "1"
-	dir := a.directory(ctx, *entry, -1)
+	dir := a.cachedDirectory(ctx, *entry, -1)
 
 	// Emoji.
 	reactions := ws.Trigger.Reactions
@@ -371,21 +371,21 @@ func (a *App) ruleAction(w http.ResponseWriter, r *http.Request, running *app.Ru
 	ctx := context.WithoutCancel(r.Context())
 	var err error
 	switch r.URL.Path {
-	case "/rules/run":
+	case "/workflow/run":
 		action := r.FormValue("action")
 		if action != runKeep && action != runDeleteNow && action != runRetry {
 			http.Error(w, "Choose a listed action.", http.StatusBadRequest)
 			return
 		}
 		err = a.pendingDeleteAction(ctx, ws.ID, pluginapi.Key{Channel: r.FormValue("channel"), RootTS: r.FormValue("root")}, action)
-	case "/rules/brake":
+	case "/workflow/brake":
 		decision := r.FormValue("action")
 		if decision != brakeDelete && decision != brakeKeep {
 			http.Error(w, "Choose a listed action.", http.StatusBadRequest)
 			return
 		}
 		_, err = a.decideBrake(ctx, ws.ID, decision)
-	case "/rules/join":
+	case "/workflow/join":
 		channel := r.FormValue("channel")
 		if ws.AutoChannels || !slices.Contains(ws.Channels, channel) {
 			http.Error(w, "Choose one of this workspace's channels.", http.StatusBadRequest)

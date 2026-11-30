@@ -102,12 +102,13 @@ func TestPlatformBoundaries(t *testing.T) {
 
 // Error text, pages, help and docs may only send people to pages that exist.
 // Settings has two sub-pages, Integrations and Advanced, written
-// "Settings > Name"; everything else is on Rules. The old Workflow, Workflow steps, Cleanup and "Delete from ..."
-// settings pages and the "Stop automatic cleanup" button are gone.
+// "Settings > Name"; everything else is on Workflow, the page that was
+// called Rules. The old Cleanup and "Delete from ..." settings pages and the
+// "Stop automatic cleanup" button are gone.
 func TestNoReferenceToRemovedPages(t *testing.T) {
 	root := "../.."
 	settings := regexp.MustCompile(`Settings\s*(?:>|&gt;)\s*\**([A-Za-z]+)`)
-	gone := regexp.MustCompile(`(?i)stop automatic cleanup|\bthe (?:Cleanup|Workflow) (?:page|tab)\b`)
+	gone := regexp.MustCompile(`(?i)stop automatic cleanup|\bthe Cleanup (?:page|tab)\b`)
 	e := filepath.WalkDir(root, func(name string, d fs.DirEntry, e error) error {
 		if e != nil {
 			return e

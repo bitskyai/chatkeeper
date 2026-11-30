@@ -105,18 +105,18 @@ func TestBrowserScheduledDeletes(t *testing.T) {
 	run(has("Deleted ✓ (1 message) · by schedule"), chromedp.Poll[chromedp.Void](`!document.body.innerText.includes("scheduled delete couldn't")`))
 	noOverflow("dashboard with the result")
 	capture("dashboard-deleted")
-	run(chromedp.Navigate(server.URL+"/rules?workspace=fixture"), has("Deleted ✓ (1 message) · by schedule"))
+	run(chromedp.Navigate(server.URL+"/workflow?workspace=fixture"), has("Deleted ✓ (1 message) · by schedule"))
 
 	// A thread the schedule could not delete: the card leads to the reason.
 	scheduledRunOf(t, f, time.Now(), "refused", "cleanup API refused; pending retained", cleanup.Result{TS: builtinKey.RootTS, Status: "refused"})
 	run(chromedp.Navigate(server.URL+"/"), has("The scheduled delete couldn't delete 1 thread."), has("Not deleted ✗ Slack refused · by schedule"))
 	capture("dashboard-thread-failed")
-	follow(`.problem .problem-fix a`, "/logs/#scheduled-fixture")
+	follow(`.problem .problem-fix a`, "/activity#scheduled-fixture")
 	run(has("Scheduled deletes"), has("cleanup API refused; pending retained"), has("1 failed"))
 	var hash string
 	var inView bool
 	run(browserEvaluate(`location.pathname + location.hash`, &hash), browserEvaluate(`(() => { const r = document.getElementById('scheduled-fixture').getBoundingClientRect(); return r.top >= 0 && r.top < window.innerHeight })()`, &inView))
-	if hash != "/logs/#scheduled-fixture" || !inView {
+	if hash != "/activity#scheduled-fixture" || !inView {
 		t.Error("See details did not land on the scheduled runs", hash, inView)
 	}
 	noOverflow("logs")
@@ -137,7 +137,7 @@ func TestBrowserStepsDeleteToggle(t *testing.T) {
 	run(chromedp.Navigate(server.URL+"/settings/integrations?workspace=fixture"), has("The delete step is off, so it deletes nothing."))
 	var href string
 	run(browserEvaluate(`document.querySelector('.delete-step a').getAttribute('href')`, &href))
-	if href != "/rules?workspace=fixture" {
+	if href != "/workflow?workspace=fixture" {
 		t.Fatalf("Integrations links to %q", href)
 	}
 	run(chromedp.Navigate(server.URL+href), chromedp.Poll[chromedp.Void](`document.querySelector('h1')?.innerText === 'Rules'`), has("and leaves it in Slack."))

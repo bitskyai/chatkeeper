@@ -232,8 +232,8 @@ func (a *App) pickWorkspace(w http.ResponseWriter, r *http.Request) *app.Running
 
 // back returns to the page the form was on: the dashboard or Rules.
 func back(r *http.Request, workspace string) string {
-	if u, e := url.Parse(r.Referer()); e == nil && strings.HasPrefix(u.Path, "/rules") {
-		return "/rules?" + url.Values{"workspace": {workspace}}.Encode()
+	if u, e := url.Parse(r.Referer()); e == nil && strings.HasPrefix(u.Path, "/workflow") {
+		return "/workflow?" + url.Values{"workspace": {workspace}}.Encode()
 	}
 	return "/#workspace-" + workspace
 }
@@ -250,14 +250,14 @@ func (a *App) rules(w http.ResponseWriter, r *http.Request, csrf string) {
 	}
 	ws := running.Entry.Workspace
 	switch r.URL.Path {
-	case "/rules/run", "/rules/brake", "/rules/join":
+	case "/workflow/run", "/workflow/brake", "/workflow/join":
 		if r.Method != "POST" {
-			http.Redirect(w, r, "/rules?"+url.Values{"workspace": {ws.ID}}.Encode(), http.StatusSeeOther)
+			http.Redirect(w, r, "/workflow?"+url.Values{"workspace": {ws.ID}}.Encode(), http.StatusSeeOther)
 			return
 		}
 		a.ruleAction(w, r, running)
 		return
-	case "/rules", "/rules/":
+	case "/workflow", "/workflow/":
 	default:
 		http.NotFound(w, r)
 		return
@@ -306,7 +306,7 @@ func (a *App) rulesView(ctx context.Context, running *app.Running, csrf string) 
 	entry := running.Entry
 	ws := entry.Workspace
 	manifest := entry.Plugin.Manifest()
-	dir := a.directory(ctx, entry, directoryAge)
+	dir := a.cachedDirectory(ctx, entry, directoryAge)
 	p := a.probe(running)
 	v := &rulesView{Workspace: ws.ID, CSRF: csrf, Platform: manifest.Name, Managed: !config.Writable(a.opts.Config)}
 	v.Sentence = a.sentence(running, dir, p.access)
@@ -469,4 +469,14 @@ func mapIn(m map[string]any, key string) map[string]any {
 		m[key] = v
 	}
 	return v
+}
+
+// personLabel never shows an empty handle such as "Name (@)" nor a raw id:
+// an unnamed member is "a member" (the id is the choice's tooltip).
+func personLabel(label, id string) string {
+	label = strings.TrimSpace(strings.ReplaceAll(label, "(@)", ""))
+	if label == "" || label == "@" || label == id {
+		return "a member"
+	}
+	return label
 }

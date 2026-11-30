@@ -1,45 +1,27 @@
 package web
 
 import (
-	"context"
 	"encoding/json"
 	"github.com/bitskyai/chatkeeper/internal/config"
 	"github.com/bitskyai/chatkeeper/pkg/pluginapi"
-	"html/template"
 	"net/http"
 	"net/url"
-	"path/filepath"
-	"strconv"
-	"strings"
-	"time"
 )
 
-var workflowSettingsTemplate = template.Must(template.Must(adminPages.Clone()).ParseFS(templates, "templates/workflow-settings.html"))
-
+// workflowSettingsPage is Settings > Integrations: the platform's
+// automation steps.
 type workflowSettingsPage struct {
 	CSRF, Workspace, Error, Notice, Platform string
 	ExportDir, DefaultExportDir              string
 	Mode                                     string
 	Enabled, Managed                         bool
 	// DeleteOn: the delete step may delete (Delete is on in Rules).
-	DeleteOn             bool
-	Advanced             bool
-	Problems             []string
-	Actions              []pluginapi.ActionSpec
-	Guide                pluginapi.ActionGuide
-	Help                 []*helpView
-	Perms                *permCard
-	Storage, ArchivePath string
-}
-
-// personLabel never shows an empty handle such as "Name (@)" nor a raw id:
-// an unnamed member is "a member" (the id is the choice's tooltip).
-func personLabel(label, id string) string {
-	label = strings.TrimSpace(strings.ReplaceAll(label, "(@)", ""))
-	if label == "" || label == "@" || label == id {
-		return "a member"
-	}
-	return label
+	DeleteOn bool
+	Problems []string
+	Actions  []pluginapi.ActionSpec
+	Guide    pluginapi.ActionGuide
+	Help     []*helpView
+	Perms    *permCard
 }
 
 // workflowProblems lists configuration that keeps steps from working.
@@ -57,7 +39,7 @@ func (a *App) workflowProblems(entry config.Entry) []string {
 	return nil
 }
 
-func (a *App) workflowSettings(w http.ResponseWriter, r *http.Request, csrf string) {
+func (a *App) builderSettings(w http.ResponseWriter, r *http.Request, csrf string) {
 	if r.Method != "GET" && r.Method != "POST" {
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 		return
@@ -78,7 +60,7 @@ func (a *App) workflowSettings(w http.ResponseWriter, r *http.Request, csrf stri
 		return
 	}
 	setup, ok := entry.Plugin.(pluginapi.ActionSetup)
-	if !ok && r.URL.Path != "/settings/advanced" {
+	if !ok {
 		http.Error(w, "This platform has no workflow steps", http.StatusConflict)
 		return
 	}
@@ -87,10 +69,8 @@ func (a *App) workflowSettings(w http.ResponseWriter, r *http.Request, csrf stri
 	if mode == "" {
 		mode = pluginapi.WorkflowBuiltin
 	}
-	pg := workflowSettingsPage{CSRF: csrf, Workspace: ws.ID, Platform: entry.Plugin.Manifest().Name, Mode: mode, Enabled: ws.WorkflowSteps, ExportDir: ws.ExportDir, DefaultExportDir: a.exportDir(pluginapi.Workspace{ID: ws.ID}), Managed: !config.Writable(a.opts.Config), Actions: pluginapi.Actions(), Advanced: r.URL.Path == "/settings/advanced", Storage: ws.Storage, DeleteOn: ws.Cleanup.Enabled}
-	if ok {
-		pg.Guide = setup.ActionSetup(pluginapi.Actions())
-	}
+	pg := workflowSettingsPage{CSRF: csrf, Workspace: ws.ID, Platform: entry.Plugin.Manifest().Name, Mode: mode, Enabled: ws.WorkflowSteps, ExportDir: ws.ExportDir, DefaultExportDir: a.exportDir(pluginapi.Workspace{ID: ws.ID}), Managed: !config.Writable(a.opts.Config), Actions: pluginapi.Actions(), DeleteOn: ws.Cleanup.Enabled}
+	pg.Guide = setup.ActionSetup(pluginapi.Actions())
 	help := newHelper(entry.Plugin)
 	pg.Help = help.views(pg.Guide.Help)
 	pg.Perms = help.permissions(entry.Plugin)
@@ -100,24 +80,11 @@ func (a *App) workflowSettings(w http.ResponseWriter, r *http.Request, csrf stri
 	render := func(status int) {
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
 		w.WriteHeader(status)
-		_ = workflowSettingsTemplate.ExecuteTemplate(w, "workflow-settings", pg)
+		_ = pages.ExecuteTemplate(w, "builder-settings", pg)
 	}
 	if r.Method == "POST" {
 		if pg.Managed {
 			http.Error(w, "Configuration is managed; update your YAML", http.StatusConflict)
-			return
-		}
-		if pg.Advanced && r.FormValue("action") == "move_archive" {
-			ctx, cancel := context.WithTimeout(r.Context(), 30*time.Minute)
-			n, e := a.moveArchive(ctx, ws.ID, r.FormValue("archive_path"))
-			cancel()
-			if e != nil {
-				pg.Error, pg.ArchivePath = "Archive not moved: "+e.Error(), r.FormValue("archive_path")
-				render(http.StatusBadRequest)
-				return
-			}
-			q := url.Values{"workspace": {ws.ID}, "moved": {strconv.Itoa(n)}, "old": {ws.Storage}}
-			http.Redirect(w, r, r.URL.Path+"?"+q.Encode(), http.StatusSeeOther)
 			return
 		}
 		raw, msg := a.workflowForm(r, *entry, &pg)
@@ -139,9 +106,6 @@ func (a *App) workflowSettings(w http.ResponseWriter, r *http.Request, csrf stri
 	if r.FormValue("saved") == "1" {
 		pg.Notice = "Saved."
 	}
-	if n := r.FormValue("moved"); n != "" {
-		pg.Notice = "Archive moved: " + n + " threads copied and verified. The old folder " + r.FormValue("old") + " was kept; delete it after you check the archive."
-	}
 	if pg.Mode == pluginapi.WorkflowBuilder {
 		pg.Problems = a.workflowProblems(*entry)
 	}
@@ -154,18 +118,6 @@ func (a *App) workflowForm(r *http.Request, entry config.Entry, pg *workflowSett
 	ws := entry.Workspace
 	var raw map[string]any
 	_ = json.Unmarshal(ws.Settings, &raw)
-	if pg.Advanced {
-		dir := strings.TrimSpace(r.FormValue("export_dir"))
-		if dir != "" && !filepath.IsAbs(dir) {
-			return nil, "The export folder must be an absolute path."
-		}
-		if dir == "" {
-			delete(raw, "export_dir")
-		} else {
-			raw["export_dir"] = filepath.Clean(dir)
-		}
-		return raw, ""
-	}
 	mode := r.FormValue("mode")
 	if mode == "" { // the earlier form had only "Run workflow steps"
 		mode = pluginapi.WorkflowBuiltin

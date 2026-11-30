@@ -21,9 +21,9 @@ import (
 func rulesPost(t *testing.T, f *builtinFixture, v url.Values) string {
 	t.Helper()
 	send := f.session()
-	csrf := csrfOf(t, send("GET", "/rules?workspace=fixture", nil).Body.String())
+	csrf := csrfOf(t, send("GET", "/workflow?workspace=fixture", nil).Body.String())
 	v.Set("csrf", csrf)
-	return send("POST", "/rules?workspace=fixture", v).Body.String()
+	return send("POST", "/workflow?workspace=fixture", v).Body.String()
 }
 
 // P1: Delete off disables the built-in step, the batch schedule and the
@@ -68,7 +68,7 @@ func TestRulesLegacyScheduleIsDelete(t *testing.T) {
 		ownerToken(t, f)
 		f.cleanup = "{enabled: true, token_env: WORKFLOW_DELETE_TOKEN, every_hours: 24, approval: {who: owner, owners: [UOWNER], reactions: [wastebasket]}}"
 	})
-	page := f.session()("GET", "/rules?workspace=fixture", nil).Body.String()
+	page := f.session()("GET", "/workflow?workspace=fixture", nil).Body.String()
 	if strings.Contains(page, "leaves it in Slack") || !strings.Contains(page, `role="switch" aria-checked="true"`) {
 		t.Fatal("batch deletes shown as off", visible(page))
 	}
@@ -136,7 +136,7 @@ func TestIntegrationsCannotTurnDeleteOn(t *testing.T) {
 	f := newBuiltinFixture(t, "")
 	send := f.session()
 	page := send("GET", "/settings/integrations?workspace=fixture", nil).Body.String()
-	if strings.Contains(page, `name="delete_enabled"`) || !strings.Contains(page, `href="/rules?workspace=fixture"`) {
+	if strings.Contains(page, `name="delete_enabled"`) || !strings.Contains(page, `href="/workflow?workspace=fixture"`) {
 		t.Fatal("Integrations still offers Delete")
 	}
 	csrf := csrfOf(t, page)
@@ -156,7 +156,7 @@ func TestIntegrationsCannotTurnDeleteOn(t *testing.T) {
 func TestRulesSentenceFolderInWords(t *testing.T) {
 	f, do, _ := newRulesFixture(t)
 	storage := f.workspace().Storage
-	for _, path := range []string{"/rules?workspace=fixture", "/"} {
+	for _, path := range []string{"/workflow?workspace=fixture", "/"} {
 		page := body(t, do("GET", path, nil))
 		if !strings.Contains(page, "saves the whole thread to <a") && !strings.Contains(page, "saves the whole thread to <span") || !strings.Contains(page, "your ChatKeeper folder") || !strings.Contains(page, `title="`+storage+`"`) {
 			t.Fatal(path, "folder not in words")
@@ -208,7 +208,7 @@ func TestRulesKeepsOwnersMissingFromPeopleList(t *testing.T) {
 	trigger := func() string { return strings.Join(f.workspace().Trigger.Owners, ",") }
 	deleters := func() string { return strings.Join(f.workspace().CleanupApproval().Owners, ",") }
 	ticked := regexp.MustCompile(`name="owners" value="([^"]+)" checked`)
-	page := f.session()("GET", "/rules?workspace=fixture", nil).Body.String()
+	page := f.session()("GET", "/workflow?workspace=fixture", nil).Body.String()
 	if !strings.Contains(page, `name="owners" value="UAPP" checked`) || !strings.Contains(visible(page), "UAPP (not a person; untick to remove)") {
 		t.Fatal("configured owner missing from the page", visible(page))
 	}
@@ -253,7 +253,7 @@ func TestRulesSoleOwnerIsYouBeforeTokenOwnerIsKnown(t *testing.T) {
 		f.a.probes = map[string]*probeState{"fixture": {running: true, folder: true}}
 		f.a.probeMu.Unlock()
 	}
-	for _, path := range []string{"/", "/rules?workspace=fixture"} {
+	for _, path := range []string{"/", "/workflow?workspace=fixture"} {
 		pending()
 		page := body(t, do("GET", path, nil))
 		if !strings.Contains(page, "When <strong>you</strong> react with") && !strings.Contains(page, `aria-label="Who: you"`) {
@@ -261,7 +261,7 @@ func TestRulesSoleOwnerIsYouBeforeTokenOwnerIsKnown(t *testing.T) {
 		}
 	}
 	pending()
-	page := body(t, do("GET", "/rules?workspace=fixture", nil))
+	page := body(t, do("GET", "/workflow?workspace=fixture", nil))
 	if strings.Contains(page, `type="checkbox" name="owners" value="UOWNER"`) || strings.Contains(page, "Owner (@owner) can also delete") || !strings.Contains(page, `type="checkbox" name="owners" value="UANA"`) {
 		t.Fatal("owner offered as another person")
 	}

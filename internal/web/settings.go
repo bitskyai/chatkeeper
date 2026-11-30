@@ -15,8 +15,12 @@ func (a *App) settings(w http.ResponseWriter, r *http.Request, csrf string) {
 	}
 	// Settings > Integrations holds the platform automation mode; Advanced
 	// holds Move archive and the export folder.
-	if r.URL.Path == "/settings/integrations" || r.URL.Path == "/settings/advanced" {
-		a.workflowSettings(w, r, csrf)
+	if r.URL.Path == "/settings/integrations" || r.URL.Path == "/settings/builder" {
+		a.builderSettings(w, r, csrf)
+		return
+	}
+	if r.URL.Path == "/settings/advanced" {
+		a.advancedSettings(w, r, csrf)
 		return
 	}
 	if r.URL.Path == "/settings/connect" {
@@ -70,7 +74,7 @@ func (a *App) settings(w http.ResponseWriter, r *http.Request, csrf string) {
 			a.renderCheckPanel(w, r, running)
 			return
 		}
-		http.Redirect(w, r, "/logs/#workspace-"+id, http.StatusSeeOther)
+		http.Redirect(w, r, "/activity#workspace-"+id, http.StatusSeeOther)
 		return
 	case "/settings/remove", "/settings/pause", "/settings/credentials":
 		id := r.FormValue("workspace")

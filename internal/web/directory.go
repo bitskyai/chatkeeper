@@ -3,6 +3,7 @@ package web
 import (
 	"context"
 	"encoding/json"
+	"sync"
 
 	"time"
 
@@ -25,9 +26,53 @@ func setupState(ws pluginapi.Workspace) pluginapi.SetupState {
 	return pluginapi.SetupState(raw)
 }
 
-// directory returns the cached choices of a workspace, fetching them when
-// they are older than maxAge (a negative maxAge never fetches).
-func (a *App) directory(ctx context.Context, entry config.Entry, maxAge time.Duration) ruleDirectory {
+// directory is what every page reads about a workspace: its people,
+// channels, emoji, plan and what works in it. It asks the plugin's
+// FactReader and nothing else, and never the platform itself. (Until the
+// plugin answers from a stored copy, the answer is kept here for
+// directoryAge, which is how often the pickers read today.)
+func (a *App) directory(ctx context.Context, workspaceID string) pluginapi.WorkspaceFacts {
+	running := a.running(workspaceID)
+	if running == nil {
+		return pluginapi.WorkspaceFacts{}
+	}
+	reader, ok := running.Entry.Plugin.(pluginapi.FactReader)
+	if !ok {
+		return pluginapi.WorkspaceFacts{}
+	}
+	key := factsKey{a, workspaceID}
+	if v, ok := factsCache.Load(key); ok && time.Since(v.(factsAt).at) < directoryAge {
+		return v.(factsAt).facts
+	}
+	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
+	facts := reader.Facts(ctx, running.Entry.Workspace, a.factEnv(running.Entry))
+	factsCache.Store(key, factsAt{time.Now(), facts})
+	return facts
+}
+
+type factsKey struct {
+	app *App
+	id  string
+}
+type factsAt struct {
+	at    time.Time
+	facts pluginapi.WorkspaceFacts
+}
+
+var factsCache sync.Map
+
+// forgetFacts drops what directory keeps for a workspace.
+func (a *App) forgetFacts(id string) { factsCache.Delete(factsKey{a, id}) }
+
+// factEnv is the environment a FactReader is called with.
+func (a *App) factEnv(entry config.Entry) pluginapi.Env {
+	return pluginapi.Env{Credentials: a.savedCredentials(entry), HTTP: a.opts.HTTP, Facts: a.facts}
+}
+
+// cachedDirectory returns the cached choices of a workspace, fetching them
+// when they are older than maxAge (a negative maxAge never fetches).
+func (a *App) cachedDirectory(ctx context.Context, entry config.Entry, maxAge time.Duration) ruleDirectory {
 	id := entry.Workspace.ID
 	a.probeMu.Lock()
 	d := a.dirs[id]
@@ -80,6 +125,7 @@ func (a *App) forgetDirectory(id string) {
 	a.probeMu.Lock()
 	delete(a.dirs, id)
 	a.probeMu.Unlock()
+	a.forgetFacts(id)
 }
 
 // installerOf is the person whose token deletes: the verified owner of the

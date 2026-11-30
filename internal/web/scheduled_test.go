@@ -57,7 +57,7 @@ func TestScheduledDeleteShowsOnRecentAndLogs(t *testing.T) {
 	if !strings.Contains(raw, `"status":"deleted"`) {
 		t.Fatal("fixture thread not deleted by the schedule", raw)
 	}
-	for _, path := range []string{"/", "/rules?workspace=fixture"} {
+	for _, path := range []string{"/", "/workflow?workspace=fixture"} {
 		page := shown(send("GET", path, nil).Body.String())
 		if !strings.Contains(page, "Deleted ✓ (1 message) · by schedule") {
 			t.Fatalf("%s lacks the scheduled result: %s", path, page)
@@ -69,7 +69,7 @@ func TestScheduledDeleteShowsOnRecentAndLogs(t *testing.T) {
 			t.Fatalf("%s shows %q", path, m)
 		}
 	}
-	logs := shown(send("GET", "/logs/", nil).Body.String())
+	logs := shown(send("GET", "/activity", nil).Body.String())
 	for _, want := range []string{"Scheduled deletes", "deleted 1 thread (1 message)"} {
 		if !strings.Contains(logs, want) {
 			t.Fatalf("Logs lacks %q: %s", want, logs)
@@ -95,7 +95,7 @@ func TestScheduledDeleteFailureRaisesProblem(t *testing.T) {
 	if n := strings.Count(raw, `class="problem"`); n != 2 {
 		t.Fatal("want the scheduled card next to the older-settings card", n)
 	}
-	logs := shown(send("GET", "/logs/", nil).Body.String())
+	logs := shown(send("GET", "/activity", nil).Body.String())
 	if !strings.Contains(logs, "Scheduled deletes") || !strings.Contains(logs, "deletion credential missing or invalid") {
 		t.Fatal("Logs lacks the failed run", logs)
 	}
@@ -126,17 +126,17 @@ func TestScheduledThreadResultsInWords(t *testing.T) {
 			t.Fatalf("dashboard lacks %q: %s", want, page)
 		}
 	}
-	if !strings.Contains(raw, `href="/logs/#scheduled-fixture">See details</a>`) {
+	if !strings.Contains(raw, `href="/activity#scheduled-fixture">See details</a>`) {
 		t.Fatal("failure card does not lead to Logs", raw)
 	}
-	logs := send("GET", "/logs/", nil).Body.String()
+	logs := send("GET", "/activity", nil).Body.String()
 	if !strings.Contains(logs, `id="scheduled-fixture"`) || !strings.Contains(logs, "cleanup API refused; pending retained") || !strings.Contains(shown(logs), "1 failed") {
 		t.Fatal("Logs lacks the thread's reason", shown(logs))
 	}
 	// Unmarked threads are not news, and a thread already gone says so
 	// without crediting the schedule.
 	scheduledRunOf(t, f, now.Add(-time.Hour), "cleaned", "")
-	page = shown(send("GET", "/rules?workspace=fixture", nil).Body.String())
+	page = shown(send("GET", "/workflow?workspace=fixture", nil).Body.String())
 	if !strings.Contains(page, "Deleted ✓") || strings.Contains(page, "by schedule") {
 		t.Fatal("already-deleted thread shown wrongly", page)
 	}

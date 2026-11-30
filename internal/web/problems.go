@@ -190,16 +190,16 @@ func (a *App) problems(running *app.Running, p probeState, csrf string) []proble
 			if label == "a channel" {
 				text = "ChatKeeper isn't in one of its channels any more."
 			}
-			add(text, fixAction{Label: "Fix", URL: "/rules?" + url.Values{"workspace": {ws.ID}, "join": {ch.ID}}.Encode()})
+			add(text, fixAction{Label: "Fix", URL: "/workflow?" + url.Values{"workspace": {ws.ID}, "join": {ch.ID}}.Encode()})
 		}
 		if p.health.NoChannels {
-			add("ChatKeeper isn't in any channel yet.", fixAction{Label: "Pick channels", URL: "/rules?" + url.Values{"workspace": {ws.ID}, "open": {"channels"}}.Encode()})
+			add("ChatKeeper isn't in any channel yet.", fixAction{Label: "Pick channels", URL: "/workflow?" + url.Values{"workspace": {ws.ID}, "open": {"channels"}}.Encode()})
 		}
 	}
 	if tripped, n := a.brake(ws.ID); tripped {
 		add(core.Plural(max(n, 1), "thread is", "threads are")+" queued for deletion.",
-			fixAction{Label: "Delete them", Post: "/rules/brake", Action: brakeDelete},
-			fixAction{Label: "Keep them all", Post: "/rules/brake", Action: brakeKeep, Secondary: true})
+			fixAction{Label: "Delete them", Post: "/workflow/brake", Action: brakeDelete},
+			fixAction{Label: "Keep them all", Post: "/workflow/brake", Action: brakeKeep, Secondary: true})
 	}
 	if k, ok := a.failingDelete(ws.ID); ok {
 		title := a.rootTitle(a.ctx, running, k)
@@ -208,7 +208,7 @@ func (a *App) problems(running *app.Running, p probeState, csrf string) []proble
 		} else {
 			title = "“" + title + "”"
 		}
-		add(platform+" refused to delete "+title+".", fixAction{Label: "Try again", Post: "/rules/run", Action: runRetry, Channel: k.Channel, Root: k.RootTS})
+		add(platform+" refused to delete "+title+".", fixAction{Label: "Try again", Post: "/workflow/run", Action: runRetry, Channel: k.Channel, Root: k.RootTS})
 	}
 	if text, fix, ok := a.scheduledProblem(ws); ok {
 		add(text, fix)
@@ -217,7 +217,7 @@ func (a *App) problems(running *app.Running, p probeState, csrf string) []proble
 		add("ChatKeeper can't write to the archive folder.", fixAction{Label: "Open Settings", URL: "/settings/#workspace-" + ws.ID})
 	}
 	if legacy := legacySettings(ws); len(legacy) > 0 && ws.Cleanup.Enabled {
-		add("This workspace uses older delete settings ("+legacySummary(ws)+").", fixAction{Label: "Use recommended settings", URL: "/rules?" + url.Values{"workspace": {ws.ID}, "open": {"more"}}.Encode()})
+		add("This workspace uses older delete settings ("+legacySummary(ws)+").", fixAction{Label: "Use recommended settings", URL: "/workflow?" + url.Values{"workspace": {ws.ID}, "open": {"more"}}.Encode()})
 	}
 	if len(cards) > 2 {
 		cards = cards[:2]
