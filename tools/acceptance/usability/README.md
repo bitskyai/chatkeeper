@@ -21,7 +21,7 @@ are never printed.
 |---|---|
 | `CK_BOT_TOKEN` | Bot token of the app under test (current `setup slack --print-manifest`) |
 | `CK_USER_TOKEN` | User token of a workspace admin or owner from the same install. The harness also reacts with it, so add the user scope `reactions:write` to the test app; the product manifest does not ask for it |
-| `CK_SECOND_USER_TOKEN` | A second, non-admin identity that can post and react in the channel. T9 and 6.5-member need a real member's user token; with a bot token here they fail and are blocked, not product failures |
+| `CK_SECOND_USER_TOKEN` | A second, non-admin identity that can post and react in the channel. T6, T9 and 6.5-member need a real member's user token: the owner list shows people only, so a bot is not offered. With a bot token here they fail and are blocked, not product failures |
 | `CK_INDEPENDENT_TOKEN` | A different token that can read the channel's history and reactions; only used to observe |
 | `CK_CHANNEL` | Disposable channel; the three identities above and the bot are members |
 | `CK_SECOND_CHANNEL` | Another public channel the bot has **not** joined (T5 joins it; remove the bot before a rerun) |

@@ -307,3 +307,21 @@ func TestRecentChipsInWords(t *testing.T) {
 		}
 	}
 }
+
+// A workspace whose only person is the installer has no one to add: the
+// "You and these people" choice says so instead of doing nothing.
+func TestRulesNoOtherPeople(t *testing.T) {
+	f, do, _ := newRulesFixture(t)
+	const note = "There is no one else to choose yet."
+	disabled := regexp.MustCompile(`name="who" value="people"[^>]* disabled`)
+	f.a.dirs = map[string]*ruleDirectory{"fixture": {at: time.Now(), people: []pluginapi.Choice{{ID: "UOWNER", Label: "Owner"}}}}
+	page := body(t, do("GET", "/rules?workspace=fixture", nil))
+	if !strings.Contains(page, note) || !disabled.MatchString(page) {
+		t.Fatal("sole person: choice not explained or still enabled", page)
+	}
+	f.a.dirs = map[string]*ruleDirectory{"fixture": {at: time.Now(), people: []pluginapi.Choice{{ID: "UOWNER", Label: "Owner"}, {ID: "UANA", Label: "Ana"}}}}
+	page = body(t, do("GET", "/rules?workspace=fixture", nil))
+	if strings.Contains(page, note) || disabled.MatchString(page) || !strings.Contains(page, `name="owners" value="UANA"`) {
+		t.Fatal("with another person the choice must stay usable", page)
+	}
+}
