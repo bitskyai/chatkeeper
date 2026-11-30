@@ -2,3 +2,5 @@
 bf5d42daf54645b66bda1b270360589a1bfddf0c:internal/plugins/slack/apptoken_live_test.go:slack-app-token:49
 # Env var NAME in a synthetic fixture config (bot_token_env: PR8_SYNTHETIC_BOT), not a secret.
 c915c1e31c24f89968e730a52cb9c2016e896c14:tools/acceptance/usability/tasks_settings_test.go:generic-api-key:32
+# Synthetic token strings in a log-redaction test (7c386c5), never valid.
+7c386c50e28f6fe708a3363679b1d48fe8ccf2d5:internal/web/logs_activity_test.go:generic-api-key:150
