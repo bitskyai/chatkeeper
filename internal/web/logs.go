@@ -231,7 +231,7 @@ func (a *App) logsPage(w http.ResponseWriter, r *http.Request, csrf string) {
 			}
 		}
 		// The same sentences and fixes as Home.
-		wr.Problems = a.problems(running, a.probe(running), csrf)
+		wr.Problems = a.problems(running, a.probe(running), csrf, a.requestDirectory(r, ws.ID).Capabilities)
 		wr.Activity = a.activityFeed(r.Context(), running, csrf, f, now)
 		events := running.Runtime.Activity()
 		if len(events) > 50 {

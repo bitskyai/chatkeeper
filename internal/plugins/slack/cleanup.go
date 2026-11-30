@@ -335,12 +335,21 @@ func (d *cleanupDriver) Delete(ctx context.Context, m pluginapi.ArchiveManifest,
 			return errors.New("cleanup response unknown; pending retained")
 		}
 		if res.StatusCode == 429 {
-			if attempt == 3 {
-				return &pluginapi.CleanupError{Status: "rate-limited", Reason: "cleanup rate limited; resume later"}
-			}
 			delay, e := strconv.ParseFloat(res.Header.Get("Retry-After"), 64)
 			if e != nil {
 				delay = float64(int64(1) << attempt)
+			}
+			wait := defaultCooldown
+			if delay >= 0 {
+				wait = maxCooldown
+				if delay < float64(maxCooldown/time.Second) {
+					wait = time.Duration(delay * float64(time.Second))
+				}
+			}
+			client.coolUntil(wait)
+			client.slowed("chat.delete")
+			if attempt == 3 {
+				return &pluginapi.CleanupError{Status: "rate-limited", Reason: "cleanup rate limited; resume later"}
 			}
 			if delay < 0 || delay > 300 || delay != delay {
 				return &pluginapi.CleanupError{Status: "rate-limited", Reason: "cleanup requires a later retry"}

@@ -482,11 +482,6 @@ var pageAPI = map[string]func(*App, http.ResponseWriter, *http.Request){
 	"/api/app-update/check":    (*App).appUpdateCheck,
 }
 
-// notBuilt answers an endpoint whose route exists before its handler does.
-func notBuilt(w http.ResponseWriter) {
-	jsonReply(w, http.StatusNotImplemented, map[string]string{"error": "not available yet"})
-}
-
 // factsRefresh is POST /api/facts/refresh?workspace=&kind=: a person asked
 // to read one kind of fact again now ("Refresh list", "Check again").
 func (a *App) factsRefresh(w http.ResponseWriter, r *http.Request) {
