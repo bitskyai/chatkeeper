@@ -701,34 +701,39 @@ func (v *Viewer) search(ctx context.Context, source Source, s *pluginapi.Snapsho
 
 // highlight escapes a line and marks every occurrence of the words.
 func highlight(line string, words []string) template.HTML {
-	lower := strings.ToLower(line)
-	marked := make([]bool, len(line))
+	runes := []rune(line)
+	lower := []rune(strings.ToLower(line))
+	marked := make([]bool, len(runes))
 	for _, w := range words {
-		for i := 0; w != "" && i <= len(lower)-len(w); {
-			j := strings.Index(lower[i:], w)
-			if j < 0 {
-				break
+		word := []rune(strings.ToLower(w))
+		for i := 0; len(word) > 0 && i+len(word) <= len(lower); {
+			match := true
+			for j := range word {
+				if lower[i+j] != word[j] {
+					match = false
+					break
+				}
 			}
-			for k := i + j; k < i+j+len(w); k++ {
-				marked[k] = true
+			if !match {
+				i++
+				continue
 			}
-			i += j + len(w)
+			for j := range word {
+				marked[i+j] = true
+			}
+			i += len(word)
 		}
 	}
-	if len(lower) != len(line) {
-		// Lower-casing changed the length; show the line unmarked.
-		return template.HTML(template.HTMLEscapeString(line))
-	}
 	var b strings.Builder
-	for i := 0; i < len(line); {
+	for i := 0; i < len(runes); {
 		j := i
-		for j < len(line) && marked[j] == marked[i] {
+		for j < len(runes) && marked[j] == marked[i] {
 			j++
 		}
 		if marked[i] {
-			b.WriteString("<mark>" + template.HTMLEscapeString(line[i:j]) + "</mark>")
+			b.WriteString("<mark>" + template.HTMLEscapeString(string(runes[i:j])) + "</mark>")
 		} else {
-			b.WriteString(template.HTMLEscapeString(line[i:j]))
+			b.WriteString(template.HTMLEscapeString(string(runes[i:j])))
 		}
 		i = j
 	}

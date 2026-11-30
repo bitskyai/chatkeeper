@@ -258,3 +258,19 @@ func TestHighlightEscapes(t *testing.T) {
 		t.Fatal(got)
 	}
 }
+
+func TestHighlightUnicode(t *testing.T) {
+	for _, tc := range []struct{ line, word, want string }{
+		{"Ⱥ abc", "abc", "Ⱥ <mark>abc</mark>"},
+		{"İ ABC", "abc", "İ <mark>ABC</mark>"},
+		{"Ⱥ Ⱥ", "ⱥ", "<mark>Ⱥ</mark> <mark>Ⱥ</mark>"},
+		{"ß emoji 😀 ABC", "abc", "ß emoji 😀 <mark>ABC</mark>"},
+		{"😀 & ß", "😀", "<mark>😀</mark> &amp; ß"},
+	} {
+		t.Run(tc.line+tc.word, func(t *testing.T) {
+			if got := string(highlight(tc.line, []string{tc.word})); got != tc.want {
+				t.Fatalf("got %q, want %q", got, tc.want)
+			}
+		})
+	}
+}

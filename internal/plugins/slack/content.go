@@ -993,9 +993,9 @@ func (Hooks) Show(ctx context.Context, m pluginapi.Message, users map[string]plu
 			continue
 		}
 		size, _ := integer(f["size"])
-		name := label(str(f["name"]))
+		name := strings.Join(strings.Fields(str(f["name"])), " ")
 		if name == "" {
-			name = label(str(f["title"]))
+			name = strings.Join(strings.Fields(str(f["title"])), " ")
 		}
 		switch str(f["mimetype"]) {
 		case "image/png", "image/jpeg", "image/gif", "image/webp":

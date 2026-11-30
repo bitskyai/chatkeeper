@@ -111,3 +111,11 @@ func TestShowDescribesTheMessage(t *testing.T) {
 		t.Fatalf("bot %+v app %+v", bot, app)
 	}
 }
+
+func TestShowFileNameIsPlainText(t *testing.T) {
+	m := pluginapi.Message{"files": []any{map[string]any{"id": "FFILE", "name": "a&b.txt"}, map[string]any{"id": "FOTHER", "title": "<report>.txt"}}}
+	v, err := (Hooks{}).Show(context.Background(), m, nil)
+	if err != nil || len(v.Files) != 2 || v.Files[0].Name != "a&b.txt" || v.Files[1].Name != "<report>.txt" {
+		t.Fatalf("files %+v, error %v", v.Files, err)
+	}
+}
