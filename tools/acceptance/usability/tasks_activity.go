@@ -15,6 +15,13 @@ func init() { rebuiltPages["/activity"] = true }
 func (h *harness) tasksActivity() {
 	var kept []message
 	ready := h.fixture("T18-kept", func() error {
+		// The member scenarios stop the app when they end; open the
+		// first home again.
+		if h.process == nil {
+			if e := h.start(); e != nil {
+				return e
+			}
+		}
 		// A thread saved, then kept in Slack: its reaction was removed
 		// while the delete waited.
 		if e := h.deleteOn(true); e != nil {
