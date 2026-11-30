@@ -205,6 +205,16 @@ func keptWhy(reason string) string {
 		return "the rule changed before it was deleted"
 	case reason == keptOff:
 		return "delete was turned off before it was deleted"
+	case reason == keptChannel:
+		return "this channel is no longer included in the rule"
+	case reason == keptArchiveEmoji:
+		return "the archive reaction changed before it was deleted"
+	case reason == keptArchiveRule:
+		return "the rule no longer archives it"
+	case reason == keptDeleteEmoji:
+		return "the delete reaction changed before it was deleted"
+	case reason == keptApprovalGone:
+		return "its delete approval no longer counts under the new rule"
 	case reason == skippedBefore:
 		// Saved before delete was on, so its reaction came first too.
 		return "reacted before delete was turned on"

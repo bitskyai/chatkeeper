@@ -43,20 +43,40 @@ const (
 	keptOne    = "kept: you chose to keep it"
 	keptRule   = "kept: the delete rule or capture mode changed before it was deleted"
 	keptOff    = "kept: Delete was turned off before it was deleted"
+	// Why a delete pending under an older rule is not carried into the
+	// new one (carryPendingDeletes).
+	keptChannel      = "kept: this channel is no longer included in the rule"
+	keptArchiveEmoji = "kept: the archive reaction changed before it was deleted"
+	keptArchiveRule  = "kept: the archive rule no longer matches it"
+	keptDeleteEmoji  = "kept: the delete reaction changed before it was deleted"
+	keptApprovalGone = "kept: its delete approval no longer counts under the new rule"
 	// minAgeWait marks a delete waiting for the legacy minimum age; those
 	// are not part of the brake's queue.
 	minAgeWait = "waiting for the cleanup minimum age"
 	heldReason = "paused: too many threads are queued for deletion; choose Delete them or Keep them all"
 )
 
+// deleteRule is the rule that decides what may be deleted. A scheduled
+// delete stores the rule it was scheduled under (stepState.Rule), so a rule
+// change can tell whether the new rule still deletes it.
+type deleteRule struct {
+	Trigger, Approval pluginapi.Trigger
+	InThread, Auto    bool
+	Channels          []string
+}
+
+func deleteRuleOf(ws pluginapi.Workspace) deleteRule {
+	return deleteRule{ws.Trigger, ws.CleanupApproval(), ws.Workflow.Delete.InThread, ws.AutoChannels, ws.Channels}
+}
+
+func deleteRuleJSON(ws pluginapi.Workspace) string {
+	b, _ := json.Marshal(deleteRuleOf(ws))
+	return string(b)
+}
+
 // epochSignature identifies the rule that decides what may be deleted.
 func epochSignature(ws pluginapi.Workspace) string {
-	b, _ := json.Marshal(struct {
-		Trigger, Approval pluginapi.Trigger
-		InThread, Auto    bool
-		Channels          []string
-	}{ws.Trigger, ws.CleanupApproval(), ws.Workflow.Delete.InThread, ws.AutoChannels, ws.Channels})
-	h := sha256.Sum256(b)
+	h := sha256.Sum256([]byte(deleteRuleJSON(ws)))
 	return hex.EncodeToString(h[:])
 }
 
@@ -76,8 +96,26 @@ func newEpochID() string {
 }
 
 // startEpochLocked starts a new epoch for ws: every channel is unarmed.
+// Before the old epoch's arming goes, every delete pending under it that
+// its gates would let through (carried into it, or from an armed channel
+// and not in the baseline) is stamped as passed, so carryPendingDeletes
+// can carry it into the new epoch when the new rule still deletes it.
 func (a *App) startEpochLocked(wid, sig, view string) (epochState, error) {
 	ep := epochState{id: newEpochID(), view: view}
+	var old epochState
+	switch e := a.db.QueryRow("SELECT id, all_armed FROM delete_epochs WHERE workspace=?", wid).Scan(&old.id, &old.all); {
+	case e == nil && old.id != "":
+		if _, e := a.db.Exec(`UPDATE builtin_workflow_runs SET state=json_set(state,'$.steps.delete.passed',?1)
+			WHERE workspace=?2 AND `+pendingDelete+` AND json_extract(state,'$.steps.delete.epoch')=?1
+			AND (coalesce(json_extract(state,'$.steps.delete.carry'),'')=?1
+				OR (?3 OR channel IN (SELECT channel FROM delete_armed WHERE workspace=?2))
+				AND NOT EXISTS (SELECT 1 FROM delete_baseline b WHERE b.workspace=?2 AND b.channel=builtin_workflow_runs.channel AND b.root=builtin_workflow_runs.root))`,
+			old.id, wid, old.all); e != nil {
+			return epochState{}, e
+		}
+	case e != nil && !errors.Is(e, sql.ErrNoRows):
+		return epochState{}, e
+	}
 	if _, e := a.db.Exec("DELETE FROM delete_armed WHERE workspace=?", wid); e != nil {
 		return epochState{}, e
 	}
@@ -381,10 +419,15 @@ func consumeBaselineTx(tx interface {
 }
 
 // deleteAllowedNow is the last epoch check, made with capture suspended
-// right before a delete: the delete must have been scheduled under the
-// current epoch, the channel must be armed, and the thread must not be in
-// the baseline. Otherwise the thread is kept (an *errKept).
-func (a *App) deleteAllowedNow(ws pluginapi.Workspace, k pluginapi.Key, epoch string) error {
+// right before a delete: the delete must have been scheduled under (or
+// carried into) the current epoch, the channel must be armed, and the
+// thread must not be in the baseline. Otherwise the thread is kept (an
+// *errKept). A delete carried into the current epoch (carry) already passed
+// those gates under the rule it was approved under: its channel need not be
+// armed again, and the baseline a re-archive from the unarmed channel adds
+// does not apply to it. A delete from another epoch is checked again under
+// the current rule (errWorkflowChanged).
+func (a *App) deleteAllowedNow(ws pluginapi.Workspace, k pluginapi.Key, epoch, carry string) error {
 	a.epochMu.Lock()
 	defer a.epochMu.Unlock()
 	ep, on, e := a.syncEpochLocked(ws)
@@ -395,7 +438,10 @@ func (a *App) deleteAllowedNow(ws pluginapi.Workspace, k pluginapi.Key, epoch st
 		return errWorkflowChanged
 	}
 	if ep.id != epoch {
-		return &errKept{reason: keptRule}
+		return errWorkflowChanged
+	}
+	if carry == ep.id {
+		return nil
 	}
 	if base, e := a.hasBaseline(ws.ID, k); e != nil || base {
 		if e != nil {

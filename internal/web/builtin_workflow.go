@@ -15,6 +15,8 @@ import (
 	"github.com/bitskyai/chatkeeper/pkg/pluginapi"
 	"log/slog"
 	"path/filepath"
+	"reflect"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -120,9 +122,16 @@ type stepState struct {
 	Marked bool `json:"marked,omitempty"`
 	// Released: a person let this delete through the brake.
 	Released bool `json:"released,omitempty"`
-	// Epoch is the delete epoch the delete was scheduled under; it only
-	// runs in that epoch.
+	// Epoch is the delete epoch the delete was scheduled under (or carried
+	// into); it only runs in that epoch.
 	Epoch string `json:"epoch,omitempty"`
+	// Rule is the delete rule (deleteRule, as JSON) of Epoch.
+	Rule string `json:"rule,omitempty"`
+	// Passed is the epoch whose gates this delete had passed when a newer
+	// epoch started (startEpochLocked); Carry is the epoch it was carried
+	// into because the new rule still deletes it (carryPendingDeletes).
+	Passed string `json:"passed,omitempty"`
+	Carry  string `json:"carry,omitempty"`
 }
 
 type runState struct {
@@ -224,15 +233,16 @@ func (a *App) builtinReconcile(ctx context.Context, entry config.Entry) error {
 	if e != nil {
 		return e
 	}
-	// Deletes still pending from an older epoch, or with Delete off, are
-	// called off: they were approved under another rule.
+	// With Delete off, every pending delete is called off. One pending from
+	// an older epoch is carried into the current one when the new rule
+	// still deletes it, and called off with the reason otherwise.
 	switch {
 	case !on:
 		if e := a.cancelPendingDeletes(ctx, entry, "", false, keptOff); e != nil {
 			return e
 		}
 	case a.sweptEpoch[ws.ID] != ep.id:
-		if e := a.cancelPendingDeletes(ctx, entry, ep.id, true, keptRule); e != nil {
+		if e := a.carryPendingDeletes(ctx, entry, ep); e != nil {
 			return e
 		}
 		a.sweptEpoch[ws.ID] = ep.id
@@ -330,6 +340,99 @@ func (a *App) cancelPendingDeletes(ctx context.Context, entry config.Entry, epoc
 		logStep(wid, k, stepDelete, s)
 	}
 	return nil
+}
+
+// carryPendingDeletes looks at every delete pending under an older epoch
+// than ep. One the new rule still deletes keeps its due time (and marker)
+// and runs under ep; any other is kept, saying why. The caller holds
+// builtin.mu.
+func (a *App) carryPendingDeletes(ctx context.Context, entry config.Entry, ep epochState) error {
+	wid := entry.Workspace.ID
+	rows, e := a.db.Query(`SELECT channel,root FROM builtin_workflow_runs WHERE workspace=? AND (`+pendingDelete+` OR coalesce(json_extract(state,'$.steps.delete.marked'),0)<>0)
+		AND coalesce(json_extract(state,'$.steps.delete.epoch'),'')<>?`, wid, ep.id)
+	if e != nil {
+		return e
+	}
+	keys := []pluginapi.Key{}
+	for rows.Next() {
+		var k pluginapi.Key
+		if rows.Scan(&k.Channel, &k.RootTS) == nil {
+			keys = append(keys, k)
+		}
+	}
+	_ = rows.Close()
+	now := a.builtin.now()
+	for _, k := range keys {
+		run, e := a.loadRun(wid, k)
+		if e != nil || run == nil || run.Steps[stepDelete] == nil {
+			continue
+		}
+		s := run.Steps[stepDelete]
+		pending := s.Status == statusScheduled || s.Status == statusHeld || s.Status == statusFailed && !s.Final
+		reason := keptRule
+		if pending {
+			reason = a.stillDeletes(ctx, entry, k, s)
+		}
+		if reason == "" {
+			s.Epoch, s.Carry, s.Passed, s.Rule = ep.id, ep.id, "", deleteRuleJSON(entry.Workspace)
+			slog.Info("delete rule changed; the new rule still deletes this thread", "workspace", wid, "channel", k.Channel, "root", k.RootTS)
+		} else {
+			a.setMarker(ctx, entry, k, s, false)
+			if pending {
+				*s = stepState{Status: statusSkipped, Error: reason, At: now.Unix()}
+			}
+		}
+		if e := a.saveRun(wid, k, run, now); e != nil {
+			return e
+		}
+		logStep(wid, k, stepDelete, s)
+	}
+	return nil
+}
+
+// stillDeletes reports why entry's rule no longer deletes the thread whose
+// delete s was pending under an older rule, or "" when it still does: Delete
+// is on (the caller checked), the channel is still included, the archive
+// and delete reactions still include the ones it was approved with, and the
+// archived thread still matches the trigger and carries an owner's approval
+// under the new rule. A delete that had not passed the older epoch's gates,
+// or whose older rule is unknown, is kept.
+func (a *App) stillDeletes(ctx context.Context, entry config.Entry, k pluginapi.Key, s *stepState) string {
+	var old deleteRule
+	if s.Passed == "" || s.Passed != s.Epoch || s.Rule == "" || json.Unmarshal([]byte(s.Rule), &old) != nil {
+		return keptRule
+	}
+	ws := entry.Workspace
+	cur := deleteRuleOf(ws)
+	switch {
+	case !cur.Auto && !slices.Contains(cur.Channels, k.Channel):
+		return keptChannel
+	case !covers(cur.Trigger.Reactions, old.Trigger.Reactions):
+		return keptArchiveEmoji
+	case !covers(cur.Approval.Reactions, old.Approval.Reactions):
+		return keptDeleteEmoji
+	}
+	snap, e := readSnapshot(ctx, ws, k)
+	if e != nil || snap == nil || len(snap.Messages) == 0 {
+		return keptRule
+	}
+	if !threadMatches(entry, snap.Messages) {
+		return keptArchiveRule
+	}
+	if !approved(ws, snap.Messages) {
+		return keptApprovalGone
+	}
+	return ""
+}
+
+// covers reports whether every reaction of old is also in cur.
+func covers(cur, old []string) bool {
+	for _, r := range old {
+		if !slices.Contains(cur, r) {
+			return false
+		}
+	}
+	return true
 }
 
 // reconcileAll baselines every running built-in workspace.
@@ -553,8 +656,13 @@ func (a *App) builtinProcess(ctx context.Context, it builtinItem) {
 	// baseline row goes only with the run state saved below, and stays
 	// while the archive has gaps: a message read later may carry an old
 	// reaction.
-	kept := base && matched && approved(ws, snap.Messages)
-	drop := base && (kept || len(snap.Manifest.Gaps) == 0)
+	// A delete carried into the current epoch was approved under the rule
+	// before it: a re-archive from its (now unarmed) channel baselined it,
+	// but the reaction did not predate Delete. The row stays, so the thread
+	// is kept if its delete is scheduled again before the channel arms.
+	carried := base && a.carriedNow(ws, run)
+	kept := base && !carried && matched && approved(ws, snap.Messages)
+	drop := base && !carried && (kept || len(snap.Manifest.Gaps) == 0)
 	if kept {
 		if run == nil {
 			run = &runState{Steps: map[string]*stepState{}}
@@ -729,7 +837,7 @@ func (a *App) deleteStep(ctx context.Context, entry config.Entry, k pluginapi.Ke
 			fail(s, e, now)
 			return
 		}
-		s.Epoch = ep.id
+		s.Epoch, s.Rule, s.Passed, s.Carry = ep.id, deleteRuleJSON(ws), "", ""
 		queued, e := a.queuedDeletes(ws.ID, k)
 		if e != nil {
 			fail(s, e, now)
@@ -786,7 +894,7 @@ func (a *App) deleteStep(ctx context.Context, entry config.Entry, k pluginapi.Ke
 		}
 		// The due refresh above may have started a new epoch or put the
 		// thread in the baseline: check again, under the epoch lock.
-		if e := a.deleteAllowedNow(cur.Workspace, k, s.Epoch); e != nil {
+		if e := a.deleteAllowedNow(cur.Workspace, k, s.Epoch, s.Carry); e != nil {
 			return e
 		}
 		if !stepEnabled(cur.Workspace, stepSave) {
@@ -797,6 +905,19 @@ func (a *App) deleteStep(ctx context.Context, entry config.Entry, k pluginapi.Ke
 	out, e := a.deleteArchivedThread(ctx, entry, k, "Built-in workflow", guard)
 	var kept *errKept
 	switch {
+	case errors.Is(e, errWorkflowChanged) && a.ruleMovedOn(ws, s):
+		// The settings changed while this job ran: the delete stays
+		// scheduled from the same moment (under a changed undo window, the
+		// new one), and the next run checks it under the new settings
+		// (carrying it into a new epoch when the new rule still deletes it).
+		s.Status, s.Error = statusScheduled, ""
+		if cur, ok := a.Manager.Entry(ws.ID); ok {
+			s.Due += int64((cur.Workspace.Workflow.Delete.Undo - ws.Workflow.Delete.Undo) / time.Second)
+			if s.Due > now.Unix() && cur.Workspace.Workflow.Delete.Undo > 0 {
+				a.setMarker(ctx, cur, k, s, true)
+			}
+		}
+		return
 	case errors.Is(e, errDeleteCancelled) || errors.Is(e, errWorkflowChanged):
 		off(statusWaiting, e.Error())
 		return
@@ -821,6 +942,35 @@ func (a *App) deleteStep(ctx context.Context, entry config.Entry, k pluginapi.Ke
 	}
 	n, _ := out["deleted_count"].(int)
 	*s = stepState{Status: statusDone, Deleted: n, At: now.Unix()}
+}
+
+// ruleMovedOn reports whether ws, the settings a delete job started with,
+// are no longer current, or the delete epoch moved past s's: the next run
+// checks the delete again under the current settings.
+func (a *App) ruleMovedOn(ws pluginapi.Workspace, s *stepState) bool {
+	cur, ok := a.Manager.Entry(ws.ID)
+	if !ok || !stepEnabled(cur.Workspace, stepDelete) {
+		return false
+	}
+	if !reflect.DeepEqual(deletionPolicyOf(cur.Workspace), deletionPolicyOf(ws)) {
+		return true
+	}
+	ep, on, e := a.syncEpoch(cur.Workspace)
+	return e == nil && on && ep.id != s.Epoch
+}
+
+// carriedNow reports whether run's delete was carried into the current
+// epoch of ws.
+func (a *App) carriedNow(ws pluginapi.Workspace, run *runState) bool {
+	if run == nil {
+		return false
+	}
+	d := run.Steps[stepDelete]
+	if d == nil || d.Carry == "" || d.Carry != d.Epoch {
+		return false
+	}
+	ep, on, e := a.syncEpoch(ws)
+	return e == nil && on && ep.id == d.Carry
 }
 
 // deleteFailed records a failed delete; after the last retry the marker

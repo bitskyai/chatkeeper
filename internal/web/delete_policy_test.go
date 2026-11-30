@@ -124,7 +124,13 @@ func TestBuiltinDeleteRevalidatesPolicy(t *testing.T) {
 			if n != 0 || s.Status == statusDone {
 				t.Fatalf("deleted under changed settings (%d calls): %+v", n, s)
 			}
-			if s.Status != statusWaiting || s.Error != errWorkflowChanged.Error() {
+			// With Delete still on, the delete stays due and the next run
+			// checks it under the new settings; otherwise it is called off.
+			stillOn := tc.name != "builder mode" && tc.name != "delete step off"
+			if stillOn && (s.Status != statusScheduled || s.Error != "") {
+				t.Fatalf("not left due for a check under the new settings: %+v", s)
+			}
+			if !stillOn && (s.Status != statusWaiting || s.Error != errWorkflowChanged.Error()) {
 				t.Fatalf("not called off as a settings change: %+v", s)
 			}
 		})
