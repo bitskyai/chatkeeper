@@ -71,9 +71,13 @@ func (a *App) builtinReconcile(ctx context.Context, entry config.Entry) error {
 			r = &runState{Steps: map[string]*stepState{}}
 		}
 		for _, step := range newly {
-			if s := r.Steps[step]; s == nil || s.Status != statusDone {
-				r.Steps[step] = &stepState{Status: statusSkipped, Error: skippedBefore, At: now.Unix()}
+			s := r.Steps[step]
+			// Enabling Delete never replaces an existing keep decision. In
+			// particular, off then on must still explain why it was kept.
+			if s != nil && (s.Status == statusDone || step == stepDelete && s.Status == statusSkipped) {
+				continue
 			}
+			r.Steps[step] = &stepState{Status: statusSkipped, Error: skippedBefore, At: now.Unix()}
 		}
 		if e := a.saveRun(ws.ID, k, r, now); e != nil {
 			return e

@@ -28,10 +28,22 @@ const MaxJSON int64 = 16 << 20
 const MaxFile int64 = 100 << 20
 const MaxSnapshot int64 = 512 << 20
 
+// MaxAvatar bounds one saved profile picture.
+const MaxAvatar int64 = 512 << 10
+
 var ErrIntegrity = errors.New("snapshot integrity verification failed")
 var ErrPinned = errors.New("snapshot pinned by cleanup")
 var segment = regexp.MustCompile(`^[A-Za-z0-9_-][A-Za-z0-9_.-]{0,127}$`)
-var objectPath = regexp.MustCompile(`^(messages\.json|users\.json|raw/[A-Za-z0-9_-]+\.json|files/[A-Za-z0-9_-]+\.bin)$`)
+var objectPath = regexp.MustCompile(`^(messages\.json|users\.json|raw/[A-Za-z0-9_-]+\.json|files/[A-Za-z0-9_-]+\.bin|avatars/[0-9a-f]{64}\.img)$`)
+
+// avatarPath is where a profile picture is kept: named by its digest, so
+// people with the same picture share one copy and a new picture never
+// collides with an old one.
+func avatarPath(sum string) string { return "avatars/" + sum + ".img" }
+
+// isBlob reports whether an object is stored as a blob (attachment or
+// picture) rather than a JSON document.
+func isBlob(p string) bool { return strings.HasPrefix(p, "files/") || strings.HasPrefix(p, "avatars/") }
 
 type Failure struct {
 	Key   pluginapi.Key
@@ -311,7 +323,7 @@ func (s *Folder) read(ctx context.Context, k pluginapi.Key, base string) (*plugi
 		}
 		rel := strings.TrimPrefix(name, base+"/")
 		if d.IsDir() {
-			if rel != "files" && rel != "raw" {
+			if rel != "files" && rel != "raw" && rel != "avatars" {
 				return ErrIntegrity
 			}
 			return nil
@@ -326,6 +338,8 @@ func (s *Folder) read(ctx context.Context, k pluginapi.Key, base string) (*plugi
 		limit := MaxJSON
 		if strings.HasPrefix(rel, "files/") {
 			limit = MaxFile
+		} else if strings.HasPrefix(rel, "avatars/") {
+			limit = MaxAvatar
 		}
 		if info.Size() > limit || info.Size() < 0 {
 			return ErrIntegrity
@@ -334,7 +348,7 @@ func (s *Folder) read(ctx context.Context, k pluginapi.Key, base string) (*plugi
 		if total > MaxSnapshot {
 			return ErrIntegrity
 		}
-		if strings.HasPrefix(rel, "files/") {
+		if isBlob(rel) {
 			blobs[rel] = pluginapi.Blob{Size: info.Size()}
 			return nil
 		}
@@ -437,9 +451,13 @@ func Validate(k pluginapi.Key, v pluginapi.Snapshot) error {
 			return ErrIntegrity
 		}
 		total += o.Size
-		if strings.HasPrefix(p, "files/") {
+		if isBlob(p) {
+			limit := MaxFile
+			if strings.HasPrefix(p, "avatars/") {
+				limit = MaxAvatar
+			}
 			b, ok := v.Blobs[p]
-			if !ok || o.Size > MaxFile || b.Size != o.Size || b.SHA256 != o.SHA256 {
+			if !ok || o.Size > limit || b.Size != o.Size || b.SHA256 != o.SHA256 {
 				return ErrIntegrity
 			}
 		} else {
@@ -528,7 +546,16 @@ func Validate(k pluginapi.Key, v pluginapi.Snapshot) error {
 		}
 		found[f.ID] = true
 	}
-	if len(found) != len(v.Blobs) {
+	// Each saved picture belongs to one author and is the blob its digest names.
+	pictures, authors := map[string]bool{}, map[string]bool{}
+	for _, a := range m.Avatars {
+		o, ok := m.Objects[a.Path]
+		if !segment.MatchString(a.User) || authors[a.User] || a.Path != avatarPath(a.SHA256) || !ok || o.SHA256 != a.SHA256 {
+			return ErrIntegrity
+		}
+		authors[a.User], pictures[a.Path] = true, true
+	}
+	if len(found)+len(pictures) != len(v.Blobs) {
 		return ErrIntegrity
 	}
 	for _, g := range m.Gaps {
@@ -559,6 +586,7 @@ func strconvInt(v any) (int, error) {
 // API's response bytes vary between reads of an unchanged thread (reaction user
 // order, regenerated block ids, cache metadata).
 func comparison(v pluginapi.Snapshot) ([]byte, error) {
+	v = withoutAvatars(v)
 	v.Documents, v.RawDocuments = nil, nil
 	b, e := Canonical(v.Messages)
 	if e != nil {
@@ -723,8 +751,9 @@ func (s *Folder) Save(ctx context.Context, k pluginapi.Key, v pluginapi.Snapshot
 			return false, e
 		}
 	}
-	if len(v.Blobs) > 0 {
-		if e = s.mkdir(stage + "/files"); e != nil {
+	dirs := blobDirs(v)
+	for _, dir := range dirs {
+		if e = s.mkdir(stage + "/" + dir); e != nil {
 			return false, e
 		}
 	}
@@ -739,8 +768,8 @@ func (s *Folder) Save(ctx context.Context, k pluginapi.Key, v pluginapi.Snapshot
 			return false, e
 		}
 	}
-	if len(v.Blobs) > 0 {
-		if e = s.syncDir(stage + "/files"); e != nil {
+	for _, dir := range dirs {
+		if e = s.syncDir(stage + "/" + dir); e != nil {
 			return false, e
 		}
 	}
@@ -784,6 +813,37 @@ func (s *Folder) write(name string, r io.Reader, size int64, sum string) error {
 		return ErrIntegrity
 	}
 	return f.Sync()
+}
+
+// blobDirs names the folders a snapshot's blobs live in, in a fixed order.
+func blobDirs(v pluginapi.Snapshot) []string {
+	var dirs []string
+	for _, dir := range []string{"files", "avatars"} {
+		for p := range v.Blobs {
+			if strings.HasPrefix(p, dir+"/") {
+				dirs = append(dirs, dir)
+				break
+			}
+		}
+	}
+	return dirs
+}
+
+// withoutAvatars drops the saved pictures: they are display only, so a new or
+// changed picture alone never makes a new generation of a thread.
+func withoutAvatars(v pluginapi.Snapshot) pluginapi.Snapshot {
+	if len(v.Manifest.Avatars) == 0 {
+		return v
+	}
+	v.Manifest.Avatars = nil
+	blobs := map[string]pluginapi.Blob{}
+	for p, b := range v.Blobs {
+		if !strings.HasPrefix(p, "avatars/") {
+			blobs[p] = b
+		}
+	}
+	v.Blobs = blobs
+	return v
 }
 
 // BytesBlob creates an immutable in-memory attachment source.
