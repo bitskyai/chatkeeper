@@ -94,7 +94,7 @@ func TestBrowserRulesAndDashboard(t *testing.T) {
 			// Dashboard: one glance.
 			run(chromedp.Navigate(server.URL+"/"), has("Working · instant"), has("Edit rule"), has("“Release notes”"), has("Saved ✓"))
 			body := text()
-			wants := []string{"When you", "react with ✅", "in #fixture", "ChatKeeper saves the whole thread to", "and deletes it from Slack after 10 minutes", "Saved ✓", "File ✓", "Open saved copy", "Home\nSearch\nLogs\nSettings"}
+			wants := []string{"When you", "react with ✅", "in #fixture", "ChatKeeper saves the whole thread to", "and deletes it from Slack after 10 minutes", "Saved ✓", "File ✓", "Open saved copy", "Home\nWorkflow\nSaved threads\nActivity\nSettings"}
 			if size.name == "desktop" {
 				// The first pass sees the pending delete; it then turns
 				// delete off and on, which keeps that thread.

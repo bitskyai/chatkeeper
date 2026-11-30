@@ -154,7 +154,7 @@ func TestBrowserWizard(t *testing.T) {
 				t.Helper()
 				var text string
 				run(browserCapture(&text, chromedp.Text("body")))
-				for _, word := range []string{"cleanup", "approval", "workflow", "source", "trigger", "TFIXTURE", "CFIXTURE", "UOWNER", "channels:history"} {
+				for _, word := range []string{"cleanup", "approval", "source", "TFIXTURE", "CFIXTURE", "UOWNER", "channels:history"} {
 					if strings.Contains(strings.ToLower(text), strings.ToLower(word)) {
 						t.Fatalf("wizard exposes %q", word)
 					}
