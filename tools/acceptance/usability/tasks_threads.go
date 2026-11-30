@@ -16,6 +16,11 @@ func init() { rebuiltPages["/threads"] = true }
 
 // tasksThreads registers T17 (Saved threads).
 func (h *harness) tasksThreads() {
+	// The member scenarios before the area tasks end with the app stopped;
+	// start it again (signed in, the first install's home) before reading.
+	if h.process == nil {
+		h.fixture("restart-app", h.start)
+	}
 	// T17: from the viewer alone, say who replied second in the thread saved
 	// last and which reactions it shows. The agent opens Saved threads from
 	// the navigation and the thread from its row, and reads the thread the
