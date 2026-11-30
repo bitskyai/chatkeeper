@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"github.com/bitskyai/chatkeeper/pkg/pluginapi"
 	"reflect"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -140,10 +141,10 @@ func TestTextRendersAMessageOnce(t *testing.T) {
 		{"exact fallback", `{"text":"[ck-live8] Neo reply","blocks":[{"block_id":"K/O","elements":[{"elements":[{"text":"[ck-live8] Neo reply","type":"text"}],"type":"rich_text_section"}],"type":"rich_text"}]}`, "[ck-live8] Neo reply"},
 		{"exact fallback, repeated words", `{"text":"very very good",` + rich(`{"type":"text","text":"very very good"}`) + `}`, "very very good"},
 		{"fallback joins runs", `{"text":"foobar",` + rich(`{"type":"text","text":"foo"},{"type":"text","text":"bar","style":{"bold":true}}`) + `}`, "foobar"},
-		{"fallback formats styles", `{"text":"*very* _very_ good",` + rich(`{"type":"text","text":"very","style":{"bold":true}},{"type":"text","text":" "},{"type":"text","text":"very","style":{"italic":true}},{"type":"text","text":" good"}`) + `}`, "*very* _very_ good"},
+		{"fallback formats styles", `{"text":"*very* _very_ good",` + rich(`{"type":"text","text":"very","style":{"bold":true}},{"type":"text","text":" "},{"type":"text","text":"very","style":{"italic":true}},{"type":"text","text":" good"}`) + `}`, "very very good"},
 		{"fallback names a mention", `{"text":"ask <@UFIXTURE> now",` + rich(`{"type":"text","text":"ask "},{"type":"user","user_id":"UFIXTURE"},{"type":"text","text":" now"}`) + `}`, "ask @fixture now"},
 		{"fallback labels a mention", `{"text":"ask <@UFIXTURE|stale> now",` + rich(`{"type":"text","text":"ask "},{"type":"user","user_id":"UFIXTURE"},{"type":"text","text":" now"}`) + `}`, "ask @fixture now\nask @fixture now"},
-		{"code holding marks", `{"text":"run \u0060_secret_\u0060",` + rich(`{"type":"text","text":"run "},{"type":"text","text":"_secret_","style":{"code":true}}`) + `}`, "run `_secret_`"},
+		{"code holding marks", `{"text":"run \u0060_secret_\u0060",` + rich(`{"type":"text","text":"run "},{"type":"text","text":"_secret_","style":{"code":true}}`) + `}`, "run _secret_"},
 		{"code differs by marks", `{"text":"run \u0060_secret_\u0060",` + rich(`{"type":"text","text":"run "},{"type":"text","text":"secret","style":{"code":true}}`) + `}`, "run `_secret_`\nrun secret"},
 		{"marks in text, none in blocks", `{"text":"run _secret_",` + rich(`{"type":"text","text":"run secret"}`) + `}`, "run _secret_\nrun secret"},
 		{"code differs by spacing inside", `{"text":"\u0060a  b\u0060",` + rich(`{"type":"text","text":"a b","style":{"code":true}}`) + `}`, "`a  b`\na b"},
@@ -151,7 +152,7 @@ func TestTextRendersAMessageOnce(t *testing.T) {
 		{"text differs by spacing at the ends", `{"text":" a b \n",` + rich(`{"type":"text","text":"a b"}`) + `}`, "a b"},
 		{"address differs by a mark", `{"text":"see https://x.test/a_b",` + rich(`{"type":"text","text":"see https://x.test/ab"}`) + `}`, "see https://x.test/a_b\nsee https://x.test/ab"},
 		{"link differs by a mark", `{"text":"<https://x.test/a_b>",` + rich(`{"type":"link","url":"https://x.test/ab"}`) + `}`, "<https://x.test/a_b>\n<https://x.test/ab>"},
-		{"styled words repeated", `{"text":"*very* *very* good",` + rich(`{"type":"text","text":"very","style":{"bold":true}},{"type":"text","text":" "},{"type":"text","text":"very","style":{"bold":true}},{"type":"text","text":" good"}`) + `}`, "*very* *very* good"},
+		{"styled words repeated", `{"text":"*very* *very* good",` + rich(`{"type":"text","text":"very","style":{"bold":true}},{"type":"text","text":" "},{"type":"text","text":"very","style":{"bold":true}},{"type":"text","text":" good"}`) + `}`, "very very good"},
 		{"styled word missing", `{"text":"*very* good",` + rich(`{"type":"text","text":"very","style":{"bold":true}},{"type":"text","text":" "},{"type":"text","text":"very","style":{"bold":true}},{"type":"text","text":" good"}`) + `}`, "*very* good\nvery very good"},
 		{"block says more than its runs", `{"text":"look","blocks":[{"type":"rich_text","title":"and more","elements":[{"type":"rich_text_section","elements":[{"type":"text","text":"look","style":{"bold":true}}]}]}]}`, "and more\nlook"},
 		{"styled block says more than its runs", `{"text":"*look*","blocks":[{"type":"rich_text","title":"and more","elements":[{"type":"rich_text_section","elements":[{"type":"text","text":"look","style":{"bold":true}}]}]}]}`, "*look*\nand more\nlook"},
@@ -174,8 +175,21 @@ func TestTextRendersAMessageOnce(t *testing.T) {
 		{"bare link", `{` + rich(`{"type":"link","url":"https://example.invalid/x"}`) + `}`, "<https://example.invalid/x>"},
 		{"escaped text", `{"text":"a &lt; b &amp; c",` + rich(`{"type":"text","text":"a < b & c"}`) + `}`, "a &lt; b &amp; c"},
 		{"lists", `{"text":"• first\n• first\n1. one","blocks":[{"type":"rich_text","elements":[{"type":"rich_text_list","style":"bullet","elements":[{"type":"rich_text_section","elements":[{"type":"text","text":"first"}]},{"type":"rich_text_section","elements":[{"type":"text","text":"first"}]}]},{"type":"rich_text_list","style":"ordered","elements":[{"type":"rich_text_section","elements":[{"type":"text","text":"one"}]}]}]}]}`, "• first\n• first\n1. one"},
-		{"styled list", `{"text":"• *first*\n    ◦ second","blocks":[{"type":"rich_text","elements":[{"type":"rich_text_list","style":"bullet","elements":[{"type":"rich_text_section","elements":[{"type":"text","text":"first","style":{"bold":true}}]}]},{"type":"rich_text_list","style":"bullet","indent":1,"elements":[{"type":"rich_text_section","elements":[{"type":"text","text":"second"}]}]}]}]}`, "• *first*\n    ◦ second"},
-		{"nested numbering is not guessed", `{"text":"a. one","blocks":[{"type":"rich_text","elements":[{"type":"rich_text_list","style":"ordered","indent":1,"elements":[{"type":"rich_text_section","elements":[{"type":"text","text":"one"}]}]}]}]}`, "a. one\n    1. one"},
+		{"styled list", `{"text":"• *first*\n    ◦ second","blocks":[{"type":"rich_text","elements":[{"type":"rich_text_list","style":"bullet","elements":[{"type":"rich_text_section","elements":[{"type":"text","text":"first","style":{"bold":true}}]}]},{"type":"rich_text_list","style":"bullet","indent":1,"elements":[{"type":"rich_text_section","elements":[{"type":"text","text":"second"}]}]}]}]}`, "• first\n    ◦ second"},
+		{"nested numbering is lettered", `{"text":"    a. one","blocks":[{"type":"rich_text","elements":[{"type":"rich_text_list","style":"ordered","indent":1,"elements":[{"type":"rich_text_section","elements":[{"type":"text","text":"one"}]}]}]}]}`, "    a. one"},
+		{"nested numbering differs", `{"text":"    1. one","blocks":[{"type":"rich_text","elements":[{"type":"rich_text_list","style":"ordered","indent":1,"elements":[{"type":"rich_text_section","elements":[{"type":"text","text":"one"}]}]}]}]}`, "    1. one\n    a. one"},
+		{"run with another field", `{"text":"look",` + rich(`{"type":"text","text":"look","fallback":"said only here"}`) + `}`, "look\nsaid only here"},
+		{"run with another field, text differs", `{"text":"*look*",` + rich(`{"type":"text","text":"look","style":{"bold":true},"fallback":"said only here"}`) + `}`, "*look*\nlook\nsaid only here"},
+		{"run with another field, no text", `{` + rich(`{"type":"text","text":"look","fallback":"said only here"},{"type":"text","text":" again"}`) + `}`, "look again\nsaid only here"},
+		{"run with nested content", `{"text":"<https://x.test/>",` + rich(`{"type":"link","url":"https://x.test/","text":{"type":"plain_text","text":"said only here"}}`) + `}`, "<https://x.test/>\nsaid only here"},
+		{"emoji with another field", `{"text":":tada:",` + rich(`{"type":"emoji","name":"tada","alt_text":"said only here"}`) + `}`, ":tada:\nsaid only here"},
+		{"line with another field", `{"text":"look","blocks":[{"type":"rich_text","elements":[{"type":"rich_text_section","title":"said only here","elements":[{"type":"text","text":"look"}]}]}]}`, "look\nsaid only here"},
+		{"styled line with another field", `{"text":"*look*","blocks":[{"type":"rich_text","elements":[{"type":"rich_text_section","title":"said only here","elements":[{"type":"text","text":"look","style":{"bold":true}}]}]}]}`, "*look*\nlook\nsaid only here"},
+		{"list and item with other fields", `{"text":"• look","blocks":[{"type":"rich_text","elements":[{"type":"rich_text_list","style":"bullet","label":"on the list","elements":[{"type":"rich_text_section","description":"on the item","elements":[{"type":"text","text":"look"}]}]}]}]}`, "• look\non the item\non the list"},
+		{"unknown style", `{"text":"*look*",` + rich(`{"type":"text","text":"look","style":{"bold":true,"future":true}}`) + `}`, "*look*\nlook"},
+		{"several blocks are joined by a space", `{"text":"one *two*","blocks":[{"type":"rich_text","elements":[{"type":"rich_text_section","elements":[{"type":"text","text":"one"}]}]},{"type":"rich_text","elements":[{"type":"rich_text_section","elements":[{"type":"text","text":"two","style":{"bold":true}}]}]}]}`, "one\ntwo"},
+		{"section and context written out", `{"text":"*Build* passed by ci","blocks":[{"type":"section","text":{"type":"mrkdwn","text":"*Build* passed"}},{"type":"divider"},{"type":"context","elements":[{"type":"mrkdwn","text":"by ci"}]}]}`, "*Build* passed\nby ci"},
+		{"section with an accessory", `{"text":"Approve?","blocks":[{"type":"section","text":{"type":"mrkdwn","text":"Approve"},"accessory":{"type":"button","text":{"type":"plain_text","text":"Yes"}}}]}`, "Approve?\nApprove\nYes"},
 		{"quote and code", `{"text":"&gt; said\n\u0060\u0060\u0060x := 1\u0060\u0060\u0060","blocks":[{"type":"rich_text","elements":[{"type":"rich_text_quote","elements":[{"type":"text","text":"said"}]},{"type":"rich_text_preformatted","elements":[{"type":"text","text":"x := 1"}]}]}]}`, "&gt; said\n" + "```x := 1```"},
 		{"section blocks", `{"text":"summary","blocks":[{"type":"section","text":{"type":"mrkdwn","text":"summary"}},{"type":"section","text":{"type":"mrkdwn","text":"summary"}},{"type":"section","text":{"type":"mrkdwn","text":"details"}}]}`, "summary\nsummary\ndetails"},
 		{"blocks that render nothing", `{"text":"kept","blocks":[{"type":"divider"},{"type":"rich_text","elements":[]}]}`, "kept"},
@@ -197,6 +211,86 @@ func TestTextRendersAMessageOnce(t *testing.T) {
 		got, e := (Hooks{}).Text(context.Background(), msg(tc.raw), users)
 		if e != nil || got != tc.want {
 			t.Errorf("%s: got %q want %q (%v)", tc.name, got, tc.want, e)
+		}
+	}
+}
+
+// An extraction error part-way through a line keeps what the line had said
+// up to there, what its runs said beside it, and the message text.
+func TestTextKeepsALineCutShortByAnError(t *testing.T) {
+	deep := `{"type":"future","label":"too deep"}`
+	for i := 0; i < maxContentDepth+2; i++ {
+		deep = `{"type":"future","label":"level ` + strconv.Itoa(i) + `","inner":` + deep + `}`
+	}
+	runs := `{"type":"text","text":"kept words "},{"type":"text","text":"more","fallback":"said beside"},` + deep + `,{"type":"text","text":" never reached"}`
+	for _, tc := range []struct{ name, raw string }{
+		{"line", `{"text":"the text","blocks":[{"type":"rich_text","elements":[{"type":"rich_text_section","elements":[` + runs + `]}]}]}`},
+		{"quote", `{"text":"the text","blocks":[{"type":"rich_text","elements":[{"type":"rich_text_quote","elements":[` + runs + `]}]}]}`},
+		{"list item", `{"text":"the text","blocks":[{"type":"rich_text","elements":[{"type":"rich_text_list","style":"bullet","elements":[{"type":"rich_text_section","elements":[` + runs + `]}]}]}]}`},
+		{"no text", `{"blocks":[{"type":"rich_text","elements":[{"type":"rich_text_section","elements":[` + runs + `]}]}]}`},
+	} {
+		m := msg(tc.raw)
+		if _, _, e := Content(m); e == nil {
+			t.Fatalf("%s: expected an extraction error", tc.name)
+		}
+		got, e := (Hooks{}).Text(context.Background(), m, nil)
+		if e != nil {
+			t.Fatal(e)
+		}
+		for _, want := range []string{"kept words more", "said beside", "level 33", "[unrendered: "} {
+			if !strings.Contains(got, want) {
+				t.Errorf("%s: %q is lost from %q", tc.name, want, got)
+			}
+		}
+		if (tc.name != "no text") != strings.HasPrefix(got, "the text\n") {
+			t.Errorf("%s: message text not kept first: %q", tc.name, got)
+		}
+	}
+}
+
+// What written does not know it refuses, so the message text stays.
+func TestWrittenRefusesWhatItDoesNotKnow(t *testing.T) {
+	block := func(elements string) string {
+		return `{"blocks":[{"type":"rich_text","elements":[` + elements + `]}]}`
+	}
+	section := func(runs string) string {
+		return block(`{"type":"rich_text_section","elements":[` + runs + `]}`)
+	}
+	for name, raw := range map[string]string{
+		"no blocks":                     `{"text":"x"}`,
+		"unknown block":                 `{"blocks":[{"type":"rich_text","elements":[]},{"type":"future","text":"x"}]}`,
+		"actions block":                 `{"blocks":[{"type":"actions","elements":[{"type":"button","text":{"type":"plain_text","text":"Open"}}]}]}`,
+		"section with an accessory":     `{"blocks":[{"type":"section","text":{"type":"mrkdwn","text":"x"},"accessory":{"type":"button"}}]}`,
+		"section text of another kind":  `{"blocks":[{"type":"section","text":{"type":"future","text":"x"}}]}`,
+		"context with an image":         `{"blocks":[{"type":"context","elements":[{"type":"image","image_url":"https://x.test/i.png","alt_text":"x"}]}]}`,
+		"unknown line":                  block(`{"type":"rich_text_future","elements":[]}`),
+		"unknown run":                   section(`{"type":"text","text":"a"},{"type":"color","value":"#ff0000"}`),
+		"run that is not an object":     section(`"a"`),
+		"text that is not a string":     section(`{"type":"text","text":7}`),
+		"link without address":          section(`{"type":"link","text":"x"}`),
+		"link label with brackets":      section(`{"type":"link","url":"https://x.test/","text":"<tag>"}`),
+		"style that is not an object":   section(`{"type":"text","text":"x","style":"bold"}`),
+		"mark that is not a flag":       section(`{"type":"text","text":"x","style":{"bold":"yes"}}`),
+		"unknown mark":                  section(`{"type":"text","text":"x","style":{"underline":true}}`),
+		"malformed user":                section(`{"type":"user","user_id":"nobody"}`),
+		"unknown broadcast":             section(`{"type":"broadcast","range":"all"}`),
+		"date without fallback":         section(`{"type":"date","timestamp":1700000000,"format":"{date}"}`),
+		"block with another field":      `{"blocks":[{"type":"rich_text","text":"more","elements":[{"type":"rich_text_section","elements":[{"type":"text","text":"a"}]}]}]}`,
+		"line with another field":       block(`{"type":"rich_text_section","title":"more","elements":[{"type":"text","text":"a"}]}`),
+		"run with another field":        section(`{"type":"text","text":"a","fallback":"more"}`),
+		"styled preformatted text":      block(`{"type":"rich_text_preformatted","elements":[{"type":"text","text":"a","style":{"bold":true}}]}`),
+		"emoji in preformatted text":    block(`{"type":"rich_text_preformatted","elements":[{"type":"emoji","name":"tada"}]}`),
+		"quote with an unknown padding": block(`{"type":"rich_text_quote","contains_padding":"yes","elements":[{"type":"text","text":"a"}]}`),
+		"unknown border":                block(`{"type":"rich_text_list","style":"bullet","border":2,"elements":[{"type":"rich_text_section","elements":[{"type":"text","text":"a"}]}]}`),
+		"unknown list style":            block(`{"type":"rich_text_list","style":"future","elements":[{"type":"rich_text_section","elements":[{"type":"text","text":"a"}]}]}`),
+		"list item that is not a line":  block(`{"type":"rich_text_list","style":"bullet","elements":[{"type":"text","text":"a"}]}`),
+		"letters run out":               block(`{"type":"rich_text_list","style":"ordered","indent":1,"offset":30,"elements":[{"type":"rich_text_section","elements":[{"type":"text","text":"a"}]}]}`),
+		"list ending in a line break":   block(`{"type":"rich_text_list","style":"bullet","elements":[{"type":"rich_text_section","elements":[{"type":"text","text":"a\n"}]}]},{"type":"rich_text_section","elements":[{"type":"text","text":"b"}]}`),
+	} {
+		for _, bare := range []bool{false, true} {
+			if got, ok := written(msg(raw), bare); ok {
+				t.Errorf("%s: written as %q", name, got)
+			}
 		}
 	}
 }

@@ -138,13 +138,13 @@ func TestFormatCorpus(t *testing.T) {
 }
 
 // Nothing a corpus message says is lost. Every message renders in one of
-// three ways and no other: its text followed by all its pieces; its pieces
-// alone, when the text is exactly one of its own pieces or all of them; or
-// its text in place of its own pieces, which then say the same. That last
-// "same" is judged here by the letters and digits alone, apart from the code
-// under test. The test also counts how often a text beside blocks is shown
-// once rather than twice, and how many of the twice-shown are repeats that an
-// exact comparison left alone.
+// two ways and no other: its text followed by all its pieces, or its pieces
+// alone. The pieces stand alone only when the text is exactly one of its own
+// pieces or all of them, or when the text says what its own pieces say. That
+// last "says" is judged here by the letters and digits alone, apart from the
+// code under test. The test also counts how often a text beside blocks is
+// shown once rather than twice, and how many of the twice-shown are repeats
+// that an exact comparison left alone.
 func TestCorpusLosesNothing(t *testing.T) {
 	paths, err := filepath.Glob("../../../testdata/slack/corpus/*.json")
 	if err != nil || len(paths) < 100 {
@@ -196,9 +196,7 @@ func TestCorpusLosesNothing(t *testing.T) {
 				if got != shown(pieces...) {
 					t.Fatalf("%s: rendered %q, its pieces are %q", where, got, pieces)
 				}
-			case got == shown(pieces...) && exact:
-				once++
-			case len(own) > 0 && got == shown(append([]string{text}, pieces[len(own):]...)...) && said(text) == said(strings.Join(own, "\n")):
+			case len(own) > 0 && got == shown(pieces...) && (exact || said(text) == said(strings.Join(own, "\n"))):
 				once++
 			case got == shown(append([]string{text}, pieces...)...):
 				if len(own) == 0 {
