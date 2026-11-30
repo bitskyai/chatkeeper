@@ -1,1 +1,37 @@
 /* Styles for Activity. Shared styles stay in app.css. */
+.activity-filters { display: flex; flex-wrap: wrap; gap: .5rem 1rem; align-items: center; margin: 0 0 1rem; }
+.activity-filters .seg { display: inline-flex; border: 1px solid var(--border); border-radius: 999px; overflow: hidden; }
+.activity-filters .seg a { padding: .25rem .75rem; text-decoration: none; color: inherit; font-size: .9rem; }
+.activity-filters .seg a + a { border-left: 1px solid var(--border); }
+.activity-filters .seg a[aria-current] { background: var(--accent); color: var(--panel); }
+.activity-search { display: inline-flex; gap: .4rem; align-items: center; flex: 1 1 14rem; }
+.activity-search input[type=search] { flex: 1; width: auto; min-width: 8rem; min-height: 36px; padding: 6px 10px; margin: 0; }
+.activity-ws .needs-you { border: 1px solid #c98a1b; border-radius: 8px; padding: .5rem .9rem; margin: .75rem 0; }
+.activity-ws .needs-you h3 { margin: .25rem 0 .5rem; font-size: 1rem; }
+.activity-ws .needs-you ul { list-style: none; margin: 0; padding: 0; }
+.activity-ws .need + .need { border-top: 1px solid var(--border); padding-top: .5rem; margin-top: .5rem; }
+.activity-ws .need p { margin: .15rem 0; }
+.activity-ws .need .fix { display: flex; flex-wrap: wrap; gap: .4rem; margin: .35rem 0 .25rem; }
+.activity-ws .need .fix form { display: inline; margin: 0; }
+.feed .day { font-size: .85rem; text-transform: uppercase; letter-spacing: .04em; opacity: .7; margin: 1.1rem 0 .35rem; }
+.feed .run { border-left: 3px solid transparent; padding: .3rem .2rem .3rem .6rem; }
+.feed .run.problem-run { border-left-color: #c98a1b; }
+.feed .run > summary { cursor: pointer; display: flex; flex-wrap: wrap; justify-content: space-between; gap: .25rem .75rem; }
+.feed .run-head { overflow-wrap: anywhere; }
+.feed .thread-title { font-weight: 600; }
+.feed .run-chips { font-size: .85rem; }
+.feed .run-lines { list-style: none; margin: .35rem 0 .2rem 1rem; padding: 0; font-size: .92rem; }
+.feed .run-lines li { padding: .1rem 0; }
+.feed .run-lines time, .feed .event time { display: inline-block; min-width: 5.2rem; opacity: .7; font-variant-numeric: tabular-nums; }
+.feed .run-actions { display: flex; flex-wrap: wrap; gap: .5rem; align-items: center; margin: .2rem 0 .4rem 1rem; }
+.feed .run-actions form { display: inline; margin: 0; }
+.feed .event { margin: .3rem 0 .3rem .6rem; }
+.feed .event .icon { display: inline-block; width: 1.2rem; }
+.feed .event-problem { color: #c98a1b; }
+.activity-ws .empty { margin: 1rem 0; }
+.activity-foot { display: flex; justify-content: flex-end; margin: .5rem 0; }
+.techlog-ws + .techlog-ws { border-top: 1px solid var(--border); margin-top: 1rem; }
+.techlog .tech-events { font-size: .85rem; }
+.techlog .tech-error { color: #c98a1b; }
+#log-lines { max-height: 28rem; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; }
+.activity-ws h3[id^="scheduled-"] { scroll-margin-top: 1rem; }
