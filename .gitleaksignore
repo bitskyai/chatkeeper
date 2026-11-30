@@ -2,5 +2,5 @@
 bf5d42daf54645b66bda1b270360589a1bfddf0c:internal/plugins/slack/apptoken_live_test.go:slack-app-token:49
 # Env var NAME in a synthetic fixture config (bot_token_env: PR8_SYNTHETIC_BOT), not a secret.
 c915c1e31c24f89968e730a52cb9c2016e896c14:tools/acceptance/usability/tasks_settings_test.go:generic-api-key:32
-# Same synthetic fixture after PR 8 was squash-merged into main.
+# Same env var NAME after the squash merge of #107 (b8f953c), not a secret.
 b8f953cd281ad77502985aaed001c983a4b51a7f:tools/acceptance/usability/tasks_settings_test.go:generic-api-key:32
