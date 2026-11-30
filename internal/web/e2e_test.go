@@ -177,15 +177,18 @@ func TestBrowserWizard(t *testing.T) {
 			run(title("Connect Slack"))
 			clean()
 			shot("1-connect")
+			// Any field takes any token: both go into the first field.
 			paste := func(value string) {
-				run(chromedp.Evaluate[chromedp.Void](fmt.Sprintf(`document.querySelector('#token-paste').value=%q;document.querySelector('#token-paste').dispatchEvent(new Event('input'))`, value)))
+				run(chromedp.Evaluate[chromedp.Void](fmt.Sprintf(`document.querySelector('#token-cleanup_token').value=%q;document.querySelector('#token-cleanup_token').dispatchEvent(new Event('input',{bubbles:true}))`, value)))
 			}
-			paste("xoxb-invalid")
-			run(has("invalid"))
+			paste("not a token")
+			run(has("doesn't look like one of these tokens"))
 			paste("xoxb-synthetic")
-			run(has("✓ ChatKeeper's token"))
+			run(has("✓ ChatKeeper in"))
+			run(has("Moved to Bot User OAuth Token."))
 			paste("xoxp-synthetic")
-			run(has("✓ Your token"))
+			run(has("✓ You ("))
+			shot("1-connect-tokens")
 			click(`button[value=continue]`)
 			run(title("Your rule"))
 			clean()

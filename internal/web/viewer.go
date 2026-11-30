@@ -645,7 +645,7 @@ func (v *Viewer) list(w http.ResponseWriter, r *http.Request, sources map[string
 	for _, tr := range rows {
 		label := "Earlier"
 		if t := postedAt(tr.Root.TS); !t.IsZero() {
-			label = dayLabel(t.Local())
+			label = threadDayLabel(t.Local())
 		}
 		if len(page.Days) == 0 || page.Days[len(page.Days)-1].Label != label {
 			page.Days = append(page.Days, savedDay{Label: label})
@@ -915,10 +915,10 @@ func fileSize(n int64) string {
 	}
 }
 
-// dayLabel is a day the way the platform's divider names it: "Today",
+// threadDayLabel is a day the way the platform's divider names it: "Today",
 // "Yesterday", or "Tuesday, September 22nd" (with the year when it is not
 // this year).
-func dayLabel(t time.Time) string {
+func threadDayLabel(t time.Time) string {
 	now := time.Now().Local()
 	y, m, d := now.Date()
 	today := time.Date(y, m, d, 0, 0, 0, 0, now.Location())

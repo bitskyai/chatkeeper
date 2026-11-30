@@ -30,7 +30,7 @@ func TestSimpleWizardThreeScreens(t *testing.T) {
 	jar, _ := cookiejar.New(nil)
 	c := &wizardClient{t: t, base: s.URL, http: &http.Client{Jar: jar}}
 	c.do("GET", "/login?token=synthetic-launch", nil)
-	c.expect("Connect Slack", `data-flow="simple"`, "Create ChatKeeper in Slack", "<summary>Having trouble?</summary>", "Request to install")
+	c.expect("Connect Slack", `data-flow="simple"`, "Create Slack app", "<summary>Having trouble?</summary>", "Request to install")
 	// Screen 1 is two short sentences; fallbacks live under Having trouble?.
 	intro := c.body[strings.Index(c.body, "<h1>"):strings.Index(c.body, `class="panel connect"`)]
 	if strings.Contains(intro, "Request to install") || strings.Contains(intro, "manifest") || strings.Count(intro, ". ")+strings.Count(intro, ".\n") > 2 {

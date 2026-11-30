@@ -110,9 +110,9 @@ func TestWizardBackTestSkipPickerAndCheckNow(t *testing.T) {
 	c := &wizardClient{t: t, base: server.URL, http: &http.Client{Jar: jar}}
 	c.do("GET", "/login?token=synthetic-launch", nil)
 	c.do("POST", "/setup/start", url.Values{"platform": {"slack"}})
-	c.expect("Connect Slack", "Set up with an AI agent", `data-paste`, "xoxb-", "xoxp-", "xapp-")
+	c.expect("Connect Slack", "Set up with an AI agent", `data-tokens="/setup/paste"`, "xoxb-", "xoxp-", "xapp-")
 	c.do("POST", "/setup/step", url.Values{"bot_token": {"xoxb-synthetic"}, "action": {"test"}})
-	c.expect("Connect Slack", "✓ ChatKeeper", "Fixture")
+	c.expect("Connect Slack", "✓ Bot User OAuth Token", "Fixture")
 	if strings.Contains(c.body, "xoxb-synthetic") {
 		t.Fatal("secret rendered")
 	}
@@ -200,7 +200,7 @@ func TestWizardBackTestSkipPickerAndCheckNow(t *testing.T) {
 		t.Fatal(regexp.MustCompile(`href="[^"]*connect[^"]*"`).FindAllString(c.body, -1))
 	}
 	c.do("GET", "/settings/connect?step=app_token&workspace=fixture", nil)
-	c.expect("Make it instant", "Paste the tokens", ">connections:write</code>", `class="perms" open`)
+	c.expect("Make it instant", "paste the tokens", "App-Level Token", ">connections:write</code>", `class="perms" open`)
 	// Only steps that declare an Upgrade can be reopened.
 	for _, bad := range []string{"/settings/upgrade?step=bot_token&workspace=fixture", "/settings/upgrade?step=app_token&workspace=missing"} {
 		if res, e := c.http.Get(c.base + bad); e != nil || res.StatusCode != http.StatusNotFound {
@@ -344,11 +344,15 @@ func TestPasteBatchDeadlineAndEnvironmentRecovery(t *testing.T) {
 			if strings.Contains(c.body, "xoxp-new-synthetic") || strings.Contains(c.body, "xoxb-synthetic") {
 				t.Fatal("credential leaked")
 			}
-			var results map[string]struct {
-				OK bool `json:"ok"`
+			var reply struct {
+				Fields []struct{ Slot, State string }
 			}
-			if err = json.Unmarshal([]byte(c.body), &results); err != nil {
+			if err = json.Unmarshal([]byte(c.body), &reply); err != nil {
 				t.Fatal(err)
+			}
+			results := map[string]struct{ OK bool }{}
+			for _, f := range reply.Fields {
+				results[f.Slot] = struct{ OK bool }{f.State == "ok"}
 			}
 			if mode == "deadline" {
 				if len(results) != 3 {
