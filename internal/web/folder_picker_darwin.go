@@ -2,4 +2,12 @@
 
 package web
 
-// The macOS folder dialog lives here.
+import (
+	"context"
+	"os/exec"
+)
+
+func init() {
+	nativeFolderDialog = macFolderDialog
+	nativeFolderOpen = func(ctx context.Context, path string) error { return exec.CommandContext(ctx, "open", path).Run() }
+}
