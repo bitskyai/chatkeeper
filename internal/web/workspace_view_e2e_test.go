@@ -85,7 +85,7 @@ func TestBrowserRulesAndDashboard(t *testing.T) {
 			}
 			clean := func(where string) {
 				t.Helper()
-				if m := banned.FindString(text()); m != "" {
+				if m := banned.FindString(offNav(text())); m != "" {
 					t.Errorf("%s shows %q", where, m)
 				}
 			}

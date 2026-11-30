@@ -70,7 +70,30 @@ func body(t *testing.T, r *http.Response) string {
 }
 
 // The words and shapes design §6.2 keeps off the simple pages.
-var banned = regexp.MustCompile(`(?i:\b(?:cleanup|approval|source)\b)|\b[TCUBAFDGW][A-Z0-9]*[0-9][A-Z0-9]*\b|\b[0-9]{10}\.[0-9]{6}\b|\b[a-z][a-z_.]*:(?:read|write|history|join|manage)\b`)
+var banned = regexp.MustCompile(`(?i:\b(?:cleanup|approval|workflow|source|trigger)\b)|\b[TCUBAFDGW][A-Z0-9]*[0-9][A-Z0-9]*\b|\b[0-9]{10}\.[0-9]{6}\b|\b[a-z][a-z_.]*:(?:read|write|history|join|manage)\b`)
+
+// navLinks is the main navigation, as HTML or as the text left of it.
+// "Workflow" there is the name of a page; anywhere else on a simple page
+// the word is still one of the banned ones, so the checks read a page
+// through offNav.
+var navLinks = regexp.MustCompile(`Home(?:</a><a href="/workflow">|\s*)Workflow(?:</a><a href="/threads">|\s*)Saved threads(?:</a><a href="/activity">|\s*)Activity(?:</a><a href="/settings/">|\s*)Settings`)
+
+// offNav removes the navigation's link names, and nothing else, from a page.
+func offNav(page string) string { return navLinks.ReplaceAllString(page, "") }
+
+func TestOffNavRemovesOnlyTheNavigation(t *testing.T) {
+	html := `<nav aria-label="Main"><a href="/">Home</a><a href="/workflow">Workflow</a><a href="/threads">Saved threads</a><a href="/activity">Activity</a><a href="/settings/">Settings</a></nav><h1>Rules</h1>`
+	for _, page := range []string{html, visible(html), "Home\nWorkflow\nSaved threads\nActivity\nSettings\nRules"} {
+		if got := offNav(page); strings.Contains(got, "Workflow") || !strings.Contains(got, "Rules") || banned.MatchString(visible(got)) {
+			t.Errorf("%q became %q", page, got)
+		}
+	}
+	for _, page := range []string{"Your workflow", "Open Workflow", "the trigger emoji", `<a href="/workflow">Workflow</a>`, "Home Workflow steps"} {
+		if !banned.MatchString(visible(offNav(page))) {
+			t.Errorf("%q is allowed outside the navigation", page)
+		}
+	}
+}
 
 // visible strips tags, scripts and attributes so only the copy is checked.
 func visible(html string) string {
@@ -86,7 +109,7 @@ func TestRulesSentenceAndDeleteToggle(t *testing.T) {
 			t.Fatalf("Rules lacks %q", want)
 		}
 	}
-	if m := banned.FindString(visible(page)); m != "" {
+	if m := banned.FindString(visible(offNav(page))); m != "" {
 		t.Fatalf("Rules shows %q", m)
 	}
 	// Turning delete off saves at once and the sentence says so.
@@ -253,12 +276,13 @@ func TestDashboardOneGlance(t *testing.T) {
 			t.Fatalf("dashboard lacks %q: %s", want, visible(page))
 		}
 	}
-	for _, gone := range []string{"Check now", "Technical log", "Cleanup"} {
-		if strings.Contains(page, gone) {
+	// "Workflow" is on the page once, as the navigation's link to the page.
+	for _, gone := range []string{"Check now", "Technical log", "Workflow", "Cleanup"} {
+		if strings.Contains(offNav(page), gone) {
 			t.Fatalf("dashboard still shows %q", gone)
 		}
 	}
-	if m := banned.FindString(visible(page)); m != "" {
+	if m := banned.FindString(visible(offNav(page))); m != "" {
 		t.Fatalf("dashboard shows %q", m)
 	}
 	logs := body(t, do("GET", "/activity", nil))

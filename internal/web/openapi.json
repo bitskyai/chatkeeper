@@ -641,8 +641,11 @@
     "/api/desktop/pick-folder": {
       "post": {
         "operationId": "pickFolder",
-        "summary": "Open the system folder dialog (desktop app only).",
+        "summary": "Open the system folder dialog (desktop app only). A page calls it with its session and the CSRF token.",
         "security": [
+          {
+            "session": []
+          },
           {
             "bearerAuth": []
           }

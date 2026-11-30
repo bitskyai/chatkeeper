@@ -83,7 +83,7 @@ func TestSimpleFlowSignalFailsMissingControls(t *testing.T) {
 
 // Activity is the only page exempt from the copy check, and only by its route.
 func TestCopyExemptionIsLogsRouteOnly(t *testing.T) {
-	for route, want := range map[string]bool{"/activity": true, "/": false, "/workflow": false, "/setup/step": false, "/settings/": false, "/activity/extra": false, "/workflow/activity": false} {
+	for route, want := range map[string]bool{"/activity": true, "/activity/": true, "/": false, "/workflow": false, "/setup/step": false, "/settings/": false, "/activity/extra": false, "/workflow/activity": false} {
 		if copyExempt(route) != want {
 			t.Errorf("copyExempt(%q) = %v", route, !want)
 		}

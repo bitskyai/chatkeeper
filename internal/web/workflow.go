@@ -240,7 +240,7 @@ func back(r *http.Request, workspace string) string {
 	return "/#workspace-" + workspace
 }
 
-// rules serves /rules and its actions.
+// rules serves /workflow and its actions.
 func (a *App) rules(w http.ResponseWriter, r *http.Request, csrf string) {
 	if r.Method != "GET" && r.Method != "HEAD" && r.Method != "POST" {
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)

@@ -84,7 +84,11 @@ type App struct {
 	facts pluginapi.FactStore
 }
 type wizard struct {
-	Simple            bool
+	Simple bool
+	// factsID names this setup's facts until its workspace is saved; read it
+	// through factsWorkspace.
+	factsOnce         sync.Once
+	factsID           string
 	TestStarted       time.Time
 	TestPosted        bool
 	CredentialVersion uint64
@@ -136,6 +140,9 @@ type workspaceRow struct {
 	CSRF                                       string
 }
 type page struct {
+	// SignOut says whether the layout shows Sign out; render sets it from
+	// showSignOut.
+	SignOut                                                      bool
 	Simple                                                       bool
 	Rule                                                         *simpleRuleView
 	Rules                                                        *rulesView
@@ -333,7 +340,10 @@ func (a *App) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		http.Redirect(w, r, to, http.StatusPermanentRedirect)
 		return
 	}
-	if strings.HasPrefix(r.URL.Path, "/api/desktop/") {
+	// The folder dialog is asked for by a page, with the session and the CSRF
+	// token like every pageAPI endpoint; the launcher's bearer token also
+	// reaches it, as it reaches the rest of /api/desktop/.
+	if strings.HasPrefix(r.URL.Path, "/api/desktop/") && (r.URL.Path != "/api/desktop/pick-folder" || a.desktopAuthorized(r)) {
 		a.desktopAPI(w, r)
 		return
 	}
@@ -398,6 +408,7 @@ func (a *App) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if r.URL.Path == "/logout" && r.Method == "POST" {
 		_, _ = a.db.Exec("DELETE FROM sessions WHERE id=?", id)
 		a.mu.Lock()
+		a.forgetSetupFacts(a.wizards[id])
 		delete(a.wizards, id)
 		a.mu.Unlock()
 		http.SetCookie(w, &http.Cookie{Name: a.cookieName(r), Value: "", Path: "/", MaxAge: -1, HttpOnly: true, Secure: r.TLS != nil || a.opts.SecureCookies, SameSite: http.SameSiteStrictMode})
@@ -460,11 +471,12 @@ func movedTo(path string) string {
 // they need the administrator's session and, for a POST, the CSRF token.
 // Each handler lives in its owner's file.
 var pageAPI = map[string]func(*App, http.ResponseWriter, *http.Request){
-	"/api/emoji":            (*App).emojiAPI,
-	"/api/people":           (*App).peopleAPI,
-	"/api/folders":          (*App).foldersAPI,
-	"/api/facts/refresh":    (*App).factsRefresh,
-	"/api/app-update/check": (*App).appUpdateCheck,
+	"/api/emoji":               (*App).emojiAPI,
+	"/api/people":              (*App).peopleAPI,
+	"/api/folders":             (*App).foldersAPI,
+	"/api/desktop/pick-folder": (*App).pickFolder,
+	"/api/facts/refresh":       (*App).factsRefresh,
+	"/api/app-update/check":    (*App).appUpdateCheck,
 }
 
 // notBuilt answers an endpoint whose route exists before its handler does.
@@ -480,22 +492,22 @@ func (a *App) factsRefresh(w http.ResponseWriter, r *http.Request) {
 		jsonReply(w, http.StatusMethodNotAllowed, map[string]string{"error": "method not allowed"})
 		return
 	}
-	running, kind := a.running(r.FormValue("workspace")), pluginapi.FactKind(r.FormValue("kind"))
-	if running == nil || !slices.Contains(pluginapi.FactKinds, kind) {
+	src, known := a.factSourceOf(r, r.FormValue("workspace"))
+	kind := pluginapi.FactKind(r.FormValue("kind"))
+	if !known || !slices.Contains(pluginapi.FactKinds, kind) {
 		jsonReply(w, http.StatusBadRequest, map[string]string{"error": "unknown workspace or kind"})
 		return
 	}
-	reader, ok := running.Entry.Plugin.(pluginapi.FactReader)
-	if !ok {
+	if src.reader == nil {
 		jsonReply(w, http.StatusConflict, map[string]string{"error": "this platform has nothing to refresh"})
 		return
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), time.Minute)
 	defer cancel()
-	e := reader.Refresh(ctx, running.Entry.Workspace, a.factEnv(running.Entry), kind)
-	a.forgetFacts(running.Entry.Workspace.ID)
+	e := src.reader.Refresh(ctx, src.ws, src.env, kind)
+	a.forgetFacts(src.ws.ID)
 	if e != nil {
-		jsonReply(w, http.StatusBadGateway, map[string]any{"ok": false, "problem": pluginapi.Redact(e.Error(), slices.Collect(maps.Values(running.Entry.Credentials))...)})
+		jsonReply(w, http.StatusBadGateway, map[string]any{"ok": false, "problem": pluginapi.Redact(e.Error(), slices.Collect(maps.Values(src.env.Credentials))...)})
 		return
 	}
 	jsonReply(w, http.StatusOK, map[string]any{"ok": true})
@@ -554,6 +566,7 @@ func (a *App) serveViewer(w http.ResponseWriter, r *http.Request, token string) 
 	v.serveHTTP(w, r, sources)
 }
 func (a *App) render(w http.ResponseWriter, p page) {
+	p.SignOut = a.showSignOut(p)
 	if p.ImageOrigins != "" {
 		w.Header().Set("Content-Security-Policy", "default-src 'self'; img-src 'self' "+p.ImageOrigins+"; script-src 'self'; style-src 'self'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'")
 	}
@@ -796,6 +809,7 @@ func (a *App) setup(w http.ResponseWriter, r *http.Request, id, csrf string) {
 			delete(a.wizards, id)
 		}
 		a.mu.Unlock()
+		a.forgetSetupFacts(z)
 		_, _ = a.db.Exec("DELETE FROM setup_sessions WHERE id=?", id)
 		http.Error(w, "Setup expired. Start again.", http.StatusGone)
 		return
@@ -803,6 +817,10 @@ func (a *App) setup(w http.ResponseWriter, r *http.Request, id, csrf string) {
 	p, ok := pluginapi.Lookup(z.Platform)
 	if !ok {
 		http.Error(w, "Platform unavailable", http.StatusBadRequest)
+		return
+	}
+	if r.URL.Path == "/setup/paste" {
+		a.setupPaste(w, r, z, p)
 		return
 	}
 	steps := wizardSteps(p)
@@ -848,6 +866,7 @@ func (a *App) setup(w http.ResponseWriter, r *http.Request, id, csrf string) {
 			delete(a.wizards, id)
 		}
 		a.mu.Unlock()
+		a.forgetSetupFacts(z)
 		_, _ = a.db.Exec("DELETE FROM setup_sessions WHERE id=?", id)
 		http.Redirect(w, r, "/", http.StatusSeeOther)
 		return
@@ -1400,6 +1419,7 @@ func (a *App) purgeExpired() {
 				delete(a.wizards, id)
 			}
 			a.mu.Unlock()
+			a.forgetSetupFacts(z)
 		}
 	}
 }

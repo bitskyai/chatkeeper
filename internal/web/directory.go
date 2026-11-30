@@ -3,8 +3,9 @@ package web
 import (
 	"context"
 	"encoding/json"
+	"maps"
+	"net/http"
 	"sync"
-
 	"time"
 
 	"github.com/bitskyai/chatkeeper/internal/config"
@@ -40,15 +41,127 @@ func (a *App) directory(ctx context.Context, workspaceID string) pluginapi.Works
 	if !ok {
 		return pluginapi.WorkspaceFacts{}
 	}
-	key := factsKey{a, workspaceID}
-	if v, ok := factsCache.Load(key); ok && time.Since(v.(factsAt).at) < directoryAge {
+	return a.factsFrom(ctx, factSource{ws: running.Entry.Workspace, env: a.factEnv(running.Entry), reader: reader})
+}
+
+// setupWorkspace is the workspace id a page gives, in place of a saved
+// one, for the workspace its own visitor is connecting: the pickers and
+// "Refresh list" work on the setup screens before anything is saved
+// (/api/emoji?workspace=~setup, POST /api/facts/refresh?workspace=~setup).
+// No saved workspace can have this id.
+const setupWorkspace = "~setup"
+
+// factSource is where one workspace's facts come from: a saved, running
+// workspace or one still being set up. reader is nil when the plugin keeps
+// no facts.
+type factSource struct {
+	ws     pluginapi.Workspace
+	env    pluginapi.Env
+	reader pluginapi.FactReader
+	// version changes when a token of a setup is pasted again; what was kept
+	// for another version is not used.
+	version uint64
+}
+
+// factsWorkspace is the id this setup's facts are kept under. It is not a
+// saved workspace's id and never leaves the server.
+func (z *wizard) factsWorkspace() string {
+	z.factsOnce.Do(func() { z.factsID = setupWorkspace + ":" + randomToken() })
+	return z.factsID
+}
+
+// setupSource is the factSource of a setup in progress: the plugin being
+// connected, the settings chosen so far and the tokens pasted so far. ok is
+// false until a token has been pasted. The caller holds z.mu; nothing in
+// the answer is shared with z.
+func (a *App) setupSource(z *wizard) (src factSource, ok bool) {
+	p, found := pluginapi.Lookup(z.Platform)
+	if !found || len(z.Credentials) == 0 {
+		return src, false
+	}
+	settings, _ := json.Marshal(z.Data)
+	src.ws = pluginapi.Workspace{ID: z.factsWorkspace(), Platform: z.Platform, Settings: settings}
+	src.env = pluginapi.Env{Credentials: maps.Clone(z.Credentials), HTTP: a.opts.HTTP, Facts: a.facts}
+	src.reader, _ = p.(pluginapi.FactReader)
+	src.version = z.CredentialVersion
+	return src, true
+}
+
+// factSourceOf finds the workspace a page's request names: a running one
+// by its id, or with setupWorkspace the one being set up in the visitor's
+// session.
+func (a *App) factSourceOf(r *http.Request, workspaceID string) (factSource, bool) {
+	if workspaceID != setupWorkspace {
+		running := a.running(workspaceID)
+		if running == nil {
+			return factSource{}, false
+		}
+		reader, _ := running.Entry.Plugin.(pluginapi.FactReader)
+		return factSource{ws: running.Entry.Workspace, env: a.factEnv(running.Entry), reader: reader}, true
+	}
+	id, _ := a.session(r)
+	a.mu.Lock()
+	z := a.wizards[id]
+	a.mu.Unlock()
+	if id == "" || z == nil {
+		return factSource{}, false
+	}
+	z.mu.Lock()
+	defer z.mu.Unlock()
+	return a.setupSource(z)
+}
+
+// factsFrom reads a source, keeping the answer as directory does.
+func (a *App) factsFrom(ctx context.Context, src factSource) pluginapi.WorkspaceFacts {
+	if src.reader == nil {
+		return pluginapi.WorkspaceFacts{}
+	}
+	key := factsKey{a, src.ws.ID}
+	if v, ok := factsCache.Load(key); ok && time.Since(v.(factsAt).at) < directoryAge && v.(factsAt).version == src.version {
 		return v.(factsAt).facts
 	}
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
-	facts := reader.Facts(ctx, running.Entry.Workspace, a.factEnv(running.Entry))
-	factsCache.Store(key, factsAt{time.Now(), facts})
+	facts := src.reader.Facts(ctx, src.ws, src.env)
+	factsCache.Store(key, factsAt{time.Now(), facts, src.version})
 	return facts
+}
+
+// setupDirectory is directory for a workspace that is not saved yet: what
+// its plugin's FactReader answers with the tokens pasted so far, so the
+// setup screens can show people, emoji, the plan and what works before
+// anything is saved. It is empty until a token has been pasted. The caller
+// holds z.mu, as every setup handler does.
+func (a *App) setupDirectory(ctx context.Context, z *wizard) pluginapi.WorkspaceFacts {
+	src, ok := a.setupSource(z)
+	if !ok {
+		return pluginapi.WorkspaceFacts{}
+	}
+	return a.factsFrom(ctx, src)
+}
+
+// requestDirectory is directory for a page's own request, which may name
+// setupWorkspace: what the picker endpoints call, so the same picker works
+// on Workflow and on the setup screens.
+func (a *App) requestDirectory(r *http.Request, workspaceID string) pluginapi.WorkspaceFacts {
+	if workspaceID != setupWorkspace {
+		return a.directory(r.Context(), workspaceID)
+	}
+	src, ok := a.factSourceOf(r, workspaceID)
+	if !ok {
+		return pluginapi.WorkspaceFacts{}
+	}
+	return a.factsFrom(r.Context(), src)
+}
+
+// forgetSetupFacts drops everything kept for a setup that finished, expired
+// or was signed out of. z may be nil.
+func (a *App) forgetSetupFacts(z *wizard) {
+	if z == nil {
+		return
+	}
+	a.forgetFacts(z.factsWorkspace())
+	_ = a.facts.Forget(z.factsWorkspace())
 }
 
 type factsKey struct {
@@ -56,8 +169,9 @@ type factsKey struct {
 	id  string
 }
 type factsAt struct {
-	at    time.Time
-	facts pluginapi.WorkspaceFacts
+	at      time.Time
+	facts   pluginapi.WorkspaceFacts
+	version uint64
 }
 
 var factsCache sync.Map

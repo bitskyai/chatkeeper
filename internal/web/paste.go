@@ -172,3 +172,15 @@ func simpleConnectionResult(result pluginapi.StepResult) pluginapi.StepResult {
 // appUpdateCheck is POST /api/app-update/check: "Check again" on the
 // update-the-app panel. It answers pluginapi.AppUpdateCheck.
 func (a *App) appUpdateCheck(w http.ResponseWriter, r *http.Request) { notBuilt(w) }
+
+// setupPaste is POST /setup/paste: which field a pasted token belongs to
+// and whose it is, for the setup in z. It answers pluginapi.PasteResult.
+// The caller holds z.mu; the workspace's facts are setupDirectory(ctx, z).
+func (a *App) setupPaste(w http.ResponseWriter, r *http.Request, z *wizard, p pluginapi.Plugin) {
+	if r.Method != "POST" {
+		w.Header().Set("Allow", "POST")
+		jsonReply(w, http.StatusMethodNotAllowed, map[string]string{"error": "method not allowed"})
+		return
+	}
+	notBuilt(w)
+}
