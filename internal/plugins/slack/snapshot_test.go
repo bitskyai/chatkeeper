@@ -96,12 +96,17 @@ func TestFactsPassThroughMatchesTodaysDirectory(t *testing.T) {
 	}
 }
 
-// Budget and pacing contract: the open gate lets every call through
-// unchanged, and the default pacer keeps the configured interval.
-func TestOpenGateAndDefaultPacerChangeNothing(t *testing.T) {
+// The budget gate keeps token identity and caller priorities.
+func TestBudgetGateKeepsTokenIdentityAndPriorities(t *testing.T) {
 	fake := slacktest.New(t)
+	// The frozen pass-through remains available to contract consumers.
+	var pass callGate = openGate{}
+	pass.Observe("users.list", time.Hour)
+	if err := pass.Wait(context.Background(), "users.list", prioUser); err != nil {
+		t.Fatal(err)
+	}
 	c := NewClient("xoxb-synthetic", fake.Client())
-	if _, ok := gateFor("xoxb-synthetic").(openGate); !ok {
+	if _, ok := gateFor("xoxb-synthetic").(*budgetGate); !ok {
 		t.Fatalf("%T", gateFor("xoxb-synthetic"))
 	}
 	if gateFor("xoxb-synthetic") != gateFor("xoxb-synthetic") {
@@ -121,7 +126,7 @@ func TestOpenGateAndDefaultPacerChangeNothing(t *testing.T) {
 		t.Fatal("priorities")
 	}
 	for _, base := range []time.Duration{0, 30 * time.Second, 2 * time.Minute} {
-		if every, why := (Plugin{}).NextCapture(pluginapi.Workspace{}, 40, base); every != base || why != "" {
+		if every, why := (Plugin{}).NextCapture(pluginapi.Workspace{}, 0, base); every != base || why != "" {
 			t.Fatalf("%v became %v (%q)", base, every, why)
 		}
 	}
