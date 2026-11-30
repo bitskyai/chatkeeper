@@ -121,9 +121,16 @@ func TestOneTokenTestSaysWhoseItIs(t *testing.T) {
 func TestAppUpdateListsOnlyWhatIsMissing(t *testing.T) {
 	f := slacktest.New(t)
 	ws := pluginapi.Workspace{Settings: pluginapi.Settings(`{"team_id":"TFIXTURE","app_id":"AFIXTURE"}`)}
+	seeded := map[string]bool{}
 	update := func(token, scopes string, want ...string) pluginapi.AppUpdate {
 		grant(f, scopes)
 		env := pluginapi.Env{Credentials: pluginapi.Credentials{"bot_token": token}, HTTP: f.Client()}
+		if !seeded[token] {
+			if err := (slack.Plugin{}).Refresh(context.Background(), ws, env, pluginapi.FactIdentity); err != nil {
+				t.Fatal(err)
+			}
+			seeded[token] = true
+		}
 		return (slack.Plugin{}).AppUpdate(context.Background(), ws, env, want)
 	}
 	defer slack.AskPlanScope(true)()

@@ -4,6 +4,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
@@ -53,6 +54,7 @@ func (h *harness) tasksBuilder() {
 		return nil
 	})
 	h.task("T21", func() (string, error) {
+		started := time.Now()
 		if !ready {
 			return "", errors.New("blocked by failed T21 fixture")
 		}
@@ -168,15 +170,15 @@ func (h *harness) tasksBuilder() {
 			if _, e = h.api(h.user, "reactions.add", map[string]string{"channel": h.channel, "timestamp": ref[0].TS, "name": os.Getenv("CK_WORKFLOW_REACTION")}); e != nil {
 				return "", e
 			}
-		case state != "● Ready":
-			return missing + ": the card says Almost ready; publish a workflow with a ChatKeeper step and set CK_WORKFLOW_REACTION so the task can run it", nil
+		default:
+			return missing + ": publish a workflow with a ChatKeeper step and set CK_WORKFLOW_REACTION so the task can run it", nil
 		}
 		shown := false
 		for deadline := time.Now().Add(3 * time.Minute); time.Now().Before(deadline); {
 			if e := settings(); e != nil {
 				return "", e
 			}
-			if shown = strings.Contains(h.text(), "● Ready"); shown {
+			if shown = strings.Contains(h.text(), "● Ready") && h.builderRunAfter(started); shown {
 				break
 			}
 			if e := h.pause(2 * time.Second); e != nil {
@@ -331,4 +333,28 @@ func (h *harness) waitEnabled(role, label string, d time.Duration) error {
 			return e
 		}
 	}
+}
+
+// The socket receipt time proves a new function_executed; Ready can be old.
+func (h *harness) builderRunAfter(marker time.Time) bool {
+	b, err := os.ReadFile(filepath.Join(h.home, "state", "snapshots.json"))
+	if err != nil {
+		return false
+	}
+	var cache struct{ Records []pluginapi.FactRecord }
+	if json.Unmarshal(b, &cache) != nil {
+		return false
+	}
+	for _, r := range cache.Records {
+		if !strings.HasPrefix(r.Workspace, "~steps:") {
+			continue
+		}
+		var run struct {
+			RanAt time.Time `json:"ran_at"`
+		}
+		if json.Unmarshal(r.Data, &run) == nil && run.RanAt.After(marker) {
+			return true
+		}
+	}
+	return false
 }

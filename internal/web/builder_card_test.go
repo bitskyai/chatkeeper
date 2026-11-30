@@ -12,13 +12,17 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"reflect"
 	"regexp"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/bitskyai/chatkeeper/internal/config"
+	"github.com/bitskyai/chatkeeper/internal/plugins/slack"
 	"github.com/bitskyai/chatkeeper/pkg/pluginapi"
+	"github.com/bitskyai/chatkeeper/pkg/pluginapi/pluginapitest"
+	"github.com/chromedp/chromedp"
 )
 
 // stepsPlugin is a platform whose card state the test sets.
@@ -44,16 +48,16 @@ func (p *stepsPlugin) StepsAdded(context.Context, pluginapi.Workspace, pluginapi
 	return nil
 }
 
-// cardLines is the card as a person reads it: one line per block.
+// cardLines extracts visible blocks; wrappedCardLines measures their text.
 func cardLines(t *testing.T, c *builderCard) []string {
 	t.Helper()
 	var b strings.Builder
 	if e := pages.ExecuteTemplate(&b, "builder", c); e != nil {
 		t.Fatal(e)
 	}
-	html := regexp.MustCompile(`</(h3|p|form|section)>`).ReplaceAllString(b.String(), "\n")
+	markup := regexp.MustCompile(`</(h3|p|form|section)>`).ReplaceAllString(b.String(), "\n")
 	var lines []string
-	for _, l := range strings.Split(regexp.MustCompile(`<[^>]*>`).ReplaceAllString(html, " "), "\n") {
+	for _, l := range strings.Split(html.UnescapeString(regexp.MustCompile(`<[^>]*>`).ReplaceAllString(markup, " ")), "\n") {
 		if l = strings.Join(strings.Fields(l), " "); l != "" {
 			lines = append(lines, l)
 		}
@@ -63,7 +67,16 @@ func cardLines(t *testing.T, c *builderCard) []string {
 
 // The card is at most eight lines in every state, always says why, and
 // shows a control only where it works (design 2.6, the three rules).
-func TestBuilderCardEveryState(t *testing.T) {
+func TestBrowserBuilderCardEveryState(t *testing.T) {
+	if os.Getenv("CHATKEEPER_E2E") != "1" {
+		t.Skip("set CHATKEEPER_E2E=1 for rendered line measurements")
+	}
+	alloc, stop := chromedp.NewExecAllocator(context.Background(), append(chromedp.DefaultExecAllocatorOptions[:], chromedp.NoSandbox, chromedp.WindowSize(1280, 900))...)
+	defer stop()
+	browser, cancel := chromedp.NewContext(alloc)
+	defer cancel()
+	browser, timeout := context.WithTimeout(browser, 30*time.Second)
+	defer timeout()
 	a := &App{opts: Options{Config: filepath.Join(t.TempDir(), "config.yaml")}}
 	if e := os.WriteFile(a.opts.Config, []byte("workspaces: []\n"), 0600); e != nil {
 		t.Fatal(e)
@@ -86,15 +99,24 @@ func TestBuilderCardEveryState(t *testing.T) {
 		{builderReady, "Off", "Open Workflow Builder", long, false, true, false},
 	} {
 		t.Run(fmt.Sprintf("%s on=%v", c.state, c.on), func(t *testing.T) {
-			p := &stepsPlugin{card: pluginapi.Capability{Key: c.state, Why: "Why " + c.state + ".", FixLabel: c.fix, FixURL: "/somewhere"}, note: c.note}
+			why := map[string]string{
+				builderNotAvailable: "Workflow Builder steps need a paid plan. Your workspace is on Free. The built-in workflow does the same job.",
+				builderPlanUnknown:  "ChatKeeper can't see your plan, so it can't tell whether steps will work.",
+				"needs_token":       "Workflow Builder steps need the App-Level Token.",
+				"not_connected":     "Workflow Builder steps arrive over the live connection, and it is not open right now. ChatKeeper keeps trying.",
+				builderAdd:          "Your app doesn't have ChatKeeper's steps yet.",
+				builderAlmost:       "Almost ready. Add a ChatKeeper step to a workflow and run it once; ChatKeeper will confirm here.",
+				builderReady:        "Use ChatKeeper as steps inside your own Fixture workflows.",
+			}[c.state]
+			p := &stepsPlugin{card: pluginapi.Capability{Key: c.state, Why: why, FixLabel: c.fix, FixURL: "/somewhere"}, note: c.note}
 			if c.fix == "Open Workflow Builder" {
 				p.card.FixURL = "https://example.com/builder"
 			}
 			card := a.builderCardFor(context.Background(), config.Entry{Plugin: p, Workspace: pluginapi.Workspace{ID: "fixture", WorkflowSteps: c.on}}, "csrf", "settings")
 			lines := cardLines(t, card)
 			text := strings.Join(lines, "\n")
-			if len(lines) > 8 {
-				t.Errorf("%d lines:\n%s", len(lines), text)
+			if n := renderedCardLines(t, browser, card); n > 8 {
+				t.Errorf("%d rendered lines at 820px page width:\n%s", n, text)
 			}
 			if lines[0] != "Fixture Workflow Builder "+c.label {
 				t.Errorf("title line %q", lines[0])
@@ -222,5 +244,75 @@ func TestBuilderCardFromPanelToReady(t *testing.T) {
 	}
 	if free := await("/settings/", "Not available"); !strings.Contains(free, "Workflow Builder steps need a paid Slack plan. Your workspace is on Free. The built-in workflow does the same job.") {
 		t.Fatalf("free:\n%s", free)
+	}
+}
+
+// renderedCardLines uses the actual system font, CSS, and browser wrapping
+// at the Integrations page's 820px maximum width. Each block can occupy
+// several text baselines; controls on the same baseline count together.
+func renderedCardLines(t *testing.T, ctx context.Context, c *builderCard) int {
+	t.Helper()
+	var body strings.Builder
+	if err := pages.ExecuteTemplate(&body, "builder", c); err != nil {
+		t.Fatal(err)
+	}
+	var css strings.Builder
+	for _, path := range []string{"static/app.css", "static/css/builder.css"} {
+		b, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		css.Write(b)
+	}
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		fmt.Fprintf(w, "<!doctype html><style>%s</style><main class=builder-page>%s</main>", css.String(), body.String())
+	}))
+	defer server.Close()
+	var lines int
+	err := chromedp.Do(ctx, chromedp.Navigate(server.URL), chromedp.Func(func(ctx context.Context, target *chromedp.Target) error {
+		var err error
+		lines, err = chromedp.Evaluate[int](`(() => {
+  let count = 0;
+  for (const block of document.querySelector('.builder-card').children) {
+   const tops = [];
+   const walker = document.createTreeWalker(block, NodeFilter.SHOW_TEXT);
+   while (walker.nextNode()) {
+    if (!walker.currentNode.textContent.trim()) continue;
+    const range = document.createRange(); range.selectNodeContents(walker.currentNode);
+    for (const rect of range.getClientRects()) {
+     if (rect.width && rect.height && !tops.some(top => Math.abs(top - rect.top) < 10)) tops.push(rect.top);
+    }
+   }
+   count += tops.length;
+  }
+  return count;
+ })()`)(ctx, target)
+		return err
+	}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return lines
+}
+
+func TestBuilderRenderWithFakeFactsNeverCallsSlack(t *testing.T) {
+	f, _, _ := newRulesFixture(t)
+	send := f.session()
+	// Isolate page reads from the independent capture worker's startup calls.
+	if err := f.a.Manager.Pause("fixture"); err != nil {
+		t.Fatal(err)
+	}
+	slack.SettleFacts()
+	fake := pluginapitest.NewFakeFacts(pluginapitest.Fixture(pluginapi.PlanFree))
+	useFakeFacts(t, f, fake)
+	before := slackCalls(f)
+	for _, path := range []string{"/settings/", "/settings/builder?workspace=fixture"} {
+		send("GET", path, nil)
+	}
+	if got := slackCalls(f); !reflect.DeepEqual(got, before) {
+		t.Fatalf("render called Slack: %v -> %v", before, got)
+	}
+	if fake.Count("Refresh") != 0 {
+		t.Fatal("render refreshed facts")
 	}
 }

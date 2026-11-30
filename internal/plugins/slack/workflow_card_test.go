@@ -368,3 +368,46 @@ func workflowStepsMarkdown() string {
 	b.WriteString("```\n")
 	return b.String()
 }
+
+func TestStepsCardExpiredScopesNeverCallsSlack(t *testing.T) {
+	f := newCardFixture(t, "std")
+	f.connect()
+	refreshing.settle()
+	forgetScopes(f.env.Credentials["bot_token"])
+	forgetScopes(f.env.Credentials["cleanup_token"])
+	before := f.fake.Calls("auth.test")
+	f.card()
+	if got := f.fake.Calls("auth.test") - before; got != 0 {
+		t.Fatalf("render made %d direct Slack calls", got)
+	}
+}
+
+func TestUpdateUserScopesSurviveRestart(t *testing.T) {
+	f := newCardFixture(t, "std")
+	token := f.env.Credentials["cleanup_token"]
+	saveUserScopes(f.env, token, tokenFacts{scopes: map[string]bool{}, team: "TFIXTURE"})
+	forgetScopes(token)
+	before := f.fake.Calls("auth.test")
+	update := snapshotAppUpdate(f.ws, f.env, nil)
+	if !strings.Contains(strings.Join(update.Lines, "\n"), "scopes → user") {
+		t.Fatalf("lost user scopes: %+v", update)
+	}
+	if f.fake.Calls("auth.test") != before {
+		t.Fatal("render reached Slack")
+	}
+}
+
+func TestStepsCardPersistsEachExecutionReceipt(t *testing.T) {
+	f := newCardFixture(t, "std")
+	f.connect()
+	f.added()
+	for _, at := range []time.Time{time.Now(), time.Now().Add(time.Second)} {
+		executedSteps.Store(f.key(), at)
+		f.state(stepsReady)
+		stored, ok := stepsStore(f.env).Get(stepsKey(f.ws), factSteps)
+		var rec stepsRecord
+		if !ok || json.Unmarshal(stored.Data, &rec) != nil || !rec.RanAt.Equal(at) {
+			t.Fatalf("execution receipt not persisted: %s", stored.Data)
+		}
+	}
+}

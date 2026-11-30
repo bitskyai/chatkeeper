@@ -20,3 +20,6 @@
 .builder-how img{max-width:100%;border:1px solid var(--border);border-radius:8px}
 .builder-more{margin:20px 0}
 @media(prefers-color-scheme:dark){.builder-card[data-state=ready] .builder-state{color:#98e6bc}}
+
+.builder-note{font-size:14px}
+.builder-actions .external{margin-bottom:0}

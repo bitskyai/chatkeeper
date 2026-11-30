@@ -128,6 +128,7 @@ func connectUser(ctx context.Context, team string, env pluginapi.Env) (slotAnswe
 		return slotAnswer{Refused: true}, refusedText(labelUser, "OAuth & Permissions")
 	}
 	rememberScopes(token, tokenFacts{scopes: scopes, team: str(me["team_id"])})
+	saveUserScopes(env, token, tokenFacts{scopes: scopes, team: str(me["team_id"])})
 	if team != "" && str(me["team_id"]) != team {
 		return slotAnswer{}, "This token is from a different workspace than the " + labelBot + ". Copy both from the same Slack app."
 	}

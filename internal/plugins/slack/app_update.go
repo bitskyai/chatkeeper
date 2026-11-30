@@ -32,12 +32,7 @@ var askPlanScope = strings.Contains(AppManifest, "- "+planScope+"\n")
 type tokenFacts struct {
 	scopes    map[string]bool
 	team, app string
-	at        time.Time
 }
-
-// tokenKept is how long an answer is used before Slack is asked again
-// (identity is kept 10 minutes, see the design's table of kept-for times).
-const tokenKept = 10 * time.Minute
 
 // known holds tokenFacts by a digest of the token, never the token.
 var known sync.Map
@@ -45,38 +40,10 @@ var known sync.Map
 func tokenDigest(token string) [32]byte { return sha256.Sum256([]byte(token)) }
 
 func rememberScopes(token string, f tokenFacts) {
-	f.at = time.Now()
 	known.Store(tokenDigest(token), f)
 }
 
 func forgetScopes(token string) { known.Delete(tokenDigest(token)) }
-
-// scopesOf answers from what a token test already learned; only when
-// nothing recent is known does it ask Slack (one auth.test).
-func scopesOf(ctx context.Context, env pluginapi.Env, token string) (tokenFacts, bool) {
-	if token == "" {
-		return tokenFacts{}, false
-	}
-	if v, ok := known.Load(tokenDigest(token)); ok && time.Since(v.(tokenFacts).at) < tokenKept {
-		return v.(tokenFacts), true
-	}
-	ctx, cancel := context.WithTimeout(ctx, 3*time.Second)
-	defer cancel()
-	doc, scopes, e := authTest(ctx, NewClient(token, env.HTTP), token)
-	if e != nil {
-		return tokenFacts{}, false
-	}
-	f := tokenFacts{scopes: scopes, team: str(doc["team_id"])}
-	if strings.HasPrefix(token, "xoxb-") {
-		// Keep the app id an earlier bot test found.
-		if v, ok := known.Load(tokenDigest(token)); ok {
-			f.app = v.(tokenFacts).app
-		}
-	}
-	rememberScopes(token, f)
-	f.at = time.Now()
-	return f, true
-}
 
 // manifestScopes reads one list (bot or user) under oauth_config > scopes.
 func manifestScopes(manifest, kind string) []string {
@@ -146,8 +113,46 @@ func wants(want []string, w string) bool {
 // AppUpdate implements pluginapi.AppUpdater. Lines holds only what is
 // missing, grouped under lines that start with "# " and say where they go;
 // it is empty when the app has everything. It reads what token tests
-// already learned and asks Slack only when that is older than tokenKept.
-func (Plugin) AppUpdate(ctx context.Context, ws pluginapi.Workspace, env pluginapi.Env, want []string) pluginapi.AppUpdate {
+// already learned. Explicit Check again validates tokens and refreshes facts.
+func (Plugin) AppUpdate(_ context.Context, ws pluginapi.Workspace, env pluginapi.Env, want []string) pluginapi.AppUpdate {
+	return snapshotAppUpdate(ws, env, want)
+}
+
+// snapshotAppUpdate renders saved scope information, even after its TTL.
+// Only an explicit update check may probe credentials synchronously.
+func snapshotAppUpdate(ws pluginapi.Workspace, env pluginapi.Env, want []string) pluginapi.AppUpdate {
+	return appUpdate(ws, env, want, func(token string) (tokenFacts, bool) {
+		if token == env.Credentials["bot_token"] {
+			var identity identityFact
+			if snapshotOf(ws, env).load(pluginapi.FactIdentity, &identity) {
+				f := tokenFacts{team: identity.TeamID, app: identity.AppID, scopes: map[string]bool{}}
+				for _, scope := range identity.Scopes {
+					f.scopes[scope] = true
+				}
+				return f, true
+			}
+		}
+		if token == env.Credentials["cleanup_token"] {
+			if rec, ok := stepsStore(env).Get("~scopes:"+fingerprint(token), pluginapi.FactIdentity); ok {
+				var saved struct {
+					Scopes map[string]bool
+					Team   string
+				}
+				if rec.Version == 1 && json.Unmarshal(rec.Data, &saved) == nil {
+					return tokenFacts{scopes: saved.Scopes, team: saved.Team}, true
+				}
+			}
+		}
+		// A previous explicit token check can also supply user scopes. Expiry
+		// means refresh is due, not that a page may perform that refresh.
+		if v, ok := known.Load(tokenDigest(token)); ok {
+			return v.(tokenFacts), true
+		}
+		return tokenFacts{}, false
+	})
+}
+
+func appUpdate(ws pluginapi.Workspace, env pluginapi.Env, want []string, scopes func(string) (tokenFacts, bool)) pluginapi.AppUpdate {
 	st := pluginapi.SetupState{}
 	_ = json.Unmarshal(ws.Settings, &st)
 	team, app := stateIDs(st)
@@ -158,7 +163,7 @@ func (Plugin) AppUpdate(ctx context.Context, ws pluginapi.Workspace, env plugina
 	}
 	var out pluginapi.AppUpdate
 	missing := func(kind, token string) {
-		f, ok := scopesOf(ctx, env, token)
+		f, ok := scopes(token)
 		if !ok {
 			return
 		}
@@ -200,4 +205,15 @@ func (Plugin) AppUpdate(ctx context.Context, ws pluginapi.Workspace, env plugina
 	out.EditURL = settingsPage(team, app, pageManifest)
 	out.InstallURL = settingsPage(team, app, pageInstall)
 	return out
+}
+
+// Keep user scopes alongside the snapshot so update instructions survive restart.
+func saveUserScopes(env pluginapi.Env, token string, f tokenFacts) {
+	data, err := json.Marshal(struct {
+		Scopes map[string]bool
+		Team   string
+	}{f.scopes, f.team})
+	if err == nil {
+		_ = stepsStore(env).Put(pluginapi.FactRecord{Workspace: "~scopes:" + fingerprint(token), Kind: pluginapi.FactIdentity, Version: 1, Data: data, FetchedAt: time.Now()})
+	}
 }

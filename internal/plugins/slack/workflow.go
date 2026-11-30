@@ -498,8 +498,9 @@ type stepsRecord struct {
 	// Ran is the fingerprint of the step list a run arrived for, and
 	// RanWith a digest naming the tokens it arrived with: new tokens have
 	// to show their own first run.
-	Ran     string `json:"ran,omitempty"`
-	RanWith string `json:"ran_with,omitempty"`
+	Ran     string    `json:"ran,omitempty"`
+	RanWith string    `json:"ran_with,omitempty"`
+	RanAt   time.Time `json:"ran_at,omitempty"`
 	// Failure is the last run's message-link problem, in words.
 	Failure   string    `json:"failure,omitempty"`
 	FailureAt time.Time `json:"failure_at"`
@@ -592,6 +593,11 @@ func stepsOf(ws pluginapi.Workspace, env pluginapi.Env) (stepsRecord, string) {
 	if rec.Ran != "" && rec.RanWith != with {
 		rec.Ran, rec.RanWith, changed = "", "", true
 	}
+	if v, ok := executedSteps.Load(key); ok {
+		if at, ok := v.(time.Time); ok && at.After(rec.RanAt) {
+			rec.RanAt, changed = at, true
+		}
+	}
 	if _, ran := executedSteps.Load(key); ran && rec.Ran != now && (rec.Added == now || rec.Added == "") {
 		if rec.Added == "" {
 			rec.Added, rec.Lines, rec.AddedAt = now, lines, time.Now()
@@ -672,7 +678,7 @@ func changedStepLines(old, now []string) []string {
 // StepsCard is the Workflow Builder card: its state (Key), the one sentence
 // and the one fix; the update panel for the states that need the app
 // changed; and a note about the last run, when there is one. It reads what
-// is stored and never calls Slack beyond what AppUpdate does.
+// is stored and never calls Slack.
 func (p Plugin) StepsCard(ctx context.Context, ws pluginapi.Workspace, env pluginapi.Env) (card pluginapi.Capability, update pluginapi.AppUpdate, note string) {
 	q := url.Values{"workspace": {ws.ID}}
 	addApp := "/settings/connect?" + url.Values{"workspace": {ws.ID}, "step": {"app_token"}}.Encode()
@@ -686,7 +692,7 @@ func (p Plugin) StepsCard(ctx context.Context, ws pluginapi.Workspace, env plugi
 	case plan.State == pluginapi.PlanFree:
 		return pluginapi.Capability{Key: stepsNotAvailable, State: pluginapi.CapabilityUnavailable, Why: "Workflow Builder steps need a paid Slack plan. Your workspace is on Free. The built-in workflow does the same job.", FixLabel: "Open Workflow", FixURL: "/workflow?" + q.Encode()}, update, ""
 	case plan.State == pluginapi.PlanUnknown && asksForPlan():
-		return pluginapi.Capability{Key: stepsPlanUnknown, State: pluginapi.CapabilityUnknown, Why: "ChatKeeper can't see your Slack plan, so it can't tell whether steps will work.", FixLabel: "Update the app in Slack"}, p.AppUpdate(ctx, ws, env, []string{pluginapi.WantPlan}), ""
+		return pluginapi.Capability{Key: stepsPlanUnknown, State: pluginapi.CapabilityUnknown, Why: "ChatKeeper can't see your Slack plan, so it can't tell whether steps will work.", FixLabel: "Update the app in Slack"}, snapshotAppUpdate(ws, env, []string{pluginapi.WantPlan}), ""
 	case !validToken(env.Credentials["app_token"], "xapp-"):
 		return pluginapi.Capability{Key: stepsNeedToken, State: pluginapi.CapabilityUnavailable, Why: "Workflow Builder steps need the App-Level Token.", FixLabel: "Add it", FixURL: addApp}, update, ""
 	case !liveConnected(env):
@@ -696,7 +702,7 @@ func (p Plugin) StepsCard(ctx context.Context, ws pluginapi.Workspace, env plugi
 	if asksForPlan() {
 		want = append(want, pluginapi.WantPlan)
 	}
-	update = p.AppUpdate(ctx, ws, env, want)
+	update = snapshotAppUpdate(ws, env, want)
 	if rec.Added != now {
 		card = pluginapi.Capability{Key: stepsAdd, State: pluginapi.CapabilityLimited, Why: "Your Slack app doesn't have ChatKeeper's steps yet.", FixLabel: "Update the app in Slack"}
 		if rec.Added != "" {

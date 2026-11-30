@@ -100,7 +100,7 @@ func (s *Session) listen(ctx context.Context, sink pluginapi.EventSink) error {
 			continue
 		}
 		if str(payload.Event["type"]) == "function_executed" {
-			executedSteps.Store(key, true)
+			executedSteps.Store(key, time.Now())
 			s.spawnStep(ctx, payload.Event)
 			continue
 		}
