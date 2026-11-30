@@ -43,6 +43,8 @@ type probeState struct {
 // problemCard is one dashboard problem with its fix.
 type problemCard struct {
 	Text string
+	// Code is the platform's error code, shown in small print.
+	Code string
 	Fix  []fixAction
 	// Soft problems say what is off without changing the status word:
 	// the workspace still does what its rule says.
@@ -57,6 +59,8 @@ type fixAction struct {
 	Copy, CopyID    string
 	Secondary       bool
 	Workspace, CSRF string
+	// External links open the platform's own pages in a new tab.
+	External bool
 }
 
 // savedCredentials resolves the workspace's saved credentials, including the
@@ -185,6 +189,7 @@ func (a *App) problems(running *app.Running, p probeState, csrf string) []proble
 	for _, c := range live {
 		if !c.Soft {
 			add(c.Text, c.Fix...)
+			cards[len(cards)-1].Code = c.Code
 		}
 	}
 	if p.done {
@@ -257,18 +262,26 @@ func (a *App) liveProblems(running *app.Running) []problemCard {
 	missing := a.missingUpgrades(running)
 	for _, step := range missing {
 		if step.UpgradeNeed != "" {
-			// Without the platform's own automation steps the rule still
-			// runs, only slower.
-			cards = append(cards, problemCard{Text: step.UpgradeNeed, Fix: fix(step), Soft: !ws.WorkflowSteps})
+			// The rule still runs, only slower; steps instead of the rule
+			// do not run at all.
+			cards = append(cards, problemCard{Text: step.UpgradeNeed, Fix: fix(step), Soft: ws.Builtin()})
 		}
 	}
-	if failure := running.Runtime.Health().RealtimeFailure; failure != "" && len(missing) == 0 {
-		for _, step := range running.Entry.Plugin.SetupFlow() {
-			if step.Upgrade != "" && step.UpgradeFix != "" {
-				cards = append(cards, problemCard{Text: failure, Fix: fix(step)})
-				break
+	if failure := running.Runtime.Health().RealtimeFailure; failure.Text != "" && len(missing) == 0 {
+		card := problemCard{Text: failure.Text, Code: failure.Code}
+		for _, l := range failure.Links {
+			card.Fix = append(card.Fix, fixAction{Label: l.Label, URL: l.URL, External: true, Secondary: failure.Paste})
+		}
+		// The paste box only when a new token is the fix.
+		if failure.Paste {
+			for _, step := range running.Entry.Plugin.SetupFlow() {
+				if step.Upgrade != "" && step.UpgradeFix != "" {
+					card.Fix = append(card.Fix, fix(step)...)
+					break
+				}
 			}
 		}
+		cards = append(cards, card)
 	}
 	return cards
 }

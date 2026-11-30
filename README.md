@@ -168,7 +168,7 @@ can be exported from the wizard and applied externally.
 
 **Settings > Advanced** holds the export folder and **Move archive**. Moving pauses capture, copies and verifies every thread, switches configuration, and keeps the old folder.
 
-**Settings > Integrations** holds **Run workflow steps** and instructions for Slack Workflow Builder (paid plans). Leave the switch off to use the built-in rule on every plan. Turn it off again to return to that rule. YAML remains supported; omitted workflow/delete keys retain their existing off defaults. See [the design](docs/design/static-workflow.md). The Workflow Builder **Delete thread** step deletes only while **Delete** is on in Rules: Integrations says which it is and links there, the switch asks for the same consent, and turning it on keeps your steps.
+**Settings > Integrations** holds **Run workflow steps** and instructions for Slack Workflow Builder (paid plans). It is on for new installs and turns on when you save an app token, unless you switched it off; your rule keeps running beside it on every plan. YAML remains supported; omitted workflow/delete keys retain their existing off defaults. See [the design](docs/design/static-workflow.md). The Workflow Builder **Delete thread** step deletes only while **Delete** is on in Rules: Integrations says which it is and links there, the switch asks for the same consent, and turning it on keeps your steps.
 
 ## Search and agents
 

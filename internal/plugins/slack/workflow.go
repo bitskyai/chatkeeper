@@ -279,6 +279,9 @@ func (s *Session) parseStep(raw pluginapi.Message) (stepEvent, string, bool) {
 	return ev, token, true
 }
 
+// messageLinkFix is the exact fix for a step without a usable message link.
+const messageLinkFix = "In Workflow Builder, edit this step and set Message link to {} Insert a variable > Link to message"
+
 // functionExecuted translates one step run and hands it to the host. It runs
 // on a step goroutine, never on the Socket Mode reader.
 func (s *Session) functionExecuted(ctx context.Context, raw pluginapi.Message) {
@@ -320,12 +323,12 @@ func (s *Session) functionExecuted(ctx context.Context, raw pluginapi.Message) {
 		if link := str(ev.Inputs["message_link"]); link != "" {
 			var ok bool
 			if channel, ts, root, ok = threadFromLink(link); !ok {
-				fail("The message link is not a Slack message link.")
+				fail("The message link is not a Slack message link. " + messageLinkFix)
 				return
 			}
 		}
 		if !id(channel, "channel") || !id(ts, "ts") {
-			fail("Set the step's message link (or channel and message) to the trigger's message.")
+			fail(messageLinkFix)
 			return
 		}
 		if root == "" {

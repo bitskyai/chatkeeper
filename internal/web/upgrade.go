@@ -7,6 +7,7 @@ import (
 	"maps"
 	"net/http"
 	"net/url"
+	"slices"
 	"strings"
 	"time"
 
@@ -210,6 +211,7 @@ func (a *App) upgrade(w http.ResponseWriter, r *http.Request, csrf string) {
 			result, e = call(hook, input)
 		}
 		if e == nil && result.OK && !tested {
+			saved := []string{}
 			for k, v := range entered {
 				if v == "" {
 					continue
@@ -219,7 +221,9 @@ func (a *App) upgrade(w http.ResponseWriter, r *http.Request, csrf string) {
 					http.Error(w, "Credential save failed. Environment credentials must be changed on the host.", http.StatusBadRequest)
 					return
 				}
+				saved = append(saved, k)
 			}
+			a.stepsOnWithLiveToken(running.Entry, saved)
 			if a.Manager.Reload() != nil {
 				http.Error(w, "Configuration reload failed; previous configuration retained", http.StatusBadRequest)
 				return
@@ -247,4 +251,37 @@ func (a *App) upgrade(w http.ResponseWriter, r *http.Request, csrf string) {
 	}
 	a.redactPage(&pg, creds)
 	a.render(w, pg)
+}
+
+// stepsOnWithLiveToken turns the platform's automation steps on once a
+// live-connection token (an Upgrade step's secret) is saved: steps arrive
+// only over that connection. A user's own switch-off is kept. Call it
+// before reloading.
+func (a *App) stepsOnWithLiveToken(entry config.Entry, saved []string) {
+	ws := entry.Workspace
+	if ws.WorkflowSteps || ws.Workflow.StepsOff || !config.Writable(a.opts.Config) {
+		return
+	}
+	if _, ok := entry.Plugin.(pluginapi.ActionSetup); !ok || !entry.Plugin.Manifest().Capabilities.Realtime {
+		return
+	}
+	live := false
+	for _, step := range entry.Plugin.SetupFlow() {
+		if step.Upgrade == "" {
+			continue
+		}
+		for _, f := range schemaFields(step.Schema) {
+			live = live || slices.Contains(saved, f.Name)
+		}
+	}
+	if !live {
+		return
+	}
+	var raw map[string]any
+	_ = json.Unmarshal(ws.Settings, &raw)
+	if raw == nil {
+		return
+	}
+	raw["workflow_steps"] = true
+	_ = config.UpdateValidated(a.opts.Config, ws.ID, raw, func(path string) error { _, err := config.Load(path, false); return err })
 }

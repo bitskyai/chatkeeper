@@ -831,8 +831,12 @@ func (a *App) applyRule(ctx context.Context, id string, f url.Values) (string, s
 			tr["owners"] = owners
 		}
 		if !builder {
+			// Leaving steps-instead-of-the-rule turns those steps off; the
+			// steps beside the rule stay as they are.
+			if !ws.Builtin() {
+				raw["workflow_steps"] = false
+			}
 			wf["mode"] = pluginapi.WorkflowBuiltin
-			raw["workflow_steps"] = false
 			del["enabled"] = true
 			if _, has := del["undo_minutes"]; !has {
 				del["undo_minutes"] = 1
@@ -857,8 +861,10 @@ func (a *App) applyRule(ctx context.Context, id string, f url.Values) (string, s
 	}
 
 	if recommended {
+		if !ws.Builtin() {
+			raw["workflow_steps"] = false
+		}
 		wf["mode"] = pluginapi.WorkflowBuiltin
-		raw["workflow_steps"] = false
 		// Older deletes become the built-in step, as the consent says.
 		if deletesAny(ws) && !deleteOn(ws) {
 			del["enabled"] = true

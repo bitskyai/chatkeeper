@@ -7,6 +7,8 @@ import (
 	"strings"
 	"sync"
 	"testing"
+
+	"github.com/bitskyai/chatkeeper/pkg/pluginapi"
 )
 
 type logBuffer struct {
@@ -39,10 +41,10 @@ func (s *liveSession) RealtimeStatus() (bool, string) {
 	defer s.mu.Unlock()
 	return s.up, s.failure
 }
-func (s *liveSession) RealtimeFailure() string {
+func (s *liveSession) RealtimeFailure() pluginapi.LiveFailure {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return s.failure
+	return pluginapi.LiveFailure{Text: s.failure}
 }
 
 // Without a live connection the log says so once, however often the
@@ -80,7 +82,7 @@ func TestLiveConnectionLogged(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	go r.Run(ctx)
-	waitFor(t, func() bool { return r.Health().RealtimeFailure == "the token was not accepted" })
+	waitFor(t, func() bool { return r.Health().RealtimeFailure.Text == "the token was not accepted" })
 	waitFor(t, func() bool {
 		return strings.Contains(out.String(), `"level":"WARN","msg":"live connection failed","workspace":"fixture","detail":"the token was not accepted"`)
 	})
@@ -91,7 +93,7 @@ func TestLiveConnectionLogged(t *testing.T) {
 	waitFor(t, func() bool {
 		return strings.Contains(out.String(), `"level":"INFO","msg":"live connection open","workspace":"fixture"`)
 	})
-	if h := r.Health(); !h.RealtimeConnected || h.RealtimeFailure != "" {
+	if h := r.Health(); !h.RealtimeConnected || h.RealtimeFailure.Text != "" {
 		t.Fatalf("%+v", h)
 	}
 	if n := strings.Count(out.String(), "live connection failed"); n != 1 {

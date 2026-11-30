@@ -247,6 +247,10 @@ func TestWorkflowStepsOverSocketMode(t *testing.T) {
 	wantError(t, f.run(pluginapi.ActionArchiveThread, map[string]any{"channel_id": "CNOTCAPTURED", "message_ts": "1000000000.000001"}), "does not capture this channel")
 	wantError(t, f.run(pluginapi.ActionArchiveThread, map[string]any{"message_link": "https://example.com/archives/CFIXTURE/p1000000000000001"}), "not a Slack message link")
 	wantError(t, f.run("unknown_step", map[string]any{}), "not supported")
+	// Without a message the error names the exact fix in the editor.
+	if c := f.run(pluginapi.ActionArchiveThread, map[string]any{}); c.Method != "functions.completeError" || c.Body["error"] != "ChatKeeper: In Workflow Builder, edit this step and set Message link to {} Insert a variable > Link to message" {
+		t.Fatalf("missing message link error = %s %v", c.Method, c.Body)
+	}
 
 	// Every step that reads a thread needs its person to confirm, even in a
 	// public channel: guests can run workflows.
@@ -381,6 +385,18 @@ func TestWorkflowSettingsToggle(t *testing.T) {
 	}
 	if !strings.Contains(send("GET", "/settings/", nil).Body.String(), "/settings/integrations?workspace=fixture") {
 		t.Fatal("settings does not link workflow steps")
+	}
+	// Switching off is remembered and keeps the rule.
+	w = send("POST", "/settings/integrations", url.Values{"csrf": {csrf}, "workspace": {"fixture"}, "action": {"save"}})
+	if w.Code != http.StatusSeeOther {
+		t.Fatal("toggle off", w.Code, w.Body.String())
+	}
+	if b, _ = os.ReadFile(filepath.Join(f.home, "config.yaml")); !strings.Contains(string(b), "workflow_steps: false") || !strings.Contains(string(b), "steps_off: true") || !strings.Contains(string(b), "mode: builtin") {
+		t.Fatal("switch-off not remembered", string(b))
+	}
+	w = send("POST", "/settings/integrations", url.Values{"csrf": {csrf}, "workspace": {"fixture"}, "enabled": {"true"}, "action": {"save"}})
+	if b, _ = os.ReadFile(filepath.Join(f.home, "config.yaml")); w.Code != http.StatusSeeOther || !strings.Contains(string(b), "workflow_steps: true") || strings.Contains(string(b), "steps_off") || !strings.Contains(string(b), "mode: builtin") {
+		t.Fatal("steps beside the rule not saved", string(b))
 	}
 	// Steps answer as enabled once the reload restarts capture.
 	f.waitConnected()

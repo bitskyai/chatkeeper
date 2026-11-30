@@ -24,8 +24,8 @@ type Health struct {
 	Realtime          bool
 	RealtimeConnected bool
 	// RealtimeFailure is why the live connection cannot open, if the
-	// session says; "" while it is open or only reconnecting.
-	RealtimeFailure string
+	// session says; zero while it is open or only reconnecting.
+	RealtimeFailure pluginapi.LiveFailure
 }
 type Runtime struct {
 	OnCapture func(pluginapi.Key)
@@ -851,7 +851,7 @@ func (r *Runtime) runOnce(ctx context.Context) error {
 	r.mu.Lock()
 	r.health.Realtime = caps.Realtime
 	// A new session opens its own connection: report it again.
-	r.realtimeUp, r.health.RealtimeConnected, r.health.RealtimeFailure = false, false, ""
+	r.realtimeUp, r.health.RealtimeConnected, r.health.RealtimeFailure = false, false, pluginapi.LiveFailure{}
 	warn := !caps.Realtime && r.Plugin.Manifest().Capabilities.Realtime && !r.warnedNoLive
 	r.warnedNoLive = r.warnedNoLive || warn
 	r.mu.Unlock()

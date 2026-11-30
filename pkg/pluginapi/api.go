@@ -206,10 +206,24 @@ type RealtimeReporter interface {
 }
 
 // RealtimeFailer is an optional Session extension: why the live connection
-// cannot open, in plain words. It is "" while the connection is open or is
+// cannot open. It is the zero LiveFailure while the connection is open or is
 // only connecting again.
 type RealtimeFailer interface {
-	RealtimeFailure() string
+	RealtimeFailure() LiveFailure
+}
+
+// LiveFailure says, for a non-technical reader, why the live connection
+// cannot open and how to fix it.
+type LiveFailure struct {
+	// Text is the plain sentence shown; "" means no failure.
+	Text string
+	// Code is the platform's own error code, shown only in small print.
+	Code string
+	// Links open the platform's settings page where the fix is made.
+	Links []Link
+	// Paste reports whether pasting a new token fixes it, so the dashboard
+	// offers the paste box only then.
+	Paste bool
 }
 
 // ReplyReaction is a reaction on a non-root message, reported by diagnostics only.

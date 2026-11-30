@@ -25,29 +25,29 @@ func (s *Session) listen(ctx context.Context, sink pluginapi.EventSink) error {
 	b, e := s.client.get(ctx, "POST", "https://slack.com/api/apps.connections.open", s.appToken, maxJSON, false)
 	if e != nil {
 		if ctx.Err() == nil {
-			s.live.fail("ChatKeeper could not reach Slack to open the live connection.")
+			s.live.fail(pluginapi.LiveFailure{Text: "ChatKeeper could not reach Slack to open the live connection. Check this computer's internet connection."})
 		}
 		return e
 	}
 	doc, e := parse(b)
 	if e != nil {
-		code := "unexpected answer"
+		code := "unexpected_answer"
 		var api apiError
 		if errors.As(e, &api) {
 			code = api.code
 		}
-		s.live.fail("Slack did not accept the app token (xapp-): " + code + ".")
+		s.live.fail(LiveFailure(code, s.team, s.app))
 		return e
 	}
 	rawURL := str(doc["url"])
 	if e = SocketURL(rawURL); e != nil {
-		s.live.fail("Slack gave an address ChatKeeper cannot use for the live connection.")
+		s.live.fail(pluginapi.LiveFailure{Text: "Slack gave an address ChatKeeper cannot use for the live connection."})
 		return e
 	}
 	conn, _, e := websocket.Dial(ctx, rawURL, &websocket.DialOptions{HTTPClient: s.client.http})
 	if e != nil {
 		if ctx.Err() == nil {
-			s.live.fail("ChatKeeper could not open the live connection to Slack.")
+			s.live.fail(pluginapi.LiveFailure{Text: "ChatKeeper could not open the live connection to Slack. Check this computer's internet connection."})
 		}
 		return errAPI
 	}

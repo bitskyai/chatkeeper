@@ -136,6 +136,30 @@ func TestWizardBackTestSkipPickerAndCheckNow(t *testing.T) {
 	if e != nil || len(cfg.Workspaces) != 1 {
 		t.Fatal(e)
 	}
+	// A new install runs the automation steps beside its rule.
+	if ws := cfg.Workspaces[0].Workspace; !ws.WorkflowSteps || !ws.Builtin() {
+		t.Fatalf("new install: steps %v, rule %v", ws.WorkflowSteps, ws.Builtin())
+	}
+	// An older install had them off; saving the app token turns them on.
+	setSteps := func(steps, off bool) {
+		t.Helper()
+		var raw map[string]any
+		_ = json.Unmarshal(cfg.Workspaces[0].Workspace.Settings, &raw)
+		raw["workflow_steps"] = steps
+		wf := raw["workflow"].(map[string]any)
+		if off {
+			wf["steps_off"] = true
+		} else {
+			delete(wf, "steps_off")
+		}
+		if e := config.UpdateValidated(cfgPath, "fixture", raw, func(path string) error { _, err := config.Load(path, false); return err }); e != nil {
+			t.Fatal(e)
+		}
+		if e := a.Manager.Reload(); e != nil {
+			t.Fatal(e)
+		}
+	}
+	setSteps(false, false)
 	// Enable instant capture reopens the app-level token step for the
 	// polling-only workspace, rejects another app's token and saves a good one.
 	upgrade := "/settings/upgrade?step=app_token&workspace=fixture"
@@ -193,6 +217,16 @@ func TestWizardBackTestSkipPickerAndCheckNow(t *testing.T) {
 	cfg, e = config.LoadWithResolver(cfgPath, true, func(k string) string { v, _, _ := a.Secrets.Get(k); return v })
 	if e != nil || cfg.Workspaces[0].Credentials["app_token"] != "xapp-synthetic" {
 		t.Fatal("app token not saved", e)
+	}
+	if !cfg.Workspaces[0].Workspace.WorkflowSteps {
+		t.Fatal("saving the app token did not turn the automation steps on")
+	}
+	// A user who switched them off keeps them off.
+	setSteps(false, true)
+	c.do("POST", "/settings/upgrade", url.Values{"workspace": {"fixture"}, "step": {"app_token"}, "app_token": {"xapp-synthetic"}, "action": {"save"}})
+	cfg, e = config.LoadWithResolver(cfgPath, true, func(k string) string { v, _, _ := a.Secrets.Get(k); return v })
+	if e != nil || cfg.Workspaces[0].Workspace.WorkflowSteps {
+		t.Fatal("saving the app token undid the user's switch-off", e)
 	}
 	// The viewer shows glyphs and marks trigger reactions.
 	c.do("GET", "/view/fixture/CFIXTURE/100.000001", nil)
