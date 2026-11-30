@@ -9,9 +9,9 @@ clean it up" workflow that Slack's own Workflow Builder cannot do on Free.
 
 ![Home: what ChatKeeper is doing and what just happened](docs/screenshots/home.png)
 
-| Your workflow | A saved thread, shown the way Slack shows it |
+| Your workflow | Saved threads, shown the way Slack shows them |
 | --- | --- |
-| ![The Workflow page](docs/screenshots/workflow.png) | ![A saved thread](docs/screenshots/saved-thread.png) |
+| ![The Workflow page](docs/screenshots/workflow.png) | ![Saved threads](docs/screenshots/saved-threads.png) |
 
 Slack is supported today; Discord and Telegram are planned. Free and open source (MIT).
 
