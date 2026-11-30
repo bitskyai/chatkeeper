@@ -67,8 +67,10 @@ func capabilities(_ context.Context, ws pluginapi.Workspace, env pluginapi.Env) 
 
 	var who identityFact
 	known := s.load(pluginapi.FactIdentity, &who)
+	var health healthFact
+	s.load(pluginapi.FactHealth, &health)
 	switch {
-	case known && who.Rejected:
+	case known && who.Rejected || health.Rejected:
 		return append(out, pluginapi.Capability{Key: capSave, State: pluginapi.CapabilityUnavailable, Why: "Slack no longer accepts ChatKeeper's token.", FixLabel: "Paste a new token", FixURL: paste})
 	case known:
 		out = append(out, pluginapi.Capability{Key: capSave, State: pluginapi.CapabilityOK})
@@ -79,6 +81,8 @@ func capabilities(_ context.Context, ws pluginapi.Workspace, env pluginapi.Env) 
 	switch {
 	case user == "":
 		out = append(out, pluginapi.Capability{Key: capDelete, State: pluginapi.CapabilityUnavailable, Why: "ChatKeeper can save threads but can't delete them: the User OAuth Token is missing.", FixLabel: "Paste it", FixURL: paste})
+	case health.UserRejected:
+		out = append(out, pluginapi.Capability{Key: capDelete, State: pluginapi.CapabilityUnavailable, Why: "ChatKeeper can save threads but can't delete them: Slack doesn't accept the User OAuth Token.", FixLabel: "Paste a new token", FixURL: paste})
 	case !s.load(pluginapi.FactAdmin, &admin):
 	case admin.Level == "all":
 		out = append(out, pluginapi.Capability{Key: capDelete, State: pluginapi.CapabilityOK})

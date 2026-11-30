@@ -405,6 +405,9 @@ func (c *Client) callRaw(ctx context.Context, method string, params url.Values, 
 	var api apiError
 	if errors.As(e, &api) {
 		api.method = method
+		if rejectedCodes[api.code] {
+			tokenRefused(c.token)
+		}
 		return nil, api
 	}
 	if e != nil {

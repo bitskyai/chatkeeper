@@ -28,7 +28,7 @@ func resetSnapshot(t *testing.T) {
 		ownFacts.mu.Lock()
 		ownFacts.records = nil
 		ownFacts.mu.Unlock()
-		for _, m := range []*sync.Map{&built, &cooldowns, &slowdowns} {
+		for _, m := range []*sync.Map{&built, &cooldowns, &slowdowns, &refused} {
 			m.Range(func(k, _ any) bool { m.Delete(k); return true })
 		}
 	}
@@ -601,5 +601,95 @@ func TestHealthAndDeleteAccessComeFromTheSnapshot(t *testing.T) {
 	}
 	if got := (Plugin{}).DeleteAccess(ctx, ws, env, ""); got.Level != "none" {
 		t.Fatalf("%+v", got)
+	}
+}
+
+// What can break at any moment is noticed within the minute while a page
+// is open: a bot token Slack stops accepting, a user token it stops
+// accepting, a channel the bot was removed from. The cost stays bounded:
+// the more channels there are to ask about, the longer the answer is kept.
+func TestBrokenTokensAndChannelsAreNoticedSoon(t *testing.T) {
+	resetSnapshot(t)
+	fake := slacktest.New(t)
+	bigWorkspace(fake)
+	fake.Overrides["conversations.info"] = func(w http.ResponseWriter, r *http.Request) {
+		fmt.Fprintf(w, `{"ok":true,"channel":{"id":%q,"name":"family","is_member":true}}`, r.URL.Query().Get("channel"))
+	}
+	clock := newTestClock(t)
+	ws, env := bigEnv(fake)
+	ctx := context.Background()
+	look := func() (pluginapi.Health, pluginapi.DeleteAccess, []pluginapi.Capability) {
+		view(ws, env)
+		refreshing.settle()
+		return Plugin{}.ProbeHealth(ctx, ws, env), Plugin{}.DeleteAccess(ctx, ws, env, env.Credentials["cleanup_token"]), Plugin{}.Capabilities(ctx, ws, env)
+	}
+	if h, access, _ := look(); h.Rejected || len(h.Missing) != 0 || access.Level != "all" {
+		t.Fatalf("%+v %+v", h, access)
+	}
+
+	// The user token is revoked.
+	working := fake.Overrides["auth.test"]
+	fake.Overrides["auth.test"] = func(w http.ResponseWriter, r *http.Request) {
+		if strings.Contains(r.Header.Get("Authorization"), "xoxp-") {
+			fmt.Fprint(w, `{"ok":false,"error":"token_revoked"}`)
+			return
+		}
+		working(w, r)
+	}
+	if _, access, _ := look(); access.Level != "all" {
+		t.Fatal("the record was read again before its time")
+	}
+	clock.Advance(healthSoonest)
+	_, access, list := look()
+	if c, _ := capability(list, capDelete); access.Level != "none" || c.State != pluginapi.CapabilityUnavailable || c.Why != "ChatKeeper can save threads but can't delete them: Slack doesn't accept the User OAuth Token." || c.FixLabel != "Paste a new token" {
+		t.Fatalf("%+v %+v", access, c)
+	}
+
+	// The bot leaves a channel.
+	fake.Overrides["auth.test"] = working
+	fake.Overrides["conversations.info"] = func(w http.ResponseWriter, r *http.Request) {
+		fmt.Fprint(w, `{"ok":false,"error":"not_in_channel"}`)
+	}
+	clock.Advance(healthSoonest)
+	if h, access, _ := look(); len(h.Missing) != 2 || access.Level != "all" {
+		t.Fatalf("%+v %+v", h, access)
+	}
+
+	// The bot token is revoked, and capture is the first to hear it: the
+	// very next look knows, without waiting for the record's time.
+	fake.Overrides["auth.test"] = func(w http.ResponseWriter, r *http.Request) { fmt.Fprint(w, `{"ok":false,"error":"invalid_auth"}`) }
+	clock.Advance(time.Second)
+	if h, _, _ := look(); h.Rejected {
+		t.Fatal("known before anything was asked")
+	}
+	fake.Overrides["conversations.history"] = func(w http.ResponseWriter, r *http.Request) { fmt.Fprint(w, `{"ok":false,"error":"invalid_auth"}`) }
+	if _, e := NewClient("xoxb-synthetic", fake.Client()).Call(ctx, "conversations.history", nil); e == nil {
+		t.Fatal("the fixture accepted a revoked token")
+	}
+	h, _, list := look()
+	if c, _ := capability(list, capSave); !h.Rejected || c.State != pluginapi.CapabilityUnavailable || c.Why != "Slack no longer accepts ChatKeeper's token." || len(list) != 1 {
+		t.Fatalf("%+v %+v", h, list)
+	}
+	// Knowing it does not mean asking on every look.
+	before := fake.Calls("auth.test")
+	for range 10 {
+		look()
+	}
+	if n := fake.Calls("auth.test") - before; n != 0 {
+		t.Fatalf("%d more checks of a token already known to be refused", n)
+	}
+
+	// The time an answer is kept grows with what it costs to ask.
+	for channels, want := range map[int]time.Duration{0: 20 * time.Second, 1: 20 * time.Second, 3: 20 * time.Second, 5: 30 * time.Second, 12: 72 * time.Second, 20: 2 * time.Minute, 200: 2 * time.Minute} {
+		w := pluginapi.Workspace{ID: "fixture", Channels: make([]string, channels)}
+		if got := snapshotOf(w, env).kept(pluginapi.FactHealth); got != want {
+			t.Errorf("%d channels: kept %v, want %v", channels, got, want)
+		}
+	}
+	if got := snapshotOf(pluginapi.Workspace{ID: "fixture", AutoChannels: true}, env).kept(pluginapi.FactHealth); got != healthSoonest {
+		t.Errorf("automatic channels: kept %v", got)
+	}
+	if got := snapshotOf(ws, env).kept(pluginapi.FactPeople); got != time.Hour {
+		t.Errorf("people: kept %v", got)
 	}
 }

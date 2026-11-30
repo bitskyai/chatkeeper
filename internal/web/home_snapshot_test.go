@@ -323,7 +323,7 @@ func TestHomeSaysWhatWorksOnAFreePlan(t *testing.T) {
 	f.settle(t)
 	page := body(t, do("GET", "/", nil))
 	for _, want := range []string{
-		`<details class="works" id="works-fixture"><summary>What works in fixture</summary><div id="works-list-fixture" hx-get="/" hx-trigger="every 10s" hx-select="#works-list-fixture" hx-swap="outerHTML">`,
+		`<details class="works" id="works-fixture"><summary>What works here</summary><div id="works-list-fixture" hx-get="/" hx-trigger="every 10s" hx-select="#works-list-fixture" hx-swap="outerHTML">`,
 		`<strong>Workflow Builder steps</strong> <span class="badge">Not available</span> Workflow Builder steps need a paid Slack plan. Your workspace is on Free. The built-in workflow does the same job. <a class="small-link" href="/workflow?workspace=fixture">Open Workflow</a>`,
 		`<strong>Older messages</strong> <span class="badge">Limited</span> Slack&#39;s Free plan hides messages older than 90 days. ChatKeeper can only save what Slack still shows.`,
 		`<span class="mark">✓</span> <strong>Save threads</strong>`,

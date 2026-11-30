@@ -37,14 +37,10 @@ func (Plugin) ProbeHealth(ctx context.Context, w pluginapi.Workspace, env plugin
 	if !s.usable() {
 		return pluginapi.Health{}
 	}
-	s.awaitFirst(ctx, pluginapi.FactIdentity, pluginapi.FactHealth)
-	var who identityFact
-	if s.load(pluginapi.FactIdentity, &who) && who.Rejected {
-		return pluginapi.Health{Rejected: true}
-	}
+	s.awaitFirst(ctx, pluginapi.FactHealth)
 	var h healthFact
 	s.load(pluginapi.FactHealth, &h)
-	return pluginapi.Health{Missing: h.Missing, NoChannels: h.NoChannels}
+	return pluginapi.Health{Rejected: h.Rejected, Missing: h.Missing, NoChannels: h.NoChannels}
 }
 
 // liveHealth checks the chosen channels' membership with conversations.info

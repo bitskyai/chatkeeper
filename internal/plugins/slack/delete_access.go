@@ -74,7 +74,11 @@ func (Plugin) DeleteAccess(ctx context.Context, w pluginapi.Workspace, env plugi
 	if !s.usable() || !s.wanted(pluginapi.FactAdmin) {
 		return liveDeleteAccess(ctx, w, env, token)
 	}
-	s.awaitFirst(ctx, pluginapi.FactAdmin)
+	s.awaitFirst(ctx, pluginapi.FactAdmin, pluginapi.FactHealth)
+	var health healthFact
+	if s.load(pluginapi.FactHealth, &health); health.UserRejected {
+		return pluginapi.DeleteAccess{Level: "none", Note: "Your token could not be verified.", Fix: "Reinstall the app in this workspace and copy a fresh User OAuth Token."}
+	}
 	var fact adminFact
 	if !s.load(pluginapi.FactAdmin, &fact) {
 		return pluginapi.DeleteAccess{}

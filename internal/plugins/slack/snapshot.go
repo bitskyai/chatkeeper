@@ -35,6 +35,52 @@ var keptFor = map[pluginapi.FactKind]time.Duration{
 	pluginapi.FactHealth:   2 * time.Minute,
 }
 
+// Health is the one kind kept for less than the table's time when that is
+// cheap: a revoked token or a lost channel should show on Home within the
+// minute. One check is two auth.test calls and one conversations.info per
+// channel, so it is kept healthPerChannel for each channel it has to ask
+// about, never less than healthSoonest and never more than keptFor's two
+// minutes: at most ten channel calls a minute, whatever the workspace.
+const (
+	healthSoonest    = 20 * time.Second
+	healthPerChannel = 6 * time.Second
+)
+
+// kept is how long this workspace's record of a kind is served.
+func (s snapshot) kept(kind pluginapi.FactKind) time.Duration {
+	if kind != pluginapi.FactHealth {
+		return keptFor[kind]
+	}
+	channels := 1
+	if !s.ws.AutoChannels {
+		channels = min(len(s.ws.Channels), probeChannelLimit)
+	}
+	return min(max(healthSoonest, time.Duration(channels)*healthPerChannel), keptFor[kind])
+}
+
+// refused remembers, per token, when Slack last refused it outright, so the
+// health record is read again at once instead of when its time is up.
+var refused sync.Map
+
+// tokenRefused notes that Slack refused token just now.
+func tokenRefused(token string) {
+	if token != "" {
+		refused.Store(cooldownKey(token), factsNow())
+	}
+}
+
+// refusedSince reports whether Slack refused one of the tokens after t.
+func (s snapshot) refusedSince(t time.Time) bool {
+	for _, name := range []string{"bot_token", "cleanup_token"} {
+		if token := s.env.Credentials[name]; token != "" {
+			if at, ok := refused.Load(cooldownKey(token)); ok && at.(time.Time).After(t) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 // retryAfter is how long a kind whose refresh failed waits before the
 // background tries again.
 const retryAfter = time.Minute
@@ -112,9 +158,14 @@ type emojiFact struct {
 	Message string             `json:"message,omitempty"`
 }
 
+// healthFact is what can break at any moment: a token Slack stops
+// accepting, a channel the bot is removed from.
 type healthFact struct {
-	Missing    []pluginapi.ChannelStatus `json:"missing,omitempty"`
-	NoChannels bool                      `json:"no_channels,omitempty"`
+	// Rejected: Slack refused the bot token. UserRejected: the user token.
+	Rejected     bool                      `json:"rejected,omitempty"`
+	UserRejected bool                      `json:"user_rejected,omitempty"`
+	Missing      []pluginapi.ChannelStatus `json:"missing,omitempty"`
+	NoChannels   bool                      `json:"no_channels,omitempty"`
 }
 
 // fingerprint names a token without being one.
@@ -196,8 +247,6 @@ func (s snapshot) wanted(kind pluginapi.FactKind) bool {
 	case pluginapi.FactAdmin:
 		t := s.env.Credentials["cleanup_token"]
 		return validToken(t, "xoxp-") || validToken(t, "xoxb-")
-	case pluginapi.FactHealth:
-		return s.ws.AutoChannels || len(s.ws.Channels) > 0
 	}
 	return true
 }
@@ -228,7 +277,10 @@ func (s snapshot) load(kind pluginapi.FactKind, dst any) bool {
 // stale reports whether a kind is past its "kept for" time (or was never read).
 func (s snapshot) stale(kind pluginapi.FactKind) bool {
 	rec, _, ok := s.record(kind)
-	return !ok || rec.FetchedAt.IsZero() || factsNow().Sub(rec.FetchedAt) >= keptFor[kind]
+	if !ok || rec.FetchedAt.IsZero() || factsNow().Sub(rec.FetchedAt) >= s.kept(kind) {
+		return true
+	}
+	return kind == pluginapi.FactHealth && s.refusedSince(rec.FetchedAt)
 }
 
 // unread reports whether a kind was never read and never failed: the only
@@ -447,11 +499,28 @@ func (s snapshot) fetch(ctx context.Context, kind pluginapi.FactKind) (any, erro
 		}
 		return nil, errors.New("custom workspace emoji could not be loaded")
 	case pluginapi.FactHealth:
-		h, e := liveHealth(ctx, s.ws, c)
-		if e != nil {
-			return nil, e
+		out := healthFact{}
+		if _, e := c.Call(ctx, "auth.test", nil); e != nil {
+			var api apiError
+			if errors.As(e, &api) && rejectedCodes[api.code] {
+				return healthFact{Rejected: true}, nil
+			}
+			return nil, errors.New("could not reach Slack to check the connection")
 		}
-		return healthFact{Missing: h.Missing, NoChannels: h.NoChannels}, nil
+		if user := s.env.Credentials["cleanup_token"]; validToken(user, "xoxp-") {
+			var api apiError
+			if _, e := NewClient(user, s.env.HTTP).Call(ctx, "auth.test", nil); errors.As(e, &api) && rejectedCodes[api.code] {
+				out.UserRejected = true
+			}
+		}
+		if s.ws.AutoChannels || len(s.ws.Channels) > 0 {
+			h, e := liveHealth(ctx, s.ws, c)
+			if e != nil {
+				return nil, e
+			}
+			out.Missing, out.NoChannels = h.Missing, h.NoChannels
+		}
+		return out, nil
 	}
 	return nil, errors.New("unknown kind")
 }
