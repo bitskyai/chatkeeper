@@ -147,3 +147,37 @@ func TestServerMoveFromBrowserWithSymlinkedDataRoot(t *testing.T) {
 		t.Fatal("configuration did not switch", got)
 	}
 }
+
+func TestFolderCheckRefusesReadOnlyStagingParent(t *testing.T) {
+	f, _, _ := newRulesFixture(t)
+	parent := t.TempDir()
+	dest := filepath.Join(parent, "Backups")
+	if err := os.Mkdir(dest, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(parent, 0500); err != nil {
+		t.Fatal(err)
+	}
+	defer os.Chmod(parent, 0700)
+	probe, err := os.CreateTemp(dest, "writable-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	probe.Close()
+	os.Remove(probe.Name())
+	before, err := os.ReadFile(f.a.opts.Config)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.a.checkArchiveFolder("fixture", dest); err == nil || !strings.Contains(err.Error(), "parent folder") {
+		t.Fatalf("expected plain parent-folder refusal, got %v", err)
+	}
+	entries, err := os.ReadDir(dest)
+	if err != nil || len(entries) != 0 {
+		t.Fatalf("copy started: %v %v", entries, err)
+	}
+	after, err := os.ReadFile(f.a.opts.Config)
+	if err != nil || string(before) != string(after) {
+		t.Fatal("validation changed settings", err)
+	}
+}

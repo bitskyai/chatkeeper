@@ -414,6 +414,23 @@ func (a *App) checkArchiveFolder(id, dest string) (string, error) {
 	name := probe.Name()
 	_ = probe.Close()
 	_ = os.Remove(name)
+	// The copy stages beside dest, so an existing writable destination is
+	// insufficient when its parent cannot create or replace entries.
+	stagingParent := filepath.Dir(dest)
+	for {
+		if _, err := os.Stat(stagingParent); err == nil {
+			break
+		} else if !os.IsNotExist(err) {
+			return "", errors.New("cannot open the parent folder. Choose another folder")
+		}
+		stagingParent = filepath.Dir(stagingParent)
+	}
+	stagingProbe, err := os.CreateTemp(stagingParent, ".chatkeeper-write-check-")
+	if err != nil {
+		return "", errors.New("cannot write to the parent folder to prepare the move. Choose another folder")
+	}
+	_ = stagingProbe.Close()
+	_ = os.Remove(stagingProbe.Name())
 	available, e := folderFreeBytes(parent)
 	if e != nil {
 		return "", errors.New("could not check the free space in that folder. Choose another folder")
