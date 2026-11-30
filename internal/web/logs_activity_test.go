@@ -140,6 +140,20 @@ func TestActivitySystemEventsInWords(t *testing.T) {
 	}
 }
 
+// An error needs someone only until ChatKeeper has worked again.
+func TestActivityErrorClearsAfterRecovery(t *testing.T) {
+	now := time.Now()
+	failed := core.Activity{At: now.Add(-time.Minute), Kind: "error", Text: "Archive failed for a thread in #general (1700000000.000100): boom"}
+	rows := systemRows("Slack", []core.Activity{failed}, now)
+	if len(rows) != 1 || !rows[0].Problem {
+		t.Fatal("a fresh error needs nobody", rows)
+	}
+	rows = systemRows("Slack", []core.Activity{{At: now, Kind: "archive", Text: "Archived a thread"}, failed}, now)
+	if len(rows) != 1 || rows[0].Problem || rows[0].Check || rows[0].Text == "" {
+		t.Fatal("an error ChatKeeper recovered from still needs someone", rows)
+	}
+}
+
 func TestActivityDownloadRedactsTokens(t *testing.T) {
 	home := t.TempDir()
 	sink, e := logging.Open(home, 100000, 2, &bytes.Buffer{}, slog.LevelInfo)

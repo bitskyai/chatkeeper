@@ -284,11 +284,7 @@ func (a *App) activityFeed(ctx context.Context, running *app.Running, csrf strin
 		}
 		rows = append(rows, a.threadRun(ctx, running, it, row, csrf, now))
 	}
-	for _, ev := range running.Runtime.Activity() {
-		if row, ok := systemEvent(platform, ev, now); ok {
-			rows = append(rows, row)
-		}
-	}
+	rows = append(rows, systemRows(platform, running.Runtime.Activity(), now)...)
 	sort.SliceStable(rows, func(i, j int) bool { return rows[i].When.ISO > rows[j].When.ISO })
 	var need []activityRow
 	seen := map[string]bool{}
@@ -503,6 +499,26 @@ func savedLine(messages, files int) string {
 // deleted the thread.
 func adminOnly(why string) bool {
 	return why == "has messages from other people, which you can't delete" || why == "some messages can't be deleted with your access"
+}
+
+// systemRows turns runtime events, newest first, into feed rows. An error
+// stops needing anyone once ChatKeeper has worked since: a later save,
+// round or connection.
+func systemRows(platform string, events []core.Activity, now time.Time) []activityRow {
+	var rows []activityRow
+	recovered := false
+	for _, ev := range events {
+		if row, ok := systemEvent(platform, ev, now); ok {
+			if row.Problem && recovered {
+				row.Problem, row.Check, row.Why = false, false, ""
+			}
+			rows = append(rows, row)
+		}
+		if ev.Kind == "archive" || ev.Kind == "poll" || ev.Kind == "realtime" && strings.HasPrefix(ev.Text, "Live events connected") {
+			recovered = true
+		}
+	}
+	return rows
 }
 
 var archiveFailed = regexp.MustCompile(`^Archive failed for a thread in (.+?) \([0-9.]+\)`)
