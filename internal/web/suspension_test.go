@@ -85,8 +85,8 @@ func TestSettingsDuringSuspensionPreserveUserChoiceAfterRestart(t *testing.T) {
 				t.Fatal("check did not explain cleanup suspension", report)
 			}
 			page := httptest.NewRecorder()
-			a.dashboard(page, httptest.NewRequest("GET", "/settings/", nil), "csrf", true)
-			if !paused && !strings.Contains(page.Body.String(), "Paused for cleanup") {
+			a.settingsPage(page, httptest.NewRequest("GET", "/settings/", nil), "csrf")
+			if !paused && !strings.Contains(page.Body.String(), "Paused while another task finishes") {
 				t.Fatal("suspension absent from UI")
 			}
 			resume()

@@ -115,7 +115,9 @@ func TestBrowserScheduledDeletes(t *testing.T) {
 	run(has("Scheduled deletes"), has("cleanup API refused; pending retained"), has("1 failed"))
 	var hash string
 	var inView bool
-	run(browserEvaluate(`location.pathname + location.hash`, &hash), browserEvaluate(`(() => { const r = document.getElementById('scheduled-fixture').getBoundingClientRect(); return r.top >= 0 && r.top < window.innerHeight })()`, &inView))
+	// Browser anchor scrolling rounds to device pixels; allow the same
+	// one-pixel tolerance as the overflow check when the header height changes.
+	run(browserEvaluate(`location.pathname + location.hash`, &hash), browserEvaluate(`(() => { const r = document.getElementById('scheduled-fixture').getBoundingClientRect(); return r.top >= -1 && r.top < window.innerHeight })()`, &inView))
 	if hash != "/activity#scheduled-fixture" || !inView {
 		t.Error("See details did not land on the scheduled runs", hash, inView)
 	}
