@@ -11,6 +11,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"unicode"
 )
 
 var patterns = map[string]*regexp.Regexp{"team": regexp.MustCompile(`^T[A-Z0-9]+$`), "channel": regexp.MustCompile(`^[CG][A-Z0-9]+$`), "user": regexp.MustCompile(`^[UW][A-Z0-9]+$`), "file": regexp.MustCompile(`^F[A-Z0-9]+$`), "ts": regexp.MustCompile(`^[0-9]+\.[0-9]{6}$`)}
@@ -745,6 +746,22 @@ func (Hooks) Author(_ context.Context, user pluginapi.Message) (string, error) {
 // known, an unexpected shape and an extraction error all keep the text, on
 // either of those two grounds; a repeat is better than a loss.
 func (Hooks) Text(_ context.Context, m pluginapi.Message, users map[string]pluginapi.Message) (string, error) {
+	out := said(m)
+	out = mentionPattern.ReplaceAllStringFunc(out, func(token string) string {
+		id := mentionPattern.FindStringSubmatch(token)[1]
+		if user := users[id]; user != nil {
+			return "@" + Name(user)
+		}
+		return "@" + id
+	})
+	return out, nil
+}
+
+// said is everything a message says, as Text decides it, still written the
+// way the platform writes text (mentions as references). Text and Show both
+// start from it, so the saved-thread page shows each piece exactly once,
+// like the thread file does.
+func said(m pluginapi.Message) string {
 	_, texts, own, e := extract(m)
 	if text := str(m["text"]); text != "" {
 		// A text that is a piece of the blocks is left out only when every
@@ -762,15 +779,7 @@ func (Hooks) Text(_ context.Context, m pluginapi.Message, users map[string]plugi
 		// Extraction limits affect only this item; preserve any text already found.
 		texts = append(texts, "[unrendered: "+pluginapi.Redact(e.Error())+"]")
 	}
-	out := strings.Join(texts, "\n")
-	out = mentionPattern.ReplaceAllStringFunc(out, func(token string) string {
-		id := mentionPattern.FindStringSubmatch(token)[1]
-		if user := users[id]; user != nil {
-			return "@" + Name(user)
-		}
-		return "@" + id
-	})
-	return out, nil
+	return strings.Join(texts, "\n")
 }
 func (Hooks) Validate(ctx context.Context, v pluginapi.Snapshot) error {
 	m := v.Manifest
@@ -854,7 +863,17 @@ func (Hooks) Validate(ctx context.Context, v pluginapi.Snapshot) error {
 			return pluginapi.ErrInvalid
 		}
 	}
-	if count < 0 || m.Schema == 1 && count != int64(len(v.Messages)-1) || m.Schema == 2 && count > int64(len(v.Messages)-1) || len(v.Blobs) != len(m.Files) {
+	// Saved pictures (see avatars.go) are blobs as well; people with the same
+	// picture share one.
+	pictures := map[string]bool{}
+	for _, a := range m.Avatars {
+		b, ok := v.Blobs[a.Path]
+		if !avatarAuthor.MatchString(a.User) || a.Path != "avatars/"+a.SHA256+".img" || !ok || b.SHA256 != a.SHA256 {
+			return invalid("a saved picture is malformed")
+		}
+		pictures[a.Path] = true
+	}
+	if count < 0 || m.Schema == 1 && count != int64(len(v.Messages)-1) || m.Schema == 2 && count > int64(len(v.Messages)-1) || len(v.Blobs) != len(m.Files)+len(pictures) {
 		return invalid("reply count %d does not match %d stored messages", count, len(v.Messages))
 	}
 	seen = map[string]bool{}
@@ -901,4 +920,326 @@ func Event(raw pluginapi.Message) pluginapi.Event {
 		return pluginapi.Event{}
 	}
 	return pluginapi.Event{Channel: channel, RootTS: ts, Kind: typ}
+}
+
+// The saved-thread page shows a message the way Slack does. Show hands it the
+// message in plain pieces; the page decides how each piece looks. These types
+// are aliases of unnamed structs so the host can declare the very same shape
+// without importing this package.
+
+// Span is one run of formatted text. Kind is "text", "link" (URL holds an
+// http, https or mailto address), "mention", "channel" (URL holds the
+// channel's id when Text is empty, so the host can name it), "emoji", "code"
+// (inline), "pre" (a code block) or "break" (a new line). Quote marks a line
+// of a quote.
+type Span = struct {
+	Kind, Text, URL             string
+	Bold, Italic, Strike, Quote bool
+}
+
+// ShownFile is a file a message carries. Image marks a picture the page may
+// show inline once it has checked the saved bytes.
+type ShownFile = struct {
+	ID, Name string
+	Image    bool
+	Size     int64
+}
+
+// ShownReaction is one reaction pill. Match lists the names a workflow's
+// trigger may use for it; Who names the people known to the saved thread.
+type ShownReaction = struct {
+	Name, Glyph string
+	Match, Who  []string
+	Count       int
+}
+
+// Shown is a message ready to display. Person is the key of the author's
+// saved picture (see avatars.go); App marks an app or bot.
+type Shown = struct {
+	Author, Person string
+	App, Edited    bool
+	Spans          []Span
+	Files          []ShownFile
+	Reactions      []ShownReaction
+}
+
+// Show describes a message for the saved-thread page. Its text is exactly
+// what Text shows (see said), so a message never shows a piece twice.
+func (Hooks) Show(ctx context.Context, m pluginapi.Message, users map[string]pluginapi.Message) (Shown, error) {
+	if e := ctx.Err(); e != nil {
+		return Shown{}, e
+	}
+	var v Shown
+	uid := str(m["user"])
+	author := m
+	if uid != "" && users[uid] != nil {
+		author = users[uid]
+	}
+	v.Author = Name(author)
+	// The same key avatarSource saves the picture under.
+	if avatarAuthor.MatchString(uid) {
+		v.Person = uid
+	} else if uid == "" && avatarAuthor.MatchString(str(m["bot_id"])) {
+		v.Person = str(m["bot_id"])
+	}
+	isBot, _ := author["is_bot"].(bool)
+	v.App = isBot || str(m["bot_id"]) != "" && uid == "" || str(m["subtype"]) == "bot_message"
+	_, v.Edited = m["edited"].(map[string]any)
+	v.Spans = formatted(said(m), users)
+	files, _, _ := Content(m)
+	for _, f := range files {
+		fid := str(f["id"])
+		if !id(fid, "file") {
+			continue
+		}
+		size, _ := integer(f["size"])
+		name := label(str(f["name"]))
+		if name == "" {
+			name = label(str(f["title"]))
+		}
+		switch str(f["mimetype"]) {
+		case "image/png", "image/jpeg", "image/gif", "image/webp":
+			v.Files = append(v.Files, ShownFile{ID: fid, Name: name, Image: true, Size: size})
+		default:
+			v.Files = append(v.Files, ShownFile{ID: fid, Name: name, Size: size})
+		}
+	}
+	reactions, _ := m["reactions"].([]any)
+	for _, raw := range reactions {
+		r, _ := raw.(map[string]any)
+		name := str(r["name"])
+		if !reactionPattern.MatchString(name) {
+			continue
+		}
+		count, _ := integer(r["count"])
+		who := []string{}
+		people, _ := r["users"].([]any)
+		for _, p := range people {
+			if u := users[str(p)]; u != nil {
+				who = append(who, Name(u))
+			}
+		}
+		if count < int64(len(people)) {
+			count = int64(len(people))
+		}
+		v.Reactions = append(v.Reactions, ShownReaction{Name: name, Glyph: Glyph(name), Match: []string{name, baseReaction(name)}, Who: who, Count: int(count)})
+	}
+	return v, nil
+}
+
+// formatted reads Slack's own text formatting into spans: code blocks, quotes,
+// bold, italic, strike, inline code, links, mentions, channels and emoji.
+// Everything else stays text, entities unescaped. A malformed marker is shown
+// as it was written.
+func formatted(text string, users map[string]pluginapi.Message) []Span {
+	// The private-use characters stand in for atoms below; a message's own
+	// are shown as the replacement character.
+	text = strings.Map(func(r rune) rune {
+		if r >= atomBase && r < atomBase+maxAtoms {
+			return '�'
+		}
+		return r
+	}, text)
+	var out []Span
+	for {
+		i := strings.Index(text, "```")
+		j := -1
+		if i >= 0 {
+			j = strings.Index(text[i+3:], "```")
+		}
+		if j < 0 {
+			return lines(out, text, users)
+		}
+		out = lines(out, strings.TrimSuffix(text[:i], "\n"), users)
+		code := text[i+3 : i+3+j]
+		code = strings.TrimSuffix(strings.TrimPrefix(code, "\n"), "\n")
+		out = append(out, Span{Kind: "pre", Text: unescape.Replace(code)})
+		text = strings.TrimPrefix(text[i+3+j+3:], "\n")
+		if text == "" {
+			return out
+		}
+	}
+}
+
+const atomBase, maxAtoms = '', 6000
+
+var atomPattern = regexp.MustCompile("<[^<>\n]+>|`[^`\n]+`|:[a-z0-9_+'-]+:(?::skin-tone-[2-6]:)?")
+
+// lines reads text outside code blocks, one line at a time.
+func lines(out []Span, text string, users map[string]pluginapi.Message) []Span {
+	if text == "" {
+		return out
+	}
+	all := false
+	for k, line := range strings.Split(text, "\n") {
+		if k > 0 {
+			out = append(out, Span{Kind: "break"})
+		}
+		quote := all
+		if rest, ok := strings.CutPrefix(line, "&gt;&gt;&gt;"); ok && !all {
+			// Three marks quote the rest of the message.
+			all, quote, line = true, true, strings.TrimPrefix(rest, " ")
+		} else if rest, ok := strings.CutPrefix(line, "&gt;"); ok && !all {
+			quote, line = true, strings.TrimPrefix(rest, " ")
+		}
+		var atoms []Span
+		line = atomPattern.ReplaceAllStringFunc(line, func(token string) string {
+			if len(atoms) >= maxAtoms {
+				return token
+			}
+			a := atom(token, users)
+			if a.Kind == "text" && a.Text == unescape.Replace(token) {
+				// Shown as written: it stays part of the words around it.
+				return token
+			}
+			atoms = append(atoms, a)
+			return string(atomBase + rune(len(atoms)-1))
+		})
+		start := len(out)
+		out = styled([]rune(line), Span{Kind: "text"}, atoms, out)
+		if quote {
+			if start == len(out) {
+				out = append(out, Span{Kind: "text"})
+			}
+			for i := start; i < len(out); i++ {
+				out[i].Quote = true
+			}
+		}
+	}
+	return out
+}
+
+// atom reads one marked-up token: a reference in angle brackets, inline code
+// or an emoji name.
+func atom(token string, users map[string]pluginapi.Message) Span {
+	switch {
+	case strings.HasPrefix(token, "`"):
+		return Span{Kind: "code", Text: unescape.Replace(token[1 : len(token)-1])}
+	case strings.HasPrefix(token, ":"):
+		name := strings.Trim(token, ":")
+		if g := Glyph(name); g != "" {
+			if tone := strings.Index(name, "::skin-tone-"); tone > 0 {
+				if t := skinGlyph[name[tone+len("::skin-tone-"):]]; t != "" {
+					g += t
+				}
+			}
+			return Span{Kind: "emoji", Text: g}
+		}
+		if strings.ContainsAny(name, "abcdefghijklmnopqrstuvwxyz") && !strings.Contains(name, "::") {
+			// A custom emoji: its picture is never loaded, so its name shows.
+			return Span{Kind: "emoji", Text: token}
+		}
+		return Span{Kind: "text", Text: token}
+	}
+	inner := token[1 : len(token)-1]
+	ref, shown, labelled := strings.Cut(inner, "|")
+	shown = unescape.Replace(shown)
+	switch {
+	case strings.HasPrefix(ref, "@"):
+		if user := users[ref[1:]]; user != nil {
+			return Span{Kind: "mention", Text: "@" + Name(user)}
+		}
+		if labelled && shown != "" {
+			return Span{Kind: "mention", Text: "@" + strings.TrimPrefix(shown, "@")}
+		}
+		return Span{Kind: "mention", Text: "@someone"}
+	case strings.HasPrefix(ref, "#"):
+		if labelled && shown != "" {
+			return Span{Kind: "channel", Text: "#" + strings.TrimPrefix(shown, "#")}
+		}
+		if id(ref[1:], "channel") {
+			return Span{Kind: "channel", URL: ref[1:]}
+		}
+		return Span{Kind: "channel", Text: "#channel"}
+	case strings.HasPrefix(ref, "!"):
+		word := ref[1:]
+		switch {
+		case word == "here" || word == "channel" || word == "everyone":
+			return Span{Kind: "mention", Text: "@" + word}
+		case strings.HasPrefix(word, "subteam^"):
+			if labelled && shown != "" {
+				return Span{Kind: "mention", Text: "@" + strings.TrimPrefix(shown, "@")}
+			}
+			return Span{Kind: "mention", Text: "@group"}
+		case labelled && shown != "":
+			return Span{Kind: "text", Text: shown}
+		}
+		word, _, _ = strings.Cut(word, "^")
+		return Span{Kind: "text", Text: word}
+	}
+	address := unescape.Replace(ref)
+	if u, e := url.Parse(address); e == nil && (u.Scheme == "https" || u.Scheme == "http" || u.Scheme == "mailto") && u.User == nil {
+		if !labelled || shown == "" {
+			shown = strings.TrimPrefix(address, "mailto:")
+		}
+		return Span{Kind: "link", Text: shown, URL: address}
+	}
+	if labelled && shown != "" && strings.Contains(ref, ":") {
+		// Another kind of address (an app link, a phone number): its label.
+		return Span{Kind: "text", Text: shown}
+	}
+	// Not a reference at all: shown as it was written.
+	return Span{Kind: "text", Text: unescape.Replace(token)}
+}
+
+// skinGlyph is the Unicode modifier for Slack's skin tones 2 to 6.
+var skinGlyph = map[string]string{"2": "\U0001F3FB", "3": "\U0001F3FC", "4": "\U0001F3FD", "5": "\U0001F3FE", "6": "\U0001F3FF"}
+
+// styled reads *bold*, _italic_ and ~strike~ in one line. A marker opens
+// only at the start of a word and closes only at the end of one, as in
+// Slack, so snake_case and 2*3*4 stay as written.
+func styled(rs []rune, style Span, atoms []Span, out []Span) []Span {
+	var text []rune
+	flush := func() {
+		if len(text) > 0 {
+			s := style
+			s.Kind, s.Text = "text", unescape.Replace(string(text))
+			out = append(out, s)
+			text = nil
+		}
+	}
+	for i := 0; i < len(rs); i++ {
+		r := rs[i]
+		if r >= atomBase && r < atomBase+maxAtoms && int(r-atomBase) < len(atoms) {
+			flush()
+			a := atoms[r-atomBase]
+			a.Bold, a.Italic, a.Strike = style.Bold, style.Italic, style.Strike
+			out = append(out, a)
+			continue
+		}
+		if (r == '*' || r == '_' || r == '~') && i+1 < len(rs) && !unicode.IsSpace(rs[i+1]) && rs[i+1] != r && (i == 0 || !wordRune(rs[i-1])) {
+			if j := closing(rs, i); j > 0 {
+				flush()
+				inner := style
+				switch r {
+				case '*':
+					inner.Bold = true
+				case '_':
+					inner.Italic = true
+				default:
+					inner.Strike = true
+				}
+				out = styled(rs[i+1:j], inner, atoms, out)
+				i = j
+				continue
+			}
+		}
+		text = append(text, r)
+	}
+	flush()
+	return out
+}
+
+// closing finds the marker that closes the one at i, or -1.
+func closing(rs []rune, i int) int {
+	for j := i + 2; j < len(rs); j++ {
+		if rs[j] == rs[i] && !unicode.IsSpace(rs[j-1]) && (j == len(rs)-1 || !wordRune(rs[j+1])) {
+			return j
+		}
+	}
+	return -1
+}
+
+func wordRune(r rune) bool {
+	return unicode.IsLetter(r) || unicode.IsDigit(r) || r >= atomBase && r < atomBase+maxAtoms
 }

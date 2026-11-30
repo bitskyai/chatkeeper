@@ -2,6 +2,66 @@
 
 package main
 
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"regexp"
+	"strings"
+)
+
+// Saved threads is rebuilt by its pull request (v2 PR 6), so its page is held
+// to the redesign's words.
+func init() { rebuiltPages["/threads"] = true }
+
 // tasksThreads registers T17 (Saved threads).
-// Pages this area rebuilt are added to rebuiltPages in an init here.
-func (h *harness) tasksThreads() {}
+func (h *harness) tasksThreads() {
+	// T17: from the viewer alone, say who replied second in the thread saved
+	// last and which reactions it shows. The agent opens Saved threads from
+	// the navigation and the thread from its row, and reads the thread the
+	// way it reads the platform: one message after another.
+	h.task("T17", func() (string, error) {
+		ref := h.lastDeleted
+		if len(ref) < 3 {
+			return h.unavailable("a saved thread with two replies")
+		}
+		if e := h.homePage(); e != nil {
+			return "", e
+		}
+		if e := h.click("link", "Saved threads"); e != nil {
+			return "", e
+		}
+		if e := h.click("link", "Open thread: "+ref[0].Text); e != nil {
+			return h.unavailable("the saved thread's row")
+		}
+		var raw string
+		// Each message is an article in reading order: its author is the
+		// first line, its words follow.
+		if e := h.eval(`JSON.stringify([...document.querySelectorAll('article')].filter(e=>e.getClientRects().length).map(e=>e.innerText))`, &raw); e != nil {
+			return "", errors.New("thread inspection failed")
+		}
+		var messages []string
+		if json.Unmarshal([]byte(raw), &messages) != nil || len(messages) < 3 {
+			return "", errors.New("saved thread does not read as messages")
+		}
+		second := messages[2]
+		if !strings.Contains(second, ref[2].Text) {
+			return "", errors.New("the second reply is not where a reader looks for it")
+		}
+		author := strings.TrimSpace(strings.SplitN(second, "\n", 2)[0])
+		author = strings.TrimSpace(regexp.MustCompile(`\s*(APP\s*)?\d{1,2}:\d\d\s*[AP]M.*$`).ReplaceAllString(author, ""))
+		if author == "" || regexp.MustCompile(`^[UWB][A-Z0-9]{6,}$`).MatchString(author) {
+			return "", errors.New("the second reply has no readable author")
+		}
+		// A reaction pill reads as its emoji and its count.
+		pills := regexp.MustCompile(`(\p{So}[\x{FE0F}\x{200D}\p{So}\p{Sk}]*|:[a-z0-9_+'-]+:)\s*(\d+)`).FindAllStringSubmatch(messages[0]+"\n"+second, -1)
+		if len(pills) == 0 {
+			return "", errors.New("no reaction pill on the saved thread")
+		}
+		var shown []string
+		for _, p := range pills {
+			shown = append(shown, p[1]+" "+p[2])
+		}
+		return fmt.Sprintf("second reply by %s; reactions %s", author, strings.Join(shown, ", ")), nil
+	})
+}
