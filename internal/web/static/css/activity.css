@@ -16,7 +16,7 @@
 .feed .day { font-size: .85rem; text-transform: uppercase; letter-spacing: .04em; opacity: .7; margin: 1.1rem 0 .35rem; }
 .feed .run { border-left: 3px solid transparent; padding: .3rem .2rem .3rem .6rem; }
 .feed .run.problem-run { border-left-color: #c98a1b; }
-.feed .run > summary { cursor: pointer; display: flex; flex-wrap: wrap; justify-content: space-between; gap: .25rem .75rem; }
+.feed .run > summary { color: var(--text); cursor: pointer; display: flex; flex-wrap: wrap; justify-content: space-between; gap: .25rem .75rem; }
 .feed .run-head { overflow-wrap: anywhere; }
 .feed .thread-title { font-weight: 600; }
 .feed .run-chips { font-size: .85rem; }
