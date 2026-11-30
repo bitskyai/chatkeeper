@@ -99,10 +99,22 @@ func factsNow() time.Time {
 }
 
 // SetClock replaces the clock the snapshot and the slow-down state read,
-// for tests that move time. restore puts the real one back.
+// for tests that move time. restore puts the previous one back. A wait
+// measured on one clock means nothing on another, so every slow-down and
+// refusal remembered so far is forgotten, both times.
 func SetClock(clock func() time.Time) (restore func()) {
 	old := factsClock.Swap(&clock)
-	return func() { factsClock.Store(old) }
+	forgetWaits()
+	return func() {
+		factsClock.Store(old)
+		forgetWaits()
+	}
+}
+
+func forgetWaits() {
+	for _, m := range []*sync.Map{&cooldowns, &slowdowns, &refused} {
+		m.Range(func(k, _ any) bool { m.Delete(k); return true })
+	}
 }
 
 // Every record is the envelope {"for":"<fingerprint>","v":<content>}: for

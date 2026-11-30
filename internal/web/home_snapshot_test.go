@@ -1,3 +1,5 @@
+//go:build !noslack && !windows
+
 package web
 
 import (
@@ -7,6 +9,7 @@ import (
 	"net/url"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -22,9 +25,7 @@ type pageClock struct {
 }
 
 func newPageClock(t *testing.T) *pageClock {
-	// It starts in the past, so that a slow-down a test leaves behind is
-	// long over for the tests after it, which run on the real clock.
-	c := &pageClock{t: time.Now().Add(-2 * time.Hour)}
+	c := &pageClock{t: time.Now()}
 	t.Cleanup(slack.SetClock(c.Now))
 	old := hostNow
 	hostNow = c.Now
@@ -36,6 +37,56 @@ func (c *pageClock) Advance(d time.Duration) {
 	c.mu.Lock()
 	c.t = c.t.Add(d)
 	c.mu.Unlock()
+}
+
+// homeFake is what a Home test changes about the fake while the app runs.
+// The answers are installed before the app starts and read these switches,
+// so no test replaces a handler under a running app.
+type homeFake struct {
+	// plan is what team.billing.info answers with.
+	plan atomic.Value
+	// admin: the owner of the user token is an admin.
+	admin atomic.Bool
+	// slow, when not zero, makes the member list answer "slow down" with
+	// that many seconds to wait.
+	slow atomic.Int32
+}
+
+// newHomeFixture is newRulesFixture with a fake the test can change.
+func newHomeFixture(t *testing.T) (*builtinFixture, func(method, path string, v url.Values) *http.Response, *homeFake) {
+	fake := &homeFake{}
+	fake.plan.Store(`{"ok":true}`)
+	f := newBuiltinFixtureWith(t, simpleWorkflow, func(f *builtinFixture) {
+		f.trigger, f.cleanup = simpleTrigger, simpleCleanup
+		ownerToken(t, f)
+		f.fake.Overrides["team.billing.info"] = func(w http.ResponseWriter, r *http.Request) { fmt.Fprint(w, fake.plan.Load().(string)) }
+		f.fake.Overrides["users.info"] = func(w http.ResponseWriter, r *http.Request) {
+			fmt.Fprintf(w, `{"ok":true,"user":{"id":%q,"name":"owner","is_admin":%t}}`, r.URL.Query().Get("user"), fake.admin.Load())
+		}
+		f.fake.Overrides["users.list"] = func(w http.ResponseWriter, r *http.Request) {
+			if wait := fake.slow.Load(); wait > 0 {
+				w.Header().Set("Retry-After", fmt.Sprint(wait))
+				w.WriteHeader(429)
+				return
+			}
+			fmt.Fprint(w, `{"ok":true,"members":[{"id":"UOWNER","profile":{"display_name":"Fixture owner"}}]}`)
+		}
+	})
+	send := f.session()
+	w := send("GET", "/workflow?workspace=fixture", nil)
+	if w.Code != 200 {
+		t.Fatal(w.Code, w.Body.String())
+	}
+	csrf := csrfOf(t, w.Body.String())
+	return f, func(method, path string, v url.Values) *http.Response {
+		if v == nil {
+			v = url.Values{}
+		}
+		if method == "POST" {
+			v.Set("csrf", csrf)
+		}
+		return send(method, path, v).Result()
+	}, fake
 }
 
 // largeWorkspace is the acceptance workspace on the fake: 450 members on 3
@@ -103,8 +154,8 @@ func TestOpenPagesNeverCallThePlatform(t *testing.T) {
 	probeEvery = 0
 	t.Cleanup(func() { probeEvery = old })
 	totals := map[int]map[string]int{}
+	clock := newPageClock(t)
 	for _, tabs := range []int{1, 2, 10} {
-		clock := newPageClock(t)
 		f := newBuiltinFixtureWith(t, simpleWorkflow, func(f *builtinFixture) {
 			f.trigger, f.cleanup = simpleTrigger, simpleCleanup
 			ownerToken(t, f)
@@ -162,17 +213,14 @@ func TestOpenPagesNeverCallThePlatform(t *testing.T) {
 // and how long that is, changes the status word, and goes away by itself.
 func TestHomeShowsTheSlowDownAndClearsIt(t *testing.T) {
 	clock := newPageClock(t)
-	f, do, csrf := newRulesFixture(t)
+	f, do, fake := newHomeFixture(t)
 	f.settle(t)
 	if page := body(t, do("GET", "/", nil)); strings.Contains(page, "slow down") || !strings.Contains(page, "Working · instant") {
 		t.Fatalf("slowed down before anything happened: %s", visible(page))
 	}
-	f.fake.Overrides["users.list"] = func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Retry-After", "40")
-		w.WriteHeader(429)
-	}
+	fake.slow.Store(40)
 	started := time.Now()
-	r := do("POST", "/api/facts/refresh", url.Values{"workspace": {"fixture"}, "kind": {"people"}, "csrf": {csrf}})
+	r := do("POST", "/api/facts/refresh", url.Values{"workspace": {"fixture"}, "kind": {"people"}})
 	if r.StatusCode != 502 || time.Since(started) > 5*time.Second {
 		t.Fatalf("a refresh during a slow-down: %d after %v", r.StatusCode, time.Since(started))
 	}
@@ -313,11 +361,9 @@ func TestCapabilityPartials(t *testing.T) {
 // On a Free workspace Home answers "why can't I use the automation steps?"
 // under "What works": the sentence from the plugin and where to go instead.
 func TestHomeSaysWhatWorksOnAFreePlan(t *testing.T) {
-	f, do, _ := newRulesFixture(t)
-	f.fake.Overrides["team.billing.info"] = func(w http.ResponseWriter, r *http.Request) { fmt.Fprint(w, `{"ok":true,"plan":"free"}`) }
-	f.fake.Overrides["users.info"] = func(w http.ResponseWriter, r *http.Request) {
-		fmt.Fprint(w, `{"ok":true,"user":{"id":"UOWNER","name":"owner","is_admin":true}}`)
-	}
+	f, do, fake := newHomeFixture(t)
+	fake.plan.Store(`{"ok":true,"plan":"free"}`)
+	fake.admin.Store(true)
 	f.a.forgetDirectory("fixture")
 	body(t, do("GET", "/workflow?workspace=fixture", nil))
 	f.settle(t)
@@ -349,10 +395,7 @@ func TestHomeSaysWhatWorksOnAFreePlan(t *testing.T) {
 
 // Home's problems use the plugin's sentences, with the same one fix.
 func TestHomeProblemsUseTheCapabilitySentences(t *testing.T) {
-	f, do, _ := newRulesFixture(t)
-	f.fake.Overrides["users.info"] = func(w http.ResponseWriter, r *http.Request) {
-		fmt.Fprint(w, `{"ok":true,"user":{"id":"UOWNER","name":"owner"}}`)
-	}
+	f, do, _ := newHomeFixture(t)
 	ws := f.a.running("fixture").Entry.Workspace
 	if !deleteOn(ws) {
 		t.Fatal("the fixture does not delete")

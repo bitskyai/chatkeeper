@@ -4,8 +4,6 @@ package web
 
 import (
 	"context"
-	"fmt"
-	"net/http"
 	"net/http/httptest"
 	"net/url"
 	"os"
@@ -26,8 +24,8 @@ func TestBrowserHome(t *testing.T) {
 	if os.Getenv("CHATKEEPER_E2E") != "1" {
 		t.Skip("set CHATKEEPER_E2E=1 to run headless Chrome")
 	}
-	f, do, _ := newRulesFixture(t)
-	f.fake.Overrides["team.billing.info"] = func(w http.ResponseWriter, r *http.Request) { fmt.Fprint(w, `{"ok":true,"plan":"free"}`) }
+	f, do, fake := newHomeFixture(t)
+	fake.plan.Store(`{"ok":true,"plan":"free"}`)
 	f.a.forgetDirectory("fixture")
 	server := httptest.NewServer(f.a)
 	defer server.Close()
@@ -94,10 +92,7 @@ func TestBrowserHome(t *testing.T) {
 	}
 
 	// A slow-down: one calm line with the time, then nothing.
-	f.fake.Overrides["users.list"] = func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Retry-After", "12")
-		w.WriteHeader(429)
-	}
+	fake.slow.Store(12)
 	if r := do("POST", "/api/facts/refresh", url.Values{"workspace": {"fixture"}, "kind": {"people"}}); r.StatusCode != 502 {
 		t.Fatalf("refresh during a slow-down: %d", r.StatusCode)
 	}
