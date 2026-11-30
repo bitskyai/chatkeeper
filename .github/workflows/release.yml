@@ -14,7 +14,23 @@ jobs:
       contents: write
       id-token: write
       attestations: write
+      actions: read
     steps:
+      # The release gate. Nothing is published unless the usability
+      # acceptance ("Run workflow" on this file: every task, strict, against
+      # the synthetic API) has passed for exactly this commit. It runs before
+      # the tag, not here, so a tag is never waiting on it. The live lines of
+      # the gate (docs/launch-checklist.md, "v2 release gate") are confirmed
+      # by the maintainer who approves the release environment.
+      - name: Release gate (usability acceptance passed for this commit)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          passed=$(gh run list --repo "$GITHUB_REPOSITORY" --workflow release.yml --event workflow_dispatch --commit "$GITHUB_SHA" --status success --json databaseId --jq length)
+          if [ "${passed:-0}" -lt 1 ]; then
+            echo "::error::No passing usability acceptance for $GITHUB_SHA. Run Actions > Release > Run workflow on this commit, then re-run this job."
+            exit 1
+          fi
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
@@ -151,11 +167,13 @@ jobs:
           PY
           python scripts/smoke-release.py "smoke/$BINARY"
 
+  # "Run workflow" runs the gate for a commit; the release job of a tag on
+  # that commit looks for its success.
   usability:
     name: Usability acceptance gate
     if: github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    timeout-minutes: 100
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:

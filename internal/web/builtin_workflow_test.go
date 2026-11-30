@@ -422,7 +422,7 @@ func TestBuiltinEnableDeleteSkipsExisting(t *testing.T) {
 	send := f.session()
 	page := send("GET", "/settings/integrations?workspace=fixture", nil)
 	body := page.Body.String()
-	for _, want := range []string{"Integrations", "Run workflow steps", `href="/workflow?workspace=fixture"`} {
+	for _, want := range []string{"Integrations", "Workflow Builder", `href="/workflow?workspace=fixture"`} {
 		if !strings.Contains(body, want) {
 			t.Fatal("settings page missing", want)
 		}

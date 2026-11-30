@@ -66,7 +66,7 @@ func TestBrowserBuiltinWorkflow(t *testing.T) {
 			for _, surface := range []struct{ path, title, control string }{
 				{"/workflow", "Workflow", "Starts when"},
 				{"/settings/advanced", "Advanced", "Move archive"},
-				{"/settings/integrations", "Integrations", "Run workflow steps"},
+				{"/settings/integrations", "Integrations", "Workflow Builder"},
 			} {
 				run(chromedp.Navigate(server.URL+surface.path+"?workspace=fixture"), has(surface.title), has(surface.control))
 				var overflow bool

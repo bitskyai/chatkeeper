@@ -2,7 +2,7 @@
 
 <!-- Generated from internal/plugins/slack/guide.go by TestSetupHelpDoc; do not edit. -->
 
-The three setup screens are **Connect Slack**, **Your rule**, and **Try it**. Your rule is a sentence describing who can react, the channels, the archive and deletion after **one minute**. Archive, thread file, 📥 notification and Delete start on. Turn Delete off on Your rule or Rules; turn thread files and notifications off under Rules > More options. Move archive lives under Settings > Advanced; Workflow Builder steps live under Settings > Integrations. Existing YAML schedules remain supported and can be stopped from Rules.
+The three setup screens are **Connect Slack**, **Your rule**, and **Try it**. Your rule is a sentence describing who can react, the channels, where the thread is saved and deletion after **one minute**. Save, thread file, 📥 mark and Delete start on. Choose Save only on Your rule, or turn Delete off later on the Workflow page, where every step has its own switch. The folder is changed on Settings, under Folder; Workflow Builder steps are the Slack Workflow Builder card on Settings (see [slack-workflow-steps.md](slack-workflow-steps.md)). Existing YAML schedules remain supported and can be stopped from Workflow.
 
 The setup wizard shows the same content: the permission summary on its first step and in Settings, and each topic below behind a **?** next to the matching button or field.
 
@@ -65,7 +65,7 @@ Optional. The built-in workflow can add an emoji to an archived message. Include
 
 ### Workflow steps (Optional)
 
-Optional. Adds ChatKeeper steps to Slack Workflow Builder (paid plans). Turn it on in Settings > Integrations and replace the app manifest with the one shown there.
+Optional. Adds ChatKeeper steps to Slack Workflow Builder (paid plans). The Slack Workflow Builder card on Settings shows the lines to add to your app and says when the steps are ready.
 
 | Permission | Where | Why |
 | --- | --- | --- |
@@ -91,8 +91,8 @@ Optional cleanup. Needs a User OAuth Token (xoxp-) from a workspace admin or own
 
 ### Create the Slack app from the manifest
 
-1. Click **Create ChatKeeper in Slack** here. A Slack tab opens. If Slack asks you to sign in, sign in to the workspace you want to archive, then click the button here again.
-2. If Slack shows **Create from a manifest** with ChatKeeper's manifest already in the editor, go to the next step. If it shows **Create new app** instead, click **Paste a manifest**, then **Continue**; click **YAML** above the editor, select everything in it and paste the manifest you copy from this page (**App manifest (YAML)**).
+1. Click **Create Slack app** here. A Slack tab opens. If Slack asks you to sign in, sign in to the workspace you want to archive, then click the button here again.
+2. If Slack shows **Create from a manifest** with ChatKeeper's manifest already in the editor, go to the next step. If it shows **Create new app** instead, click **Paste a manifest**, then **Continue**; click **YAML** above the editor, select everything in it and paste the manifest you copy from this page (**App manifest (YAML)**, under **Having trouble?**).
 3. Under **Workspace**, open **Select a workspace** and choose your workspace.
 4. Click **Next**. Slack shows a summary of the permissions (step 2 of 2).
 5. Click **Create**. Slack opens your new app's **Basic Information** page. Keep that tab open for the next steps.
@@ -112,7 +112,7 @@ Common mistakes:
 1. In your app's settings, click **Install App** in the left menu (under **Settings**). The page is called **Installed App Settings**.
 2. Click the green **Install to** &lt;your workspace> button. If the app is already installed, the button says **Reinstall to** &lt;your workspace>; click it after changing scopes.
 3. Slack shows what the app may do. Click **Allow**.
-4. Open **OAuth & Permissions**. One install gives both **User OAuth Token** and **Bot User OAuth Token** under **OAuth Tokens**. Paste either or both into ChatKeeper’s single box.
+4. Open **OAuth & Permissions**. One install gives both **User OAuth Token** and **Bot User OAuth Token** under **OAuth Tokens**. Click **Copy** next to each and paste it into ChatKeeper. Any field takes any token.
 
 Common mistakes:
 
@@ -126,11 +126,11 @@ Common mistakes:
 1. Open **Install App** (or **OAuth & Permissions**) in the left menu of your app's settings.
 2. Find **OAuth Tokens** and the field labelled **Bot User OAuth Token**. It starts with xoxb-; the User OAuth Token above it starts with xoxp-.
 3. Click **Copy** next to it. The token starts with **xoxb-**.
-4. Come back to **Connect Slack** and paste it into the single token box. It checks automatically; you can paste both tokens together.
+4. Come back to ChatKeeper and paste it. It is checked as soon as you paste; a token pasted in the wrong field moves to the right one.
 
 Common mistakes:
 
-- The single box also accepts the **User OAuth Token** (xoxp-). Do not paste the Client Secret or Signing Secret.
+- Do not paste the Client Secret or Signing Secret from **Basic Information**: they are not tokens.
 - No tokens shown: the app is not installed yet. Click **Install to** &lt;your workspace> first.
 
 ![The Bot User OAuth Token field and its Copy button highlighted on Slack's Installed App Settings page, below the User OAuth Token.](../internal/plugins/slack/help/copy_bot_token.png)
@@ -170,7 +170,7 @@ Common mistakes:
 1. After reinstalling with User Token Scopes, open **OAuth & Permissions** (or **Install App**).
 2. Under **OAuth Tokens** there are now two tokens. Use the top one, labelled **User OAuth Token**.
 3. Click **Copy** next to **User OAuth Token**. It starts with **xoxp-**.
-4. On **Connect Slack**, paste it into the single token box; it checks automatically. To replace access later, reconnect from Settings.
+4. Paste it into ChatKeeper; it is checked as soon as you paste. To replace it later, use Settings.
 
 Common mistakes:
 
@@ -186,7 +186,7 @@ Common mistakes:
 3. In **Generate an app-level token**, type chatkeeper into **Token Name**.
 4. Click **Add Scope** and choose **connections:write**. It is the only scope needed.
 5. Click **Generate**. Click **Copy** next to the token (it starts with **xapp-**), then **Done**.
-6. Paste it here into **App-Level Token (xapp-)** and click **Test connection**.
+6. Paste it into ChatKeeper under **App-Level Token**. It is checked as soon as you paste.
 
 Common mistakes:
 
@@ -212,6 +212,47 @@ Common mistakes:
 ![Slack's Socket Mode page with the Enable Socket Mode switch (on, green) highlighted.](../internal/plugins/slack/help/socket_mode.png)
 
 ![Slack's Event Subscriptions page: Subscribe to bot events lists reaction_added, reaction_removed, message.channels and message.groups.](../internal/plugins/slack/help/event_subscriptions.png)
+
+### Where is the User OAuth Token?
+
+1. In Slack's settings for the ChatKeeper app, click **OAuth & Permissions** in the left menu.
+2. Under **OAuth Tokens**, find **User OAuth Token**. It is the first one and starts with xoxp-.
+3. Click **Copy** next to it, come back and paste.
+
+Common mistakes:
+
+- No tokens shown: the app is not installed yet. Click **Install to** &lt;your workspace>, then **Allow**.
+- It deletes as you. Slack only lets admins and owners delete other people's messages.
+
+![The User OAuth Token field (xoxp-) highlighted above the Bot User OAuth Token (xoxb-) on Slack's Installed App Settings page.](../internal/plugins/slack/help/copy_user_token.png)
+
+### Where is the Bot User OAuth Token?
+
+1. In Slack's settings for the ChatKeeper app, click **OAuth & Permissions** in the left menu.
+2. Under **OAuth Tokens**, find **Bot User OAuth Token**. It is the second one and starts with xoxb-.
+3. Click **Copy** next to it, come back and paste.
+
+Common mistakes:
+
+- No tokens shown: the app is not installed yet. Click **Install to** &lt;your workspace>, then **Allow**.
+- The Client Secret and Signing Secret on **Basic Information** are not tokens.
+
+![The Bot User OAuth Token field and its Copy button highlighted on Slack's Installed App Settings page, below the User OAuth Token.](../internal/plugins/slack/help/copy_bot_token.png)
+
+### Where is the App-Level Token?
+
+1. In Slack's settings for the ChatKeeper app, open **Basic Information** and scroll down to **App-Level Tokens**.
+2. Click **Generate Token and Scopes**. Type chatkeeper as the name, click **Add Scope** and choose **connections:write**.
+3. Click **Generate**, then **Copy**, come back and paste. It starts with xapp-.
+
+Common mistakes:
+
+- This token is optional. Without it ChatKeeper still works and checks every 2 minutes.
+- Generate it inside the same Slack app the other two tokens come from.
+
+![The App-Level Tokens section of Slack's Basic Information page with the Generate Token and Scopes button highlighted.](../internal/plugins/slack/help/app_token.png)
+
+![Slack's Generate an app-level token dialog with the Token Name field (1) and the Add Scope button (2) highlighted.](../internal/plugins/slack/help/app_token_dialog.png)
 
 ### Invite the bot to a channel
 
@@ -242,8 +283,8 @@ Common mistakes:
 ### Add the workflow steps to your Slack app
 
 1. Open **api.slack.com/apps** and choose your ChatKeeper app.
-2. Click **App Manifest** in the left menu, select everything in the editor and paste the manifest from this page (**App manifest with workflow steps (YAML)**).
-3. Click **Save Changes**. If a yellow banner asks, click **Reinstall to Workspace** and **Allow**.
+2. Click **App Manifest** in the left menu and add the lines ChatKeeper shows under **Update the app in Slack** (or paste its full App Manifest over everything).
+3. Click **Save Changes**, then **Install App** > **Reinstall to Workspace** > **Allow**. Back in ChatKeeper click **I saved the changes and reinstalled**.
 4. Check **Event Subscriptions**: **function_executed** is listed under bot events, and **Socket Mode** is on.
 
 Common mistakes:
@@ -304,4 +345,4 @@ Common mistakes:
 
 ![Illustration: the workflow's Publish button (1) and its Activity list with a completed Export thread step (2). (illustration)](../internal/plugins/slack/help/workflow_publish.png)
 
-Help keys: `app_token`, `bot_scopes`, `copy_bot_token`, `copy_user_token`, `create_app`, `find_admin`, `install_app`, `invite_bot`, `socket_mode`, `user_scopes`, `workflow.add_step`, `workflow.confirm`, `workflow.enable_steps`, `workflow.new_workflow`, `workflow.publish`, `workflow.use_outputs`. See [internal/plugins/slack/help/README.md](../internal/plugins/slack/help/README.md) to add one.
+Help keys: `app_token`, `bot_scopes`, `copy_bot_token`, `copy_user_token`, `create_app`, `find_admin`, `install_app`, `invite_bot`, `socket_mode`, `token.app_token`, `token.bot_token`, `token.cleanup_token`, `user_scopes`, `workflow.add_step`, `workflow.confirm`, `workflow.enable_steps`, `workflow.new_workflow`, `workflow.publish`, `workflow.use_outputs`. See [internal/plugins/slack/help/README.md](../internal/plugins/slack/help/README.md) to add one.

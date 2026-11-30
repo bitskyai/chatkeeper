@@ -39,7 +39,7 @@ const (
 // slotHelp is the help topic of one token field ("Where is this?").
 func slotHelp(slot string) string { return "token." + slot }
 
-// workflowHelp is the help shown on Settings > Integrations, in order.
+// workflowHelp is the help shown with the Workflow Builder card, in order.
 var workflowHelp = []string{HelpWorkflowEnable, HelpWorkflowNew, HelpWorkflowAddStep, HelpWorkflowConfirm, HelpWorkflowOutputs, HelpWorkflowPublish}
 
 // scopeWhy explains every scope ChatKeeper asks for in one plain sentence.
@@ -103,7 +103,7 @@ func (Plugin) Permissions() []pluginapi.PermissionGroup {
 		{Feature: "Custom emoji", Summary: "Optional. Included in the manifest.", Permissions: botPerms("emoji:read")},
 		{Feature: "Delete ChatKeeper's own posts", Summary: "Optional cleanup. Uses the bot token; chat:write is included in the manifest.", Permissions: botPerms("chat:write"), Help: []string{HelpBotScopes, HelpInstallApp}},
 		{Feature: "Notify by reaction", Summary: "Optional. The built-in workflow can add an emoji to an archived message. Included in the manifest; reinstall the app if you added it later.", Permissions: botPerms("reactions:write"), Help: []string{HelpBotScopes, HelpInstallApp}},
-		{Feature: "Workflow steps", Summary: "Optional. Adds ChatKeeper steps to Slack Workflow Builder (paid plans). Turn it on in Settings > Integrations and replace the app manifest with the one shown there.", Permissions: []pluginapi.Permission{
+		{Feature: "Workflow steps", Summary: "Optional. Adds ChatKeeper steps to Slack Workflow Builder (paid plans). The Slack Workflow Builder card on Settings shows the lines to add to your app and says when the steps are ready.", Permissions: []pluginapi.Permission{
 			{Name: "function_executed", Where: "Event Subscriptions (bot events)", Why: "Receive each workflow step run over the live connection."},
 			{Name: "Interactivity", Where: "Interactivity & Shortcuts", Why: "Receive the Confirm and Cancel clicks on ChatKeeper's confirmation messages."},
 			{Name: "chat:write", Where: whereBot, Why: scopeWhy["chat:write"] + " Also sends the person running a step a confirmation message."},
@@ -289,8 +289,8 @@ func (Plugin) HelpTopics() []pluginapi.HelpTopic {
 			Alt: "Illustration: Slack's App Manifest page with the manifest editor (1) and the Save Changes button (2) highlighted.",
 			Steps: []string{
 				"Open **api.slack.com/apps** and choose your ChatKeeper app.",
-				"Click **App Manifest** in the left menu, select everything in the editor and paste the manifest from this page (**App manifest with workflow steps (YAML)**).",
-				"Click **Save Changes**. If a yellow banner asks, click **Reinstall to Workspace** and **Allow**.",
+				"Click **App Manifest** in the left menu and add the lines ChatKeeper shows under **Update the app in Slack** (or paste its full App Manifest over everything).",
+				"Click **Save Changes**, then **Install App** > **Reinstall to Workspace** > **Allow**. Back in ChatKeeper click **I saved the changes and reinstalled**.",
 				"Check **Event Subscriptions**: **function_executed** is listed under bot events, and **Socket Mode** is on.",
 			},
 			Mistakes: []string{

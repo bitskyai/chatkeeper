@@ -4,7 +4,7 @@ Runs the simple-setup acceptance script (design §6) against a fresh app home
 in a headless browser and writes `report.md`, `report.json` and screenshots.
 
 ```sh
-go run ./tools/acceptance/usability -fake                 # synthetic API, about 35 minutes
+go run ./tools/acceptance/usability -fake                 # synthetic API, about 40 minutes
 go run ./tools/acceptance/usability -live -out DIR        # a real workspace, about 25 minutes
 ```
 
@@ -28,3 +28,17 @@ are never printed.
 | `CK_APP_TOKEN` | Optional app-level token; enables the instant-mode fixture |
 
 The run deletes every message it posted. A `CLEANUP` row lists anything it could not delete.
+
+## T21 (Workflow Builder), live
+
+T21 needs a paid workspace and `CK_APP_TOKEN`. Only a published Slack workflow
+can run a step, so publish one in `CK_CHANNEL` that starts on an emoji
+reaction and has one ChatKeeper step, and name its emoji in
+`CK_WORKFLOW_REACTION`. Leave the step's Message link empty: the run ends with
+the message-link sentence, which the card must repeat, and no confirmation
+message is sent outside `CK_CHANNEL`. On a Free workspace T21 reports that the
+card says so; it passes on the paid workspace only.
+
+`CK_DOCS_SCREENSHOTS=DIR` with `-fake` also saves the pictures used in README
+and `docs/` under stable names. Run it with `TMPDIR=/tmp` so no path of the
+machine is in a picture.

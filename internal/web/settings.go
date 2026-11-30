@@ -164,6 +164,8 @@ type settingsWorkspace struct {
 	Paused, Managed, Native                       bool
 	Capabilities                                  []pluginapi.Capability
 	Update                                        pluginapi.AppUpdate
+	// Builder is the automation steps card (builder_settings.go).
+	Builder *builderCard
 }
 type settingsView struct {
 	page
@@ -191,6 +193,7 @@ func (a *App) settingsPage(w http.ResponseWriter, r *http.Request, csrf string) 
 		if updater, ok := running.Entry.Plugin.(pluginapi.AppUpdater); ok {
 			row.Update = updater.AppUpdate(r.Context(), ws, a.factEnv(running.Entry), []string{"plan"})
 		}
+		row.Builder = a.builderCardFor(r.Context(), running.Entry, csrf, "settings")
 		pg.Workspaces = append(pg.Workspaces, row)
 	}
 	sort.Slice(pg.Workspaces, func(i, j int) bool { return pg.Workspaces[i].ID < pg.Workspaces[j].ID })

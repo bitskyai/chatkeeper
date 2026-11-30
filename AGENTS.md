@@ -14,7 +14,7 @@ chatkeeper setup slack --workspace-name team --after-archive delete|keep --chann
 ```
 
 `--after-archive` is required; never pick it for the human. The browser asks
-once on Your rule; its other two screens are Connect and Try it. Defaults
+once on Your rule; its other two screens are Connect Slack and Try it. Defaults
 include a thread file and 📥 notification. Public channel selections join the
 bot automatically; private channels still need an invitation. The app-level
 token is optional and can be added later with Make it instant.
@@ -30,10 +30,18 @@ user's approval, so those stay human clicks. Results are JSON; on failure read
   [docs/setup-help.md](docs/setup-help.md); Slack's topics live in
   `internal/plugins/slack/guide.go` with images in `internal/plugins/slack/help/`.
 
+- Workflow Builder card: state and sentences come from the Slack plugin
+  (`StepsCard`/`StepsAdded` in `internal/plugins/slack/workflow.go`); the host
+  renders them in `internal/web/builder_settings.go` and
+  `templates/partials/builder.html`. `docs/slack-workflow-steps.md` and
+  `docs/slack-setup-help.md` are generated: run
+  `CHATKEEPER_UPDATE_DOCS=1 go test ./internal/plugins/slack -run 'Doc$'`.
 - Go toolchain from `go.mod`; run `go test ./...` before pushing.
+- Before a release: `go run ./tools/acceptance/usability -fake -strict` (all
+  T-tasks), then the live gate in [docs/launch-checklist.md](docs/launch-checklist.md).
 - Platform names (Slack and others) appear only under `internal/plugins/`;
   `internal/architecture` enforces this for code, templates and assets.
 - Tests use synthetic fixtures (`TFIXTURE`, `AFIXTURE`, `xoxb-synthetic`);
   never commit real ids or tokens.
 
-The browser setup is Connect → Your rule → Try it. Rules shows the editable sentence. New browser setup enables archive, thread files, 📥 notification and deletion after one minute, with consent. Turn Delete off on Your rule or Rules; turn files and notifications off under Rules > More options. Move archive is in Settings > Advanced; Workflow Builder steps are in Settings > Integrations. Existing YAML schedules remain honoured; Rules can stop a schedule. CLI agents must still ask the human to choose `--after-archive delete|keep`.
+The browser setup is Connect Slack → Your rule → Try it. The pages are Home, Workflow, Saved threads, Activity and Settings. Workflow shows the sentence, then what starts it and the four steps (Save the thread, Make a thread file, Mark it, Delete it); every step has its own switch. New browser setup enables saving, thread files, 📥 notification and deletion after one minute, with consent. The folder is changed on Settings, under Folder. Workflow Builder steps are the Slack Workflow Builder card on Settings: it is Ready only after a step has run once, and it always says why it is not (see [docs/slack-workflow-steps.md](docs/slack-workflow-steps.md)). Existing YAML schedules remain honoured; Workflow can stop a schedule. CLI agents must still ask the human to choose `--after-archive delete|keep`.

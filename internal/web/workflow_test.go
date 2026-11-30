@@ -254,7 +254,7 @@ func TestWorkflowStepsOverSocketMode(t *testing.T) {
 	wantError(t, f.run(pluginapi.ActionArchiveThread, map[string]any{"message_link": "https://example.com/archives/CFIXTURE/p1000000000000001"}), "not a Slack message link")
 	wantError(t, f.run("unknown_step", map[string]any{}), "not supported")
 	// Without a message the error names the exact fix in the editor.
-	if c := f.run(pluginapi.ActionArchiveThread, map[string]any{}); c.Method != "functions.completeError" || c.Body["error"] != "ChatKeeper: In Workflow Builder, edit this step and set Message link to {} Insert a variable > Link to message" {
+	if c := f.run(pluginapi.ActionArchiveThread, map[string]any{}); c.Method != "functions.completeError" || c.Body["error"] != "ChatKeeper: The step has no message link. In Slack, edit the step → Message link → {} Insert a variable → Link to message." {
 		t.Fatalf("missing message link error = %s %v", c.Method, c.Body)
 	}
 

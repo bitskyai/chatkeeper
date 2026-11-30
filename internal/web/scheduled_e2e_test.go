@@ -153,7 +153,7 @@ func TestBrowserStepsDeleteToggle(t *testing.T) {
 	if ws := entry.Workspace; !ws.Cleanup.Enabled || !builderSteps(ws) {
 		t.Fatal("the switch did not turn the delete step on, or left the steps", ws.Cleanup, ws.Workflow.Mode)
 	}
-	run(chromedp.Navigate(server.URL+"/settings/integrations?workspace=fixture"), has("The delete step is on"), has("Turn Delete off in Rules"))
+	run(chromedp.Navigate(server.URL+"/settings/integrations?workspace=fixture"), has("The delete step is on"), has("Turn Delete off in Workflow"))
 	if f.fake.Calls("chat.delete") != 0 {
 		t.Fatal("turning Delete on deleted something")
 	}
