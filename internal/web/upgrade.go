@@ -255,8 +255,10 @@ func (a *App) upgrade(w http.ResponseWriter, r *http.Request, csrf string) {
 
 // stepsOnWithLiveToken turns the platform's automation steps on once a
 // live-connection token (an Upgrade step's secret) is saved: steps arrive
-// only over that connection. A user's own switch-off is kept. Call it
-// before reloading.
+// only over that connection. A user's own switch-off is kept: an install
+// from before steps_off that already has workflow_steps: false counts as
+// one and gets steps_off recorded. The steps run beside the rule, so the
+// built-in workflow is pinned and never stopped. Call it before reloading.
 func (a *App) stepsOnWithLiveToken(entry config.Entry, saved []string) {
 	ws := entry.Workspace
 	if ws.WorkflowSteps || ws.Workflow.StepsOff || !config.Writable(a.opts.Config) {
@@ -282,6 +284,20 @@ func (a *App) stepsOnWithLiveToken(entry config.Entry, saved []string) {
 	if raw == nil {
 		return
 	}
-	raw["workflow_steps"] = true
+	wf, _ := raw["workflow"].(map[string]any)
+	if wf == nil {
+		wf = map[string]any{}
+	}
+	raw["workflow"] = wf
+	if on, has := raw["workflow_steps"]; has && on == false {
+		wf["steps_off"] = true
+	} else {
+		raw["workflow_steps"] = true
+		// Without a mode, workflow_steps alone would read as steps
+		// instead of the rule.
+		if _, has := wf["mode"]; !has {
+			wf["mode"] = pluginapi.WorkflowBuiltin
+		}
+	}
 	_ = config.UpdateValidated(a.opts.Config, ws.ID, raw, func(path string) error { _, err := config.Load(path, false); return err })
 }
