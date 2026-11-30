@@ -20,6 +20,8 @@
         const open = [...current.querySelectorAll('details[data-pop][open]')].map(d => d.dataset.pop);
         current.replaceWith(next);
         if (window.htmx) window.htmx.process(next);
+        // The shared pickers in the new form start working (picker.js).
+        document.dispatchEvent(new CustomEvent('ck:swap'));
         for (const d of next.querySelectorAll('details[data-pop]')) d.open = open.includes(d.dataset.pop);
         // Keep the keyboard where it was.
         if (again) {

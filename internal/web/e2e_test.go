@@ -193,11 +193,11 @@ func TestBrowserWizard(t *testing.T) {
 			run(title("Your rule"))
 			clean()
 			shot("2-rule")
-			// The emoji picker is as wide as the emoji it shows.
+			// The emoji picker's button is as wide as the emoji it names.
 			pickerFits := func(where string) {
 				t.Helper()
 				var wide float64
-				run(browserEvaluate(`document.querySelector('.wf details[data-pop=emoji] > summary').getBoundingClientRect().width`, &wide))
+				run(browserEvaluate(`document.querySelector('.wf [data-emoji-picker] [data-ep-open]').getBoundingClientRect().width`, &wide))
 				if wide < 30 || wide > 240 {
 					t.Errorf("%s: emoji picker is %.0fpx wide", where, wide)
 				}
