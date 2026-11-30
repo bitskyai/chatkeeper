@@ -349,3 +349,25 @@ func TestRulesNoOtherPeople(t *testing.T) {
 		t.Fatal("with another person the choice must stay usable", page)
 	}
 }
+
+// The mode chosen wins on the Workflow page: people still ticked when the
+// person is back on "You" are not saved, with or without the confirmation.
+func TestRulesYouIgnoresTickedPeople(t *testing.T) {
+	f, do, _ := newRulesFixture(t)
+	f.a.probeMu.Lock()
+	f.a.dirs = map[string]*ruleDirectory{"fixture": {at: time.Now(), people: []pluginapi.Choice{{ID: "UOWNER", Label: "Owner"}, {ID: "UANA", Label: "Ana"}, {ID: "UBEN", Label: "Ben"}}}}
+	f.a.probeMu.Unlock()
+	for _, form := range []url.Values{
+		{"who_changed": {"1"}, "who": {"owner"}, "owners": {"UANA", "UBEN"}, "delete": {"on"}},
+		{"who_changed": {"1"}, "owners_consent": {"1"}, "who": {"owner"}, "owners": {"UANA", "UBEN"}, "delete": {"on"}},
+	} {
+		page := body(t, do("POST", "/workflow?workspace=fixture", form))
+		ws := f.workspace()
+		if strings.Join(ws.Trigger.Owners, ",") != "UOWNER" || strings.Join(ws.CleanupApproval().Owners, ",") != "UOWNER" || ws.Trigger.Who != "owner" {
+			t.Fatalf("ticked people saved under You: %+v %+v", ws.Trigger, ws.CleanupApproval())
+		}
+		if strings.Contains(page, `name="owners" value="UANA" checked`) || strings.Contains(page, "will be able to delete threads by reacting.") {
+			t.Fatal("ticked people shown or asked about under You")
+		}
+	}
+}

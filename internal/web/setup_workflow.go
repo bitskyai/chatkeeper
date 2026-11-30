@@ -108,13 +108,15 @@ func (a *App) simpleRule(w http.ResponseWriter, r *http.Request, id, csrf string
 		for _, o := range r.Form[fieldOwners] {
 			picked[o] = true
 		}
-		switch {
-		case r.FormValue(fieldWho) == whoAny || access.Who.UserID == "":
+		// The mode chosen wins: boxes left ticked under "You" choose nobody.
+		switch who := r.FormValue(fieldWho); {
+		case who == whoAny || access.Who.UserID == "":
 			v.WhoMode = whoAny
-		case len(picked) > 0:
+		case who == whoPeople && len(picked) > 0:
 			v.WhoMode = whoPeople
 		default:
 			v.WhoMode = whoOwner
+			clear(picked)
 		}
 		if r.FormValue(fieldChannelMode) == channelsPick {
 			v.ChannelMode = channelsPick

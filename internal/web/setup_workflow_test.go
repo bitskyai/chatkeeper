@@ -3,6 +3,7 @@
 package web_test
 
 import (
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/http/cookiejar"
@@ -22,10 +23,20 @@ import (
 
 // setupToScreen2 connects a synthetic workspace with both tokens and
 // returns the client on setup screen 2 and the settings file's path.
-func setupToScreen2(t *testing.T) (*wizardClient, string, string) {
+func setupToScreen2(t *testing.T, members ...string) (*wizardClient, string, string) {
 	t.Helper()
 	keyring.MockInit()
 	fake := slacktest.New(t)
+	if len(members) > 0 {
+		// Other people of the workspace, beside the installer.
+		fake.Overrides["users.list"] = func(w http.ResponseWriter, r *http.Request) {
+			list := []map[string]any{{"id": "UOWNER", "profile": map[string]any{"display_name": "Fixture owner"}}}
+			for _, m := range members {
+				list = append(list, map[string]any{"id": m, "profile": map[string]any{"display_name": "Person " + m}})
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{"ok": true, "members": list})
+		}
+	}
 	fake.Overrides["auth.test"] = func(w http.ResponseWriter, r *http.Request) {
 		if strings.HasPrefix(r.Header.Get("Authorization"), "Bearer xoxp-") {
 			w.Header().Set("X-OAuth-Scopes", "chat:write,users:read,channels:history,groups:history")
@@ -113,5 +124,45 @@ func TestSetupScreen2RefusedChoiceLeavesNothing(t *testing.T) {
 	cfg, e := config.Load(cfgPath, false)
 	if e != nil || len(cfg.Workspaces) != 1 || cfg.Workspaces[0].Workspace.Workflow.Delete.Marker != "eyes" {
 		t.Fatal(e, cfg)
+	}
+}
+
+// The mode chosen wins on setup screen 2: boxes left ticked under "You and
+// these people" choose nobody once the person is back on "You".
+func TestSetupScreen2YouIgnoresTickedPeople(t *testing.T) {
+	for _, c := range []struct {
+		who    string
+		owners string
+	}{{"owner", "UOWNER"}, {"", "UOWNER"}, {"people", "UOWNER,UANA"}} {
+		t.Run("who="+c.who, func(t *testing.T) {
+			w, cfgPath, home := setupToScreen2(t, "UANA", "UBEN")
+			w.expect("Your rule", `name="owners" value="UANA"`)
+			form := url.Values{"workspace": {"fixture"}, "storage": {filepath.Join(home, "data", "fixture")}, "after_archive": {"delete"},
+				"owners": {"UANA"}, "minutes": {"1"}, "save_file": {"on"}, "notify": {"on"}, "marker": {"on"}}
+			if c.who != "" {
+				form.Set("who", c.who)
+			}
+			w.do("POST", "/setup/step", form)
+			w.expect("Try it")
+			cfg, e := config.Load(cfgPath, false)
+			if e != nil || len(cfg.Workspaces) != 1 {
+				t.Fatal(e, cfg)
+			}
+			ws := cfg.Workspaces[0].Workspace
+			if got := strings.Join(ws.Trigger.Owners, ","); got != c.owners || ws.Trigger.Who != "owner" {
+				t.Fatalf("who saves: %+v", ws.Trigger)
+			}
+			if got := strings.Join(ws.CleanupApproval().Owners, ","); got != c.owners {
+				t.Fatalf("who deletes: %q, want %q", got, c.owners)
+			}
+		})
+	}
+	// Shown again after a refused choice, the screen keeps "You" and no tick.
+	w, _, home := setupToScreen2(t, "UANA")
+	w.do("POST", "/setup/step", url.Values{"workspace": {"fixture"}, "storage": {filepath.Join(home, "data", "fixture")}, "after_archive": {"delete"},
+		"who": {"owner"}, "owners": {"UANA"}, "minutes": {"7"}})
+	w.expect("Your rule", "Choose a listed number of minutes.", `name="who" value="owner" checked`)
+	if strings.Contains(w.body, `name="owners" value="UANA" checked`) || strings.Contains(w.body, "you and Person UANA") {
+		t.Fatal("a person ticked under You is still chosen")
 	}
 }
