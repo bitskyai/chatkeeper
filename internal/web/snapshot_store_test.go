@@ -119,3 +119,41 @@ func TestSnapshotStoreConcurrentWorkspaceIsolation(t *testing.T) {
 		}
 	}
 }
+
+// PR 1's refreshes outlive page requests. Closing the host must quiesce
+// persistence before its state directory can be removed or moved.
+func TestSnapshotStoreCloseStopsDetachedWrites(t *testing.T) {
+	db, err := openState(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	store := newFactStore(db)
+	closer, ok := store.(interface{ Close() error })
+	if !ok {
+		t.Fatal("persistent snapshot store has no shutdown barrier")
+	}
+	rec := pluginapi.FactRecord{Workspace: "TFIXTURE", Kind: pluginapi.FactPeople, Data: []byte(`[]`)}
+	if err := store.Put(rec); err != nil {
+		t.Fatal(err)
+	}
+	path := store.(*snapshotStore).path
+	if err := closer.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Put(rec); err == nil {
+		t.Fatal("detached refresh accepted after shutdown")
+	}
+	if err := store.Forget("TFIXTURE"); err == nil {
+		t.Fatal("forget accepted after shutdown")
+	}
+	if _, err := os.Stat(path); !os.IsNotExist(err) {
+		t.Fatal("shutdown recreated cache", err)
+	}
+	if err := closer.Close(); err != nil {
+		t.Fatal("close is not idempotent", err)
+	}
+}

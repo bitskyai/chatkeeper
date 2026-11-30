@@ -3,6 +3,7 @@ package web
 import (
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -23,6 +24,7 @@ type snapshotFile struct {
 type snapshotStore struct {
 	mu      sync.Mutex
 	path    string
+	closed  bool
 	records map[string]pluginapi.FactRecord
 }
 
@@ -93,6 +95,9 @@ func (s *snapshotStore) Put(r pluginapi.FactRecord) error {
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if s.closed {
+		return errSnapshotClosed
+	}
 	r.Data = append([]byte(nil), r.Data...)
 	s.records[factKey(r.Workspace, r.Kind)] = r
 	return s.save()
@@ -101,6 +106,9 @@ func (s *snapshotStore) Put(r pluginapi.FactRecord) error {
 func (s *snapshotStore) Forget(workspace string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if s.closed {
+		return errSnapshotClosed
+	}
 	for key, r := range s.records {
 		if r.Workspace == workspace {
 			delete(s.records, key)
@@ -140,4 +148,16 @@ func (s *snapshotStore) save() error {
 		return err
 	}
 	return os.Rename(f.Name(), s.path)
+}
+
+var errSnapshotClosed = errors.New("snapshot cache is closed")
+
+// Close waits for an atomic write already in progress and prevents detached
+// refreshes from touching the state directory after host teardown starts.
+// Reads may continue to serve the last in-memory generation.
+func (s *snapshotStore) Close() error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.closed = true
+	return nil
 }
