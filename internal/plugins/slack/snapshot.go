@@ -647,6 +647,9 @@ func facts(ctx context.Context, ws pluginapi.Workspace, env pluginapi.Env) plugi
 	out.Plan = s.plan()
 	out.Capabilities = capabilities(ctx, ws, env)
 	out.Rate = rateOf(env.Credentials["bot_token"])
+	if userRate := rateOf(env.Credentials["cleanup_token"]); userRate.Until.After(out.Rate.Until) {
+		out.Rate = userRate
+	}
 	return out
 }
 

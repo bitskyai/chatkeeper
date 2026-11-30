@@ -28,7 +28,7 @@ func resetSnapshot(t *testing.T) {
 		ownFacts.mu.Lock()
 		ownFacts.records = nil
 		ownFacts.mu.Unlock()
-		for _, m := range []*sync.Map{&built, &cooldowns, &slowdowns, &refused} {
+		for _, m := range []*sync.Map{&built, &cooldowns, &slowdowns, &refused, &liveConnections, &executedSteps} {
 			m.Range(func(k, _ any) bool { m.Delete(k); return true })
 		}
 	}
@@ -355,11 +355,11 @@ func TestCapabilityReportPerPlan(t *testing.T) {
 			{capPlan, pluginapi.CapabilityOK, "Your Slack plan: Pro", ""},
 		}},
 		{"paid with the token, steps not added", `{"ok":true,"plan":"std"}`, "xapp-synthetic", false, pluginapi.Plan{State: pluginapi.PlanPaid, Name: "Pro"}, []want{
-			{capInstant, pluginapi.CapabilityOK, "", ""},
+			{capInstant, pluginapi.CapabilityUnknown, "ChatKeeper has not confirmed an open live connection to Slack. It checks every 2 minutes.", ""},
 			{capSteps, pluginapi.CapabilityLimited, "Your Slack app doesn't have ChatKeeper's steps yet.", "Update the app"},
 		}},
 		{"paid with the token and steps", `{"ok":true,"plan":"plus"}`, "xapp-synthetic", true, pluginapi.Plan{State: pluginapi.PlanPaid, Name: "Business+"}, []want{
-			{capSteps, pluginapi.CapabilityOK, "", ""},
+			{capSteps, pluginapi.CapabilityLimited, "Almost ready. Add a ChatKeeper step to a workflow in Slack and run it once; ChatKeeper will confirm here.", "How to add a step"},
 		}},
 		{"missing scope", `{"ok":false,"error":"missing_scope","needed":"team.billing:read","provided":"channels:read"}`, "", false, pluginapi.Plan{State: pluginapi.PlanUnknown}, []want{
 			{capSave, pluginapi.CapabilityOK, "", ""},

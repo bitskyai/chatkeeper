@@ -6,6 +6,7 @@ import (
 	"net/url"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/bitskyai/chatkeeper/pkg/pluginapi"
@@ -22,11 +23,25 @@ const (
 	capSlowDown = "slow_down"
 )
 
-// stepsState says whether the app carries ChatKeeper's Workflow Builder
-// steps (added) and whether Slack has run one (ran). Until the Builder
-// card keeps that record, a workspace with its steps switched on has both.
-var stepsState = func(ws pluginapi.Workspace, _ pluginapi.Env) (added, ran bool) {
-	return ws.WorkflowSteps, ws.WorkflowSteps
+// Runtime evidence is scoped to both credentials, so a rotated token must
+// establish its own connection and receive its own step event.
+var liveConnections sync.Map // credential pair -> *Session
+var executedSteps sync.Map   // credential pair -> bool
+
+func runtimeKey(bot, app string) string { return sha([]byte(bot + "\x00" + app)) }
+
+var stepsState = func(ws pluginapi.Workspace, env pluginapi.Env) (added, ran bool) {
+	_, ran = executedSteps.Load(runtimeKey(env.Credentials["bot_token"], env.Credentials["app_token"]))
+	return ws.WorkflowSteps, ran
+}
+
+func liveConnected(env pluginapi.Env) bool {
+	v, ok := liveConnections.Load(runtimeKey(env.Credentials["bot_token"], env.Credentials["app_token"]))
+	if !ok {
+		return false
+	}
+	connected, _ := v.(*Session).RealtimeStatus()
+	return connected
 }
 
 // planScope is the permission team.billing.info needs.
@@ -95,8 +110,10 @@ func capabilities(_ context.Context, ws pluginapi.Workspace, env pluginapi.Env) 
 	}
 
 	app := validToken(env.Credentials["app_token"], "xapp-")
-	if app {
+	if app && liveConnected(env) {
 		out = append(out, pluginapi.Capability{Key: capInstant, State: pluginapi.CapabilityOK})
+	} else if app {
+		out = append(out, pluginapi.Capability{Key: capInstant, State: pluginapi.CapabilityUnknown, Why: "ChatKeeper has not confirmed an open live connection to Slack. It checks " + every(ws.PollInterval) + "."})
 	} else {
 		out = append(out, pluginapi.Capability{Key: capInstant, State: pluginapi.CapabilityLimited, Why: "ChatKeeper checks " + every(ws.PollInterval) + ". Add the App-Level Token to make it instant.", FixLabel: "Add it", FixURL: addApp})
 	}

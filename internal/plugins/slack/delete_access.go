@@ -119,7 +119,7 @@ func inspectCleanupCredential(ctx context.Context, w pluginapi.Workspace, env pl
 	me, scopes, e := authTest(ctx, c, token)
 	if e != nil {
 		var api apiError
-		if errors.As(e, &api) {
+		if errors.As(e, &api) && rejectedCodes[api.code] {
 			return pluginapi.DeleteAccess{}, fmt.Errorf("slack rejected the credential (%s). Reinstall the app in this workspace and copy a fresh OAuth token", api.code)
 		}
 		return pluginapi.DeleteAccess{}, errors.New("cannot reach Slack to test the credential. Check your connection and retry")
@@ -145,6 +145,10 @@ func inspectCleanupCredential(ctx context.Context, w pluginapi.Workspace, env pl
 	}
 	doc, e := c.Call(ctx, "users.info", url.Values{"user": {str(me["user_id"])}})
 	if e != nil {
+		var api apiError
+		if !errors.As(e, &api) || api.code == "internal_error" || api.code == "fatal_error" || api.code == "service_unavailable" || api.code == "request_timeout" || api.code == "ratelimited" {
+			return pluginapi.DeleteAccess{}, errors.New("cannot reach Slack to verify the credential owner. Try again shortly")
+		}
 		return pluginapi.DeleteAccess{}, errors.New("cannot verify credential owner. Add users:read, reinstall, and retry")
 	}
 	u, _ := doc["user"].(map[string]any)
