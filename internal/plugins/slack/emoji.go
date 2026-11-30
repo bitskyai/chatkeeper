@@ -70,9 +70,39 @@ func StandardEmoji() []pluginapi.Choice {
 	t := emojiTable()
 	out := make([]pluginapi.Choice, 0, len(t.list))
 	for _, e := range t.list {
-		out = append(out, pluginapi.Choice{ID: e.Name, Label: ":" + e.Name + ":", Glyph: e.Glyph, Group: e.Category, Keywords: strings.Join(append([]string{e.Name}, e.Aliases...), " ")})
+		words := append([]string{e.Name}, e.Aliases...)
+		out = append(out, pluginapi.Choice{ID: e.Name, Label: ":" + e.Name + ":", Glyph: e.Glyph, Group: e.Category, Keywords: strings.Join(append(words, emojiWords[e.Name]...), " ")})
 	}
 	return out
+}
+
+// emojiWords are extra search words for the emoji people pick for a
+// workflow, so the picker finds them by what they mean ("archive", "delete",
+// "recycling") and not only by Slack's short name. Short names and aliases
+// are always searched; this list only adds to them.
+var emojiWords = map[string][]string{
+	"file_cabinet":           {"archive", "save", "keep", "store", "drawer"},
+	"card_file_box":          {"archive", "save", "keep", "store"},
+	"inbox_tray":             {"saved", "received", "done"},
+	"outbox_tray":            {"sent", "export"},
+	"hourglass_flowing_sand": {"wait", "waiting", "pending", "timer", "later"},
+	"hourglass":              {"wait", "waiting", "timer"},
+	"stopwatch":              {"wait", "timer"},
+	"wastebasket":            {"delete", "trash", "bin", "remove", "garbage"},
+	"recycle":                {"recycling", "symbol", "reuse", "delete"},
+	"white_check_mark":       {"done", "check", "yes", "ok", "approve"},
+	"heavy_check_mark":       {"done", "check", "yes", "ok"},
+	"ballot_box_with_check":  {"done", "check"},
+	"x":                      {"no", "cross", "cancel", "delete"},
+	"eyes":                   {"look", "watching", "seen", "review"},
+	"+1":                     {"thumbs", "up", "yes", "agree", "like", "approve"},
+	"-1":                     {"thumbs", "down", "no", "disagree"},
+	"bookmark":               {"save", "keep"},
+	"pushpin":                {"pin", "save", "keep"},
+	"floppy_disk":            {"save", "disk"},
+	"package":                {"archive", "box", "save"},
+	"broom":                  {"clean", "cleanup", "sweep", "delete"},
+	"fire":                   {"delete", "burn", "hot"},
 }
 
 // customEmoji lists workspace emoji via emoji.list. It needs the optional

@@ -114,7 +114,7 @@ func TestGlobalMentionPrecedence(t *testing.T) {
 			if own {
 				want = "@Own fixture"
 			}
-			for _, text := range []string{want, "@UBAD", "@fixture-handle", "@Fixture fallback"} {
+			for _, text := range []string{want, "@someone", "@fixture-handle", "@Fixture fallback"} {
 				if w.Code != 200 || !strings.Contains(w.Body.String(), text) {
 					t.Fatal(w.Code, text, w.Body.String())
 				}
@@ -281,7 +281,9 @@ func TestViewerLabelsSourceDeletedMessage(t *testing.T) {
 			t.Fatalf("missing %q in %s", want, w.Body.String())
 		}
 	}
-	if strings.Contains(w.Body.String(), "100.000001</") {
+	// Ids appear only under Technical details.
+	visible, _, _ := strings.Cut(w.Body.String(), `<details class="technical">`)
+	if strings.Contains(visible, "100.000001</") || strings.Contains(visible, "CFIXTURE</") {
 		t.Fatal("raw timestamp shown")
 	}
 	if strings.Count(w.Body.String(), " · Deleted from Slack <time") != 1 {

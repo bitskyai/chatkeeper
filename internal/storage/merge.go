@@ -172,6 +172,27 @@ func merge(old, fresh pluginapi.Snapshot, now string) (pluginapi.Snapshot, error
 		}
 		blobs[k] = v
 	}
+	// Each author keeps one picture: the fresh one, else the one saved
+	// before. A picture nobody uses any more is not kept.
+	avatars := map[string]pluginapi.Avatar{}
+	for _, a := range old.Manifest.Avatars {
+		avatars[a.User] = a
+	}
+	for _, a := range fresh.Manifest.Avatars {
+		avatars[a.User] = a
+	}
+	fresh.Manifest.Avatars = nil
+	used := map[string]bool{}
+	for _, a := range avatars {
+		fresh.Manifest.Avatars = append(fresh.Manifest.Avatars, a)
+		used[a.Path] = true
+	}
+	sort.Slice(fresh.Manifest.Avatars, func(i, j int) bool { return fresh.Manifest.Avatars[i].User < fresh.Manifest.Avatars[j].User })
+	for p := range blobs {
+		if strings.HasPrefix(p, "avatars/") && !used[p] {
+			delete(blobs, p)
+		}
+	}
 	fresh.Blobs = blobs
 	files := map[string]pluginapi.Attachment{}
 	for _, v := range old.Manifest.Files {
