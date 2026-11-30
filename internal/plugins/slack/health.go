@@ -15,30 +15,54 @@ var rejectedCodes = map[string]bool{"invalid_auth": true, "not_authed": true, "t
 // probeChannelLimit bounds the per-channel checks of one probe.
 const probeChannelLimit = 20
 
-// ProbeHealth checks the bot token with auth.test and the chosen channels'
-// membership with conversations.info (users.conversations when channels are
-// automatic). Anything that cannot be checked is left unreported.
+// ProbeHealth says whether Slack still accepts the bot token and whether
+// the bot is still in the chosen channels. With a fact store (the dashboard)
+// it answers from the snapshot and never calls Slack itself; the first
+// answer waits for the first read. Without one it checks now.
 func (Plugin) ProbeHealth(ctx context.Context, w pluginapi.Workspace, env pluginapi.Env) pluginapi.Health {
-	out := pluginapi.Health{}
 	token := env.Credentials["bot_token"]
 	if token == "" {
+		return pluginapi.Health{}
+	}
+	if env.Facts == nil || w.ID == "" {
+		c := NewClient(token, env.HTTP)
+		if _, e := c.Call(ctx, "auth.test", nil); e != nil {
+			var api apiError
+			return pluginapi.Health{Rejected: errors.As(e, &api) && rejectedCodes[api.code]}
+		}
+		out, _ := liveHealth(ctx, w, c)
 		return out
 	}
-	c := NewClient(token, env.HTTP)
-	if _, e := c.Call(ctx, "auth.test", nil); e != nil {
-		var api apiError
-		out.Rejected = errors.As(e, &api) && rejectedCodes[api.code]
-		return out
+	s := snapshotOf(w, env)
+	if !s.usable() {
+		return pluginapi.Health{}
 	}
+	s.awaitFirst(ctx, pluginapi.FactIdentity, pluginapi.FactHealth)
+	var who identityFact
+	if s.load(pluginapi.FactIdentity, &who) && who.Rejected {
+		return pluginapi.Health{Rejected: true}
+	}
+	var h healthFact
+	s.load(pluginapi.FactHealth, &h)
+	return pluginapi.Health{Missing: h.Missing, NoChannels: h.NoChannels}
+}
+
+// liveHealth checks the chosen channels' membership with conversations.info
+// (users.conversations when channels are automatic). A channel that cannot
+// be checked is left unreported; the error says nothing at all could be.
+func liveHealth(ctx context.Context, w pluginapi.Workspace, c *Client) (pluginapi.Health, error) {
+	out := pluginapi.Health{}
 	if w.AutoChannels {
 		doc, e := c.Call(ctx, "users.conversations", url.Values{"types": {"public_channel,private_channel"}, "exclude_archived": {"true"}, "limit": {"1"}})
-		if e == nil {
-			if chs, ok := doc["channels"].([]any); ok && len(chs) == 0 {
-				out.NoChannels = true
-			}
+		if e != nil {
+			return out, errors.New("could not reach Slack to check the channels")
 		}
-		return out
+		if chs, ok := doc["channels"].([]any); ok && len(chs) == 0 {
+			out.NoChannels = true
+		}
+		return out, nil
 	}
+	checked, failed := 0, 0
 	for i, cid := range w.Channels {
 		if i >= probeChannelLimit {
 			break
@@ -46,6 +70,7 @@ func (Plugin) ProbeHealth(ctx context.Context, w pluginapi.Workspace, env plugin
 		if !id(cid, "channel") {
 			continue
 		}
+		checked++
 		doc, e := c.Call(ctx, "conversations.info", url.Values{"channel": {cid}})
 		var api apiError
 		switch {
@@ -55,6 +80,7 @@ func (Plugin) ProbeHealth(ctx context.Context, w pluginapi.Workspace, env plugin
 			// A private channel the bot was removed from is invisible to it.
 			out.Missing = append(out.Missing, pluginapi.ChannelStatus{ID: cid, Private: true})
 		case e != nil:
+			failed++
 		default:
 			ch, _ := doc["channel"].(map[string]any)
 			if ch["is_member"] != true && ch["is_archived"] != true {
@@ -62,5 +88,8 @@ func (Plugin) ProbeHealth(ctx context.Context, w pluginapi.Workspace, env plugin
 			}
 		}
 	}
-	return out
+	if checked > 0 && failed == checked {
+		return out, errors.New("could not reach Slack to check the channels")
+	}
+	return out, nil
 }

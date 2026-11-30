@@ -118,6 +118,8 @@ func TestDirectoryReadsFactsAndRefreshDropsThem(t *testing.T) {
 	if _, ok := f.a.running("fixture").Entry.Plugin.(pluginapi.FactReader); !ok {
 		t.Fatal("the fixture's plugin has no FactReader")
 	}
+	// The page above already read the workspace; start from nothing.
+	f.a.forgetDirectory("fixture")
 	before := f.fake.Calls("users.list")
 	facts := f.a.directory(context.Background(), "fixture")
 	if len(facts.People) == 0 || len(facts.Channels) == 0 || len(facts.Emoji) == 0 || facts.Plan.State != pluginapi.PlanUnknown {
@@ -192,8 +194,6 @@ func TestSharedPartialsExistAndTakeTheirArguments(t *testing.T) {
 		"emoji-picker":    picker,
 		"people-picker":   people,
 		"workflow-editor": workflowEditorView{Mode: editorSetup, Consent: true, Legacy: []string{"An older setting."}, rulesView: &rulesView{}},
-		"capabilities":    []pluginapi.Capability{{Key: "builder_steps", State: pluginapi.CapabilityUnavailable, Why: "Needs a paid plan."}},
-		"unavailable":     pluginapi.Capability{Key: "builder_steps", State: pluginapi.CapabilityUnavailable},
 		"notice":          pluginapi.RateState{},
 		"app-update":      pluginapi.AppUpdate{Lines: []string{"a line"}},
 		"builder":         nil,

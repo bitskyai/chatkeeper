@@ -5,21 +5,31 @@ import (
 	"encoding/json"
 	"maps"
 	"net/http"
+	"strings"
 	"sync"
 	"time"
 
 	"github.com/bitskyai/chatkeeper/internal/config"
-	"github.com/bitskyai/chatkeeper/internal/core"
 	"github.com/bitskyai/chatkeeper/pkg/pluginapi"
 )
 
-// ruleDirectory caches the people, channels and emoji the controls offer.
+// ruleDirectory is the people, channels and emoji the controls offer, as
+// the workspace's facts list them.
 type ruleDirectory struct {
 	at                          time.Time
 	people, channels, reactions []pluginapi.Choice
 }
 
+// directoryAge is how long a directory put aside by hand is used.
 const directoryAge = time.Minute
+
+// factsAge is how long one answer of the plugin serves the page being
+// built, so a page that asks several times builds its lists once. The
+// facts themselves are kept by the plugin, each kind for its own time.
+const factsAge = 2 * time.Second
+
+// hostNow is the clock of what is kept here; tests move it.
+var hostNow = time.Now
 
 func setupState(ws pluginapi.Workspace) pluginapi.SetupState {
 	var raw map[string]json.RawMessage
@@ -29,9 +39,9 @@ func setupState(ws pluginapi.Workspace) pluginapi.SetupState {
 
 // directory is what every page reads about a workspace: its people,
 // channels, emoji, plan and what works in it. It asks the plugin's
-// FactReader and nothing else, and never the platform itself. (Until the
-// plugin answers from a stored copy, the answer is kept here for
-// directoryAge, which is how often the pickers read today.)
+// FactReader and nothing else, and never the platform itself. The plugin
+// answers from its stored copy; only the very first read of a workspace
+// waits for the lists to arrive.
 func (a *App) directory(ctx context.Context, workspaceID string) pluginapi.WorkspaceFacts {
 	running := a.running(workspaceID)
 	if running == nil {
@@ -111,19 +121,42 @@ func (a *App) factSourceOf(r *http.Request, workspaceID string) (factSource, boo
 	return a.setupSource(z)
 }
 
-// factsFrom reads a source, keeping the answer as directory does.
+// factsFrom reads a source. The very first read of a workspace waits for
+// its lists; every later one is answered from what the plugin has stored.
 func (a *App) factsFrom(ctx context.Context, src factSource) pluginapi.WorkspaceFacts {
+	return a.factsRead(ctx, src, true)
+}
+
+// factsNow is factsFrom for a page that must never wait, such as Home and
+// its poll: it shows what is stored, however little that is yet.
+func (a *App) factsNow(ctx context.Context, src factSource) pluginapi.WorkspaceFacts {
+	return a.factsRead(ctx, src, false)
+}
+
+func (a *App) factsRead(ctx context.Context, src factSource, wait bool) pluginapi.WorkspaceFacts {
 	if src.reader == nil {
 		return pluginapi.WorkspaceFacts{}
 	}
 	key := factsKey{a, src.ws.ID}
-	if v, ok := factsCache.Load(key); ok && time.Since(v.(factsAt).at) < directoryAge && v.(factsAt).version == src.version {
-		return v.(factsAt).facts
+	if v, ok := factsCache.Load(key); ok {
+		kept := v.(factsAt)
+		if kept.version != src.version {
+			// A token was pasted again: nothing read with the old one counts.
+			_ = a.facts.Forget(src.ws.ID)
+		} else if age := hostNow().Sub(kept.at); age >= 0 && age < factsAge {
+			return kept.facts
+		}
+	}
+	if !wait {
+		// An ended context tells the plugin not to wait for anything.
+		ended, cancel := context.WithDeadline(ctx, time.Unix(0, 0))
+		defer cancel()
+		return src.reader.Facts(ended, src.ws, src.env)
 	}
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
 	facts := src.reader.Facts(ctx, src.ws, src.env)
-	factsCache.Store(key, factsAt{time.Now(), facts, src.version})
+	factsCache.Store(key, factsAt{hostNow(), facts, src.version})
 	return facts
 }
 
@@ -184,8 +217,10 @@ func (a *App) factEnv(entry config.Entry) pluginapi.Env {
 	return pluginapi.Env{Credentials: a.savedCredentials(entry), HTTP: a.opts.HTTP, Facts: a.facts}
 }
 
-// cachedDirectory returns the cached choices of a workspace, fetching them
-// when they are older than maxAge (a negative maxAge never fetches).
+// cachedDirectory is the workspace's people, channels and emoji as choices,
+// from its facts. It never calls the platform. With a negative maxAge it
+// never waits either: it answers with what is stored, which is nothing
+// until the first read has finished.
 func (a *App) cachedDirectory(ctx context.Context, entry config.Entry, maxAge time.Duration) ruleDirectory {
 	id := entry.Workspace.ID
 	a.probeMu.Lock()
@@ -194,52 +229,46 @@ func (a *App) cachedDirectory(ctx context.Context, entry config.Entry, maxAge ti
 	if d != nil && (maxAge < 0 || time.Since(d.at) < maxAge) {
 		return *d
 	}
-	if maxAge < 0 {
+	reader, ok := entry.Plugin.(pluginapi.FactReader)
+	if !ok {
 		return ruleDirectory{}
 	}
-	next := ruleDirectory{at: time.Now()}
-	env := pluginapi.Env{Credentials: a.savedCredentials(entry), HTTP: a.opts.HTTP}
-	state := setupState(entry.Workspace)
-	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
-	defer cancel()
-	if hook, ok := entry.Plugin.(pluginapi.SimpleSetup); ok {
-		if res, e := core.Call(ctx, 15*time.Second, func(c context.Context) (pluginapi.StepResult, error) { return hook.SetupRule(c, state, nil, env) }); e == nil {
-			for _, ch := range res.Choices {
-				if ch.ID != "auto" {
-					next.channels = append(next.channels, ch)
-				}
-			}
-		}
-		next.people, _ = core.Call(ctx, 10*time.Second, func(c context.Context) ([]pluginapi.Choice, error) { return hook.SetupPeople(c, state, env) })
-	} else if cc, ok := entry.Plugin.(pluginapi.CleanupConfigurator); ok {
-		if setup, e := core.Call(ctx, 15*time.Second, func(c context.Context) (pluginapi.CleanupSetup, error) {
-			return cc.CleanupSetup(c, entry.Workspace, env)
-		}); e == nil {
-			next.people, next.channels, next.reactions = setup.Members, setup.Channels, setup.Reactions
-		}
+	src := factSource{ws: entry.Workspace, env: a.factEnv(entry), reader: reader}
+	var facts pluginapi.WorkspaceFacts
+	if maxAge < 0 {
+		facts = a.factsNow(ctx, src)
+	} else {
+		facts = a.factsFrom(ctx, src)
 	}
-	for _, step := range entry.Plugin.SetupFlow() {
-		if step.ID == "trigger" && step.Prepare != nil {
-			if res, e := core.Call(ctx, 10*time.Second, func(c context.Context) (pluginapi.StepResult, error) { return step.Prepare(c, state, env) }); e == nil && len(res.Choices) > 0 {
-				next.reactions = res.Choices
-			}
-			break
-		}
-	}
-	a.probeMu.Lock()
-	if a.dirs == nil {
-		a.dirs = map[string]*ruleDirectory{}
-	}
-	a.dirs[id] = &next
-	a.probeMu.Unlock()
-	return next
+	return directoryOf(facts)
 }
 
+// directoryOf turns facts into the choices the controls list.
+func directoryOf(facts pluginapi.WorkspaceFacts) ruleDirectory {
+	out := ruleDirectory{at: facts.FetchedAt[pluginapi.FactPeople], channels: facts.Channels}
+	for _, p := range facts.People {
+		c := pluginapi.Choice{ID: p.ID, Label: p.Label, Title: p.Title}
+		if p.Kind == pluginapi.KindBot {
+			c.Group = pluginapi.KindBot
+		}
+		out.people = append(out.people, c)
+	}
+	for _, e := range facts.Emoji {
+		out.reactions = append(out.reactions, pluginapi.Choice{ID: e.Name, Label: ":" + e.Name + ":", Glyph: e.Glyph, Image: e.Image, Group: e.Group, Keywords: strings.Join(e.Keywords, " ")})
+	}
+	return out
+}
+
+// forgetDirectory drops everything kept about a workspace whose tokens or
+// channels changed; the next read starts from nothing.
 func (a *App) forgetDirectory(id string) {
 	a.probeMu.Lock()
 	delete(a.dirs, id)
 	a.probeMu.Unlock()
 	a.forgetFacts(id)
+	if a.facts != nil {
+		_ = a.facts.Forget(id)
+	}
 }
 
 // installerOf is the person whose token deletes: the verified owner of the

@@ -20,9 +20,10 @@ var (
 	_ pluginapi.CapturePacer       = Plugin{}
 )
 
-// Until the stored snapshot exists, Facts returns exactly what the pickers
-// read today: the same people, the same channels and the same emoji.
-func TestFactsPassThroughMatchesTodaysDirectory(t *testing.T) {
+// Facts returns exactly what the pickers read from Slack directly: the same
+// people, the same channels and the same emoji, now from the stored copy.
+func TestFactsMatchTheDirectoryReadDirectly(t *testing.T) {
+	resetSnapshot(t)
 	fake := slacktest.New(t)
 	fake.Overrides["users.list"] = func(w http.ResponseWriter, r *http.Request) {
 		fmt.Fprint(w, `{"ok":true,"members":[
@@ -83,7 +84,7 @@ func TestFactsPassThroughMatchesTodaysDirectory(t *testing.T) {
 			t.Fatalf("emoji %d: %+v, want %+v", i, e, c)
 		}
 	}
-	if got.Plan.State != pluginapi.PlanUnknown || len(got.Capabilities) != 0 || !got.Rate.Until.IsZero() || len(got.Problems) != 0 {
+	if got.Plan.State != pluginapi.PlanUnknown || !got.Rate.Until.IsZero() || len(got.Problems) != 0 {
 		t.Errorf("plan %+v capabilities %+v rate %+v problems %+v", got.Plan, got.Capabilities, got.Rate, got.Problems)
 	}
 	for _, k := range []pluginapi.FactKind{pluginapi.FactPeople, pluginapi.FactChannels, pluginapi.FactEmoji} {

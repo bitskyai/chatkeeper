@@ -62,8 +62,28 @@ func testCleanupCredential(ctx context.Context, w pluginapi.Workspace, env plugi
 	return err
 }
 
-// DeleteAccess reuses the deletion credential checks without enabling deletion.
+// DeleteAccess says what the User OAuth Token may delete, without enabling
+// deletion. For the saved token and with a fact store (the dashboard) it
+// answers from the snapshot and never calls Slack itself; the first answer
+// waits for the first read. Otherwise it checks now.
 func (Plugin) DeleteAccess(ctx context.Context, w pluginapi.Workspace, env pluginapi.Env, token string) pluginapi.DeleteAccess {
+	if token == "" || env.Facts == nil || w.ID == "" || token != env.Credentials["cleanup_token"] {
+		return liveDeleteAccess(ctx, w, env, token)
+	}
+	s := snapshotOf(w, env)
+	if !s.usable() || !s.wanted(pluginapi.FactAdmin) {
+		return liveDeleteAccess(ctx, w, env, token)
+	}
+	s.awaitFirst(ctx, pluginapi.FactAdmin)
+	var fact adminFact
+	if !s.load(pluginapi.FactAdmin, &fact) {
+		return pluginapi.DeleteAccess{}
+	}
+	return pluginapi.DeleteAccess{Level: fact.Level, Name: fact.Name, Who: pluginapi.Identity{TeamID: fact.TeamID, UserID: fact.UserID}, Note: fact.Note, Fix: fact.Fix}
+}
+
+// liveDeleteAccess asks Slack now.
+func liveDeleteAccess(ctx context.Context, w pluginapi.Workspace, env pluginapi.Env, token string) pluginapi.DeleteAccess {
 	if token == "" {
 		return pluginapi.DeleteAccess{Level: "none", Note: "ChatKeeper can save threads but can't delete them.", Fix: "Paste your User OAuth Token from OAuth & Permissions."}
 	}
