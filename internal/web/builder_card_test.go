@@ -1,3 +1,5 @@
+//go:build !noslack && !windows
+
 package web
 
 import (
