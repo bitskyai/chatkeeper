@@ -44,7 +44,7 @@ func TestFactsPassThroughMatchesTodaysDirectory(t *testing.T) {
 	_ = json.Unmarshal(settings, &state)
 
 	people, e := Plugin{}.SetupPeople(ctx, state, env)
-	if e != nil || len(people) != 4 {
+	if e != nil || len(people) != 3 {
 		t.Fatalf("%v %+v", e, people)
 	}
 	rule, e := Plugin{}.SetupRule(ctx, state, nil, env)
@@ -67,7 +67,7 @@ func TestFactsPassThroughMatchesTodaysDirectory(t *testing.T) {
 		t.Fatalf("people: %+v, want %+v", got.People, people)
 	}
 	for i, p := range people {
-		if got.People[i] != personOf(p) {
+		if got.People[i] != (pluginapi.Person{ID: p.ID, Label: p.Label, Title: p.Title, Kind: pluginapi.KindPerson}) {
 			t.Errorf("person %d: %+v, want %+v", i, got.People[i], p)
 		}
 	}

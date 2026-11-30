@@ -2,6 +2,7 @@ package slack
 
 import (
 	"context"
+	"encoding/json"
 	"sort"
 	"strings"
 	"time"
@@ -17,9 +18,13 @@ func facts(ctx context.Context, ws pluginapi.Workspace, env pluginapi.Env) plugi
 	out := pluginapi.WorkspaceFacts{Plan: pluginapi.Plan{State: pluginapi.PlanUnknown}, FetchedAt: map[pluginapi.FactKind]time.Time{}, Problems: map[pluginapi.FactKind]string{}}
 	c := NewClient(env.Credentials["bot_token"], env.HTTP)
 
+	var raw map[string]any
+	_ = json.Unmarshal(ws.Settings, &raw)
+	me := whoAmI(ctx, c, str(raw["app_id"]))
+	out.Self = me.ids()
 	members, e := fetchMembers(ctx, c)
 	for _, u := range members {
-		if choice, ok := memberChoice(u); ok {
+		if choice, ok := memberChoice(u, me); ok {
 			out.People = append(out.People, personOf(choice))
 		}
 	}

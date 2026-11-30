@@ -23,14 +23,15 @@ const fakeBot = "UFIXTUREDEPLOY"
 func (h *harness) tasksPickers() {
 	if h.fake != nil {
 		// The synthetic workspace gains one bot, Deploy Bot, and ChatKeeper's
-		// own bot, which must never be offered.
+		// own bot (UBOT, as auth.test answers for the bot token), renamed:
+		// it must never be offered, whatever it is called.
 		h.fake.Overrides["users.list"] = func(w http.ResponseWriter, r *http.Request) {
 			w.Header().Set("Content-Type", "application/json")
 			_ = json.NewEncoder(w).Encode(map[string]any{"ok": true, "members": []any{
 				map[string]any{"id": "UOWNER", "name": "Fixture owner", "is_admin": true},
 				map[string]any{"id": "UMEMBER", "name": "Fixture member", "is_admin": false},
 				map[string]any{"id": fakeBot, "name": "deploy_bot", "real_name": "Deploy Bot", "is_bot": true},
-				map[string]any{"id": "UBOT", "name": "chatkeeper", "real_name": "ChatKeeper", "is_bot": true},
+				map[string]any{"id": "UBOT", "name": "archive_helper", "real_name": "Archive Helper", "is_bot": true},
 			}})
 		}
 	}
@@ -61,7 +62,7 @@ func (h *harness) tasksPickers() {
 				return "", e
 			}
 		}
-		if h.has("checkbox", "ChatKeeper") {
+		if h.has("checkbox", "Archive Helper") {
 			return "", errors.New("ChatKeeper's own bot is offered")
 		}
 		if !h.has("checkbox", "Deploy Bot") {

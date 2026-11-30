@@ -37,11 +37,14 @@ func (a *App) directory(ctx context.Context, workspaceID string) pluginapi.Works
 	if running == nil {
 		return pluginapi.WorkspaceFacts{}
 	}
-	reader, ok := running.Entry.Plugin.(pluginapi.FactReader)
-	if !ok {
-		return pluginapi.WorkspaceFacts{}
-	}
-	return a.factsFrom(ctx, factSource{ws: running.Entry.Workspace, env: a.factEnv(running.Entry), reader: reader})
+	return a.factsFrom(ctx, factSource{ws: running.Entry.Workspace, env: a.factEnv(running.Entry), reader: factReaderOf(running.Entry)})
+}
+
+// factReaderOf is a saved workspace's FactReader, nil when its plugin keeps
+// no facts. Tests put a fake reader here.
+var factReaderOf = func(entry config.Entry) pluginapi.FactReader {
+	reader, _ := entry.Plugin.(pluginapi.FactReader)
+	return reader
 }
 
 // setupWorkspace is the workspace id a page gives, in place of a saved
@@ -96,8 +99,7 @@ func (a *App) factSourceOf(r *http.Request, workspaceID string) (factSource, boo
 		if running == nil {
 			return factSource{}, false
 		}
-		reader, _ := running.Entry.Plugin.(pluginapi.FactReader)
-		return factSource{ws: running.Entry.Workspace, env: a.factEnv(running.Entry), reader: reader}, true
+		return factSource{ws: running.Entry.Workspace, env: a.factEnv(running.Entry), reader: factReaderOf(running.Entry)}, true
 	}
 	id, _ := a.session(r)
 	a.mu.Lock()

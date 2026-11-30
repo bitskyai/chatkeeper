@@ -4,16 +4,16 @@ package web
 
 import (
 	"bytes"
-	"context"
 	"encoding/json"
+	"errors"
 	"html/template"
 	"net/url"
 	"regexp"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/bitskyai/chatkeeper/internal/cleanup"
+	"github.com/bitskyai/chatkeeper/internal/config"
 	"github.com/bitskyai/chatkeeper/internal/core"
 	"github.com/bitskyai/chatkeeper/pkg/pluginapi"
 	"github.com/bitskyai/chatkeeper/pkg/pluginapi/pluginapitest"
@@ -30,15 +30,25 @@ func slackCalls(f *builtinFixture) map[string]int {
 	return out
 }
 
+// useFakeFacts makes fake the FactReader of every saved workspace, so the
+// endpoints reach it through directory as they reach the plugin's own.
+func useFakeFacts(t *testing.T, f *builtinFixture, fake *pluginapitest.FakeFacts) {
+	t.Helper()
+	prior := factReaderOf
+	factReaderOf = func(config.Entry) pluginapi.FactReader { return fake }
+	f.a.forgetFacts("fixture")
+	t.Cleanup(func() { factReaderOf = prior; f.a.forgetFacts("fixture") })
+}
+
 // Picker contract (design §4.2): both endpoints answer from the snapshot
 // (directory), here the fake reader's large fixture, and never reach Slack.
+// Opening a picker reads Facts; only "Refresh list" (POST
+// /api/facts/refresh) asks the reader to Refresh.
 func TestPickerAPIsAnswerFromTheSnapshotOnly(t *testing.T) {
 	f, _, _ := newRulesFixture(t)
 	send := f.session()
 	fake := pluginapitest.NewFakeFacts(pluginapitest.Fixture(pluginapi.PlanFree))
-	ws := f.a.running("fixture").Entry.Workspace
-	factsCache.Store(factsKey{f.a, "fixture"}, factsAt{time.Now(), fake.Facts(context.Background(), ws, pluginapi.Env{}), 0})
-	t.Cleanup(func() { f.a.forgetFacts("fixture") })
+	useFakeFacts(t, f, fake)
 	before := slackCalls(f)
 
 	var emoji []emojiItem
@@ -94,6 +104,33 @@ func TestPickerAPIsAnswerFromTheSnapshotOnly(t *testing.T) {
 	if n := fake.Count("Facts"); n != 1 || fake.Count("Refresh") != 0 {
 		t.Fatalf("facts read %d times, refreshed %d times", n, fake.Count("Refresh"))
 	}
+	if calls := fake.Calls(); calls[0].Workspace != "fixture" {
+		t.Fatalf("read for %+v", calls[0])
+	}
+
+	// Refresh list: the reader refreshes once, for the kind asked, and the
+	// next picker reads its new answer.
+	fake.OnRefresh = func(workspace string, kind pluginapi.FactKind) {
+		next := pluginapitest.Fixture(pluginapi.PlanFree)
+		next.People = []pluginapi.Person{{ID: "UFRESH", Label: "Fresh", Kind: pluginapi.KindPerson}}
+		fake.Set(workspace, next)
+	}
+	csrf := csrfOf(t, send("GET", "/workflow?workspace=fixture", nil).Body.String())
+	refreshes := fake.Count("Refresh")
+	if w := send("POST", "/api/facts/refresh", url.Values{"csrf": {csrf}, "workspace": {"fixture"}, "kind": {string(pluginapi.FactPeople)}}); w.Code != 200 {
+		t.Fatalf("refresh: %d %s", w.Code, w.Body.String())
+	}
+	calls := fake.Calls()
+	if fake.Count("Refresh") != refreshes+1 || calls[len(calls)-1] != (pluginapitest.Call{Method: "Refresh", Workspace: "fixture", Kind: pluginapi.FactPeople}) {
+		t.Fatalf("refresh calls: %+v", calls)
+	}
+	reads := fake.Count("Facts")
+	if _, all := people("workspace=fixture"); len(all) != 1 || all[0].ID != "UFRESH" {
+		t.Fatalf("after refresh: %+v", all)
+	}
+	if fake.Count("Facts") != reads+1 || fake.Count("Refresh") != refreshes+1 {
+		t.Fatalf("after refresh: %+v", fake.Calls())
+	}
 	if after := slackCalls(f); !mapsEqual(before, after) {
 		t.Fatalf("a picker reached Slack: %v, then %v", before, after)
 	}
@@ -116,12 +153,11 @@ func mapsEqual(a, b map[string]int) bool {
 func TestPeopleAPIHidesIds(t *testing.T) {
 	f, _, _ := newRulesFixture(t)
 	send := f.session()
-	factsCache.Store(factsKey{f.a, "fixture"}, factsAt{time.Now(), pluginapi.WorkspaceFacts{People: []pluginapi.Person{
+	useFakeFacts(t, f, pluginapitest.NewFakeFacts(pluginapi.WorkspaceFacts{People: []pluginapi.Person{
 		{ID: "UFIXTURE1", Label: "UFIXTURE1", Kind: pluginapi.KindPerson},
 		{ID: "UFIXTURE2", Label: "Alerts", Kind: pluginapi.KindBot},
 		{ID: "", Label: "Nobody"},
-	}}, 0})
-	t.Cleanup(func() { f.a.forgetFacts("fixture") })
+	}}))
 	var out []personItem
 	_ = json.Unmarshal(send("GET", "/api/people?workspace=fixture", nil).Body.Bytes(), &out)
 	if len(out) != 2 || out[0].Label != "a member" || out[1].Badge != "APP" {
@@ -216,5 +252,46 @@ func TestABotsReactionSavesAndDeletesOnlyWhenChosen(t *testing.T) {
 		if deletes := cleanup.ThreadApproved(c.ws, msgs); deletes != c.deletes {
 			t.Errorf("%s: deletes %v, want %v", c.name, deletes, c.deletes)
 		}
+	}
+}
+
+// R24, server side: this app's own bot, known by the ids the platform
+// reported for it and never by name, is not listed and is refused by a save
+// even when renamed or posted by hand.
+func TestOwnBotIsNeitherListedNorAccepted(t *testing.T) {
+	facts := pluginapi.WorkspaceFacts{
+		Self: []string{"BFIXTURE", "UFIXTURESELF"},
+		People: []pluginapi.Person{
+			{ID: "UFIXTURE1", Label: "Ana", Kind: pluginapi.KindPerson},
+			// A stale snapshot may still carry it, under any name.
+			{ID: "UFIXTURESELF", Label: "Renamed archive helper", Kind: pluginapi.KindBot},
+			{ID: "UFIXTUREOTHER", Label: "ChatKeeper", Kind: pluginapi.KindBot},
+		},
+	}
+	f, _, _ := newRulesFixture(t)
+	useFakeFacts(t, f, pluginapitest.NewFakeFacts(facts))
+	var out []personItem
+	_ = json.Unmarshal(f.session()("GET", "/api/people?workspace=fixture", nil).Body.Bytes(), &out)
+	if len(out) != 2 || out[0].ID != "UFIXTURE1" || out[1].ID != "UFIXTUREOTHER" {
+		t.Fatalf("listed: %+v", out)
+	}
+
+	for _, c := range []struct {
+		actors []string
+		refuse bool
+	}{
+		{nil, false},
+		{[]string{"UFIXTURE1", "UFIXTUREOTHER"}, false},
+		{[]string{"UFIXTURE1", "UFIXTURESELF"}, true},
+		{[]string{"BFIXTURE"}, true},
+		{[]string{""}, false},
+	} {
+		e := RefuseOwnBot(facts, c.actors)
+		if (e != nil) != c.refuse || e != nil && (!errors.Is(e, ErrOwnBot) || strings.Contains(e.Error(), "UFIXTURE")) {
+			t.Errorf("%v: %v", c.actors, e)
+		}
+	}
+	if e := RefuseOwnBot(pluginapi.WorkspaceFacts{}, []string{"UFIXTURESELF"}); e != nil {
+		t.Errorf("no self known: %v", e)
 	}
 }

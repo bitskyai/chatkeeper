@@ -2,6 +2,7 @@ package web
 
 import (
 	"net/http"
+	"slices"
 
 	"github.com/bitskyai/chatkeeper/pkg/pluginapi"
 )
@@ -74,7 +75,7 @@ func (a *App) peopleAPI(w http.ResponseWriter, r *http.Request) {
 		if k != pluginapi.KindBot {
 			k = pluginapi.KindPerson
 		}
-		if p.ID == "" || kind != "" && k != kind {
+		if p.ID == "" || kind != "" && k != kind || slices.Contains(facts.Self, p.ID) {
 			continue
 		}
 		// A label that is only the id reads "a member": ids are never shown.
@@ -85,4 +86,30 @@ func (a *App) peopleAPI(w http.ResponseWriter, r *http.Request) {
 		out = append(out, item)
 	}
 	jsonReply(w, http.StatusOK, out)
+}
+
+// ErrOwnBot is what RefuseOwnBot answers. Its text is shown as it is, in
+// words a person can act on.
+var ErrOwnBot error = ownBotError{}
+
+type ownBotError struct{}
+
+func (ownBotError) Error() string {
+	return "ChatKeeper itself can't be chosen: its own reactions would start the workflow. Remove it and save again."
+}
+
+// RefuseOwnBot is the server side of R24 (design §2.3): the pickers never
+// list this app's own bot, and a save must not take it either, whatever the
+// form sent. facts is the workspace's directory; actors are every chosen
+// id (who may archive, who approves deletion). It matches the ids the
+// platform reported for the app itself (WorkspaceFacts.Self), never names,
+// so a renamed app is still refused. The Workflow save calls it before it
+// writes anything.
+func RefuseOwnBot(facts pluginapi.WorkspaceFacts, actors []string) error {
+	for _, actor := range actors {
+		if actor != "" && slices.Contains(facts.Self, actor) {
+			return ErrOwnBot
+		}
+	}
+	return nil
 }
