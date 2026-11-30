@@ -281,15 +281,10 @@ func (a *App) setupFields(ctx context.Context, z *wizard, step pluginapi.SetupSt
 	memo := z.memo()
 	var fields []connectField
 	ready := true
-	var links map[string]string
 	for _, slot := range step.CredentialSlots {
 		f, ok := memo.fields[slot.Key]
 		if !ok || z.Credentials[slot.Key] == "" && f.State != fieldProblem {
-			got := a.testSlot(ctx, step, slot, z.Data, pluginapi.Credentials{})
-			f = got.field
-			if links == nil {
-				links = got.links
-			}
+			f = a.testSlot(ctx, step, slot, z.Data, pluginapi.Credentials{}).field
 			switch {
 			case slot.Optional:
 				f.Text = "Add later"
