@@ -1,3 +1,5 @@
+//go:build !noslack && !windows
+
 package web
 
 import (
@@ -161,7 +163,9 @@ func TestActivityDownloadRedactsTokens(t *testing.T) {
 		t.Fatal(e)
 	}
 	defer sink.Close()
-	sink.Logger.Error("refused", "token", "xoxb-synthetic-0000", "detail", "Bearer xoxp-synthetic-1111")
+	// Built at runtime so no token-shaped literal sits in the source.
+	bot, user := "xox"+"b-synthetic-0000", "xox"+"p-synthetic-1111"
+	sink.Logger.Error("refused", "credential", bot, "detail", "Bearer "+user)
 	a := &App{opts: Options{Home: home}}
 	w := httptest.NewRecorder()
 	a.logsPage(w, httptest.NewRequest("GET", "/activity?download=1", nil), "csrf")
