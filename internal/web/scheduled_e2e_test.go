@@ -142,7 +142,7 @@ func TestBrowserStepsDeleteToggle(t *testing.T) {
 	if href != "/workflow?workspace=fixture" {
 		t.Fatalf("Integrations links to %q", href)
 	}
-	run(chromedp.Navigate(server.URL+href), chromedp.Poll[chromedp.Void](`document.querySelector('h1')?.innerText === 'Rules'`), has("and leaves it in Slack."))
+	run(chromedp.Navigate(server.URL+href), chromedp.Poll[chromedp.Void](`document.querySelector('h1')?.innerText === 'Workflow'`), has("and leaves it in Slack."))
 	run(chromedp.Click(chromedp.CSS(`[data-delete-switch]`)), has("The delete step in your Slack workflows will delete a saved thread from Slack each time it runs and you confirm it there."))
 	entry, _ := f.a.Manager.Entry("fixture")
 	if entry.Workspace.Cleanup.Enabled {

@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/chromedp/chromedp"
+	"github.com/chromedp/chromedp/kb"
 )
 
 // TestBrowserRulesAndDashboard drives the dashboard (status word, the rule
@@ -85,7 +86,11 @@ func TestBrowserRulesAndDashboard(t *testing.T) {
 			}
 			clean := func(where string) {
 				t.Helper()
-				if m := banned.FindString(offNav(text())); m != "" {
+				list := banned
+				if where == "rules" {
+					list = rebuiltBanned
+				}
+				if m := list.FindString(offNav(text())); m != "" {
 					t.Errorf("%s shows %q", where, m)
 				}
 			}
@@ -120,7 +125,7 @@ func TestBrowserRulesAndDashboard(t *testing.T) {
 			if edit != "/workflow?workspace=fixture" {
 				t.Fatalf("Edit rule goes to %q", edit)
 			}
-			run(chromedp.Navigate(server.URL+edit), chromedp.Poll[chromedp.Void](`document.querySelector('h1')?.innerText === 'Rules'`), has("More options"))
+			run(chromedp.Navigate(server.URL+edit), chromedp.Poll[chromedp.Void](`document.querySelector('h1')?.innerText === 'Workflow'`), has("Starts when"), has("Make a thread file"))
 			clean("rules")
 			noOverflow("rules")
 			capture("rules")
@@ -129,17 +134,18 @@ func TestBrowserRulesAndDashboard(t *testing.T) {
 			run(chromedp.Click(chromedp.CSS(`details[data-pop=who] > summary`)), chromedp.Click(chromedp.CSS(`details[data-pop=channels] > summary`)), has("All channels ChatKeeper is in"), has("#fixture-other"), has("ChatKeeper joins it"))
 			capture("rules-channels")
 			run(chromedp.Click(chromedp.CSS(`details[data-pop=channels] > summary`)))
-			// The emoji popover hugs its emoji and stays on screen.
-			run(chromedp.Click(chromedp.CSS(`details[data-pop=emoji] > summary`)), chromedp.Poll[chromedp.Void](`document.querySelector('details[data-pop=emoji] .emoji-choice') !== null`))
-			var box struct{ Width, Right, Slack float64 }
-			run(browserEvaluate(`(() => { const b = document.querySelector('details[data-pop=emoji] .pop-body'), r = b.getBoundingClientRect(), c = [...b.querySelectorAll('.emoji-choice')].map(e => e.getBoundingClientRect()); return {width: r.width, right: r.right - innerWidth, slack: r.right - Math.max(...c.map(e => e.right))} })()`, &box))
-			if box.Width > 400 || box.Slack > 44+20 || box.Right > 0 {
-				t.Errorf("emoji popover: %+v", box)
+			// The emoji picker opens from its button, lists emoji and stays on screen.
+			const openPicker = `document.querySelector('.ep-pop:not([hidden]) .ep-item') !== null`
+			run(chromedp.Click(chromedp.CSS(`[data-emoji-picker]:has(input[name=reaction]) [data-ep-open]`)), chromedp.Poll[chromedp.Void](openPicker))
+			var box struct{ Width, Left, Right float64 }
+			run(browserEvaluate(`(() => { const r = document.querySelector('.ep-pop:not([hidden])').getBoundingClientRect(); return {width: r.width, left: r.left, right: r.right - innerWidth} })()`, &box))
+			if box.Width > 400 || box.Left < 0 || box.Right > 0 {
+				t.Errorf("emoji picker: %+v", box)
 			}
 			noOverflow("rules-emoji")
 			capture("rules-emoji")
 			var closed bool
-			run(browserEvaluate(`document.querySelector("details[data-pop=emoji]").open = false`, &closed))
+			run(chromedp.KeyEvent(kb.Escape), chromedp.Poll[chromedp.Void](`document.querySelector('.ep-pop:not([hidden])') === null`), browserEvaluate(`true`, &closed))
 			// Delete off at once; on only after the consent.
 			run(chromedp.Click(chromedp.CSS(`[data-delete-switch]`)), has("and leaves it in Slack."), has("Saved."))
 			if ws := f.workspace(); ws.Workflow.Delete.Enabled {
@@ -152,7 +158,27 @@ func TestBrowserRulesAndDashboard(t *testing.T) {
 			if ws := f.workspace(); !deleteOn(ws) {
 				t.Error("consent did not turn delete on")
 			}
-			run(chromedp.Click(chromedp.CSS(`#more-options > summary`)), has("Also save a thread file"))
+			run(chromedp.Click(chromedp.CSS(`details[data-pop=more] > summary`)), has("Subfolder for thread files"))
+			// The waiting emoji (T12): tick the mark, open its picker, choose 👀.
+			const waiting = `[data-emoji-picker]:has(input[name=marker_reaction]) [data-ep-open]`
+			var ticked bool
+			run(browserEvaluate(`(() => { const m = document.querySelector('input[name=marker]'); if (!m.checked) m.click(); return true })()`, &ticked), chromedp.Poll[chromedp.Void](`document.querySelector('`+waiting+`') !== null`))
+			var named int
+			run(browserEvaluate(`document.querySelectorAll('[data-ep-open][aria-label^="Waiting emoji: "]').length`, &named))
+			if named != 1 {
+				t.Fatalf("%d buttons are named Waiting emoji", named)
+			}
+			run(chromedp.Click(chromedp.CSS(waiting)), chromedp.Poll[chromedp.Void](`document.querySelector('.ep-pop:not([hidden]) .ep-item[data-name=eyes]') !== null`),
+				browserEvaluate(`(() => { document.querySelector('.ep-pop:not([hidden]) .ep-item[data-name=eyes]').click(); return true })()`, &ticked),
+				chromedp.Poll[chromedp.Void](`document.querySelector('input[name=marker_reaction]')?.value === 'eyes'`))
+			for i := 0; i < 100 && f.workspace().Workflow.Delete.Marker != "eyes"; i++ {
+				time.Sleep(50 * time.Millisecond)
+			}
+			if got := f.workspace().Workflow.Delete.Marker; got != "eyes" {
+				t.Errorf("waiting emoji saved as %q", got)
+			}
+			noOverflow("rules-status-emoji")
+			capture("rules-status-emoji")
 			capture("rules-more")
 
 			// Logs holds the technical parts.

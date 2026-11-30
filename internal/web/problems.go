@@ -341,7 +341,8 @@ func (a *App) failingDelete(ws string) (pluginapi.Key, bool) {
 }
 
 // status is the workspace's one-word state: Working · instant, Working ·
-// checks every N, Paused, Slowed down, Needs attention or Not connected.
+// checks every N, Paused (also while every workflow step is off), Slowed
+// down, Needs attention or Not connected.
 type status struct {
 	Word, Kind string
 	// Instant is the plugin's "Make it instant" link while polling.
@@ -436,6 +437,9 @@ func (a *App) statusWord(running *app.Running, p probeState, cards []problemCard
 		return status{Word: "Paused", Kind: "paused"}
 	case p.done && p.health.Rejected || health.State == "failed" || health.State == "quarantined" || health.State == "stopped":
 		return status{Word: "Not connected", Kind: "off"}
+	case running.Entry.Workspace.Workflow.SaveOff:
+		// Every step is off: nothing is saved until Save is turned on.
+		return status{Word: "Paused · every step is off", Kind: "paused"}
 	case hard(cards):
 		return status{Word: "Needs attention", Kind: "attention"}
 	case health.Realtime:

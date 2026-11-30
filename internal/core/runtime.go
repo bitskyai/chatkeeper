@@ -360,6 +360,11 @@ func (r *Runtime) capture(ctx context.Context, s pluginapi.Session, k pluginapi.
 // captureWith archives k; force replaces the reaction rule with an explicit
 // request (a workflow step), every other check is unchanged.
 func (r *Runtime) captureWith(ctx context.Context, s pluginapi.Session, k pluginapi.Key, item string, force bool) (bool, error) {
+	if r.Workspace.Workflow.SaveOff && !force {
+		// The Save step is off: a reaction saves nothing, and a thread saved
+		// earlier is left as it is.
+		return false, nil
+	}
 	root, e := Call(ctx, r.HookTimeout, func(c context.Context) (pluginapi.Root, error) { return s.Root(c, k.Channel, k.RootTS) })
 	if e != nil {
 		return false, e

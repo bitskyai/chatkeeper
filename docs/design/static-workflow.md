@@ -11,7 +11,7 @@ reaction is used. Nothing has to be built in Slack, and every step is set in
 
 ```
 reaction ──▶ 1 Archive ──▶ 2 Save thread file ──▶ 3 Notify ──▶ 4 Delete from source
-            (always on)    (on in new setup)      (on in new    (on in new setup,
+            (on by default) (on in new setup)       (on in new    (on in new setup,
                                                    setup)        1 minute + every cleanup gate)
 ```
 
@@ -56,6 +56,8 @@ workspaces:
     cleanup: {…}                        # step 4 gates (unchanged, see Rules > More options)
     workflow:
       mode: builtin                     # builtin | builder
+      save:
+        enabled: true                   # false: a reaction saves nothing; every step below must be off
       save_file:
         enabled: false
         format: markdown                # json | markdown (md) | text (txt)
@@ -95,7 +97,14 @@ built-in workflow, without blocking. One worker processes threads in order,
 and a 30-second timer wakes it for due deletes and retries. On each run it
 re-reads the stored, verified snapshot and does the following.
 
-1. **Archive** (always on). The snapshot exists and the stored root still
+1. **Archive** (on by default; `workflow.save.enabled: false` turns it off).
+   Steps 2 to 4 work from the saved copy, so they need this step: the
+   Workflow page turns them off together with it and refuses to turn one on
+   while it is off ("Delete needs Save on, so nothing is deleted without a
+   saved copy"), and a configuration with Save off and a later step or
+   cleanup on is refused. With Save off a reaction saves nothing, the
+   sentence says the workflow does nothing and Home shows it as paused. The
+   snapshot exists and the stored root still
    matches the trigger. If the root no longer matches (the reaction was
    removed), the run is marked `trigger removed`. Any scheduled delete goes
    back to waiting, which is the undo. Nothing else runs.

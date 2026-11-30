@@ -230,11 +230,16 @@ const (
 	WorkflowBuilder = "builder"
 )
 
-// BuiltinWorkflow is the fixed-order workflow: archive (always), save a
-// thread file, notify, delete from the source. Every optional step is off by
-// default.
+// BuiltinWorkflow is the fixed-order workflow: archive, save a thread file,
+// notify, delete from the source. Archive is on by default and every other
+// step off. The other steps act on the saved copy, so none of them may be on
+// while archive is off (the configuration is refused).
 type BuiltinWorkflow struct {
 	Mode string
+	// SaveOff turns the archive step off: a reaction saves nothing, so the
+	// workflow does nothing. An explicit request (an action, "save now")
+	// still archives.
+	SaveOff bool
 	// StepsOff records that the user turned the platform's automation
 	// steps off, so saving a live-connection token never turns them on.
 	StepsOff bool

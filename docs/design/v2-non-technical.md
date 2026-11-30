@@ -237,7 +237,7 @@ from Slack after 1 minute.
 │ Where                 [ All channels ChatKeeper is in ▾ ]           │
 └─────────────────────────────────────────────────────────────────────┘
           │
-┌ 1  Save the thread ───────────────────────────────── always on ─────┐
+┌ 1  Save the thread ────────────────────────────────────── [● on] ───┐
 │ Every message, reply and file, to  ~/ChatKeeper/Acme   [Change…]    │
 └─────────────────────────────────────────────────────────────────────┘
           │
@@ -262,7 +262,7 @@ from Slack after 1 minute.
 Using Slack Workflow Builder instead?  [Workflow Builder steps →]
 ```
 
-- **One fixed workflow, not a builder.** Steps cannot be added, removed or reordered; each optional step has a switch. Order is fixed because safety depends on it (save → verify → delete). This is stated nowhere; it simply has no drag handles.
+- **One fixed workflow, not a builder.** Steps cannot be added, removed or reordered; every step has a switch, Save included. Steps 2 to 4 work from the saved copy, so they need Save on: turning Save off turns them off with it (the notice names them), and each says so next to its switch ("Delete needs Save on, so nothing is deleted without a saved copy"). With every step off the sentence reads "ChatKeeper does nothing: every step is off." and Home shows the workspace as paused. Order is fixed because safety depends on it (save → verify → delete). This is stated nowhere; it simply has no drag handles.
 - **Who** (#91): `You` · `You and these…` · `Anyone`. The list has two tabs, **People** and **Apps & bots** (bots carry an `APP` badge like Slack), with a search box. Choosing a bot shows: "**Deploy Bot** will be able to save *and delete* threads by reacting. Only add apps you control." With `Anyone`, the existing rule holds: everyone's reaction saves; only you and the chosen people/apps delete. Empty tab: "No other people in this workspace yet." / "No apps or bots in this workspace yet."
   - A chosen bot is treated exactly like a chosen person: its user id joins the same delete-approval list, and every existing safety rule applies to it unchanged (adopted default, section 5).
   - ChatKeeper's own bot is never listed and is refused on save: its 📥 and ⏳ would otherwise start the workflow.

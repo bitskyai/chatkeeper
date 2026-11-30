@@ -65,7 +65,7 @@ func TestScheduledDeleteShowsOnRecentAndLogs(t *testing.T) {
 		if strings.Contains(page, "scheduled delete couldn't") {
 			t.Fatalf("%s shows a problem after a run that worked: %s", path, page)
 		}
-		if m := banned.FindString(offNav(page)); m != "" {
+		if m := bannedOn(path).FindString(offNav(page)); m != "" {
 			t.Fatalf("%s shows %q", path, m)
 		}
 	}

@@ -22,14 +22,47 @@ import (
 
 var reactionName = regexp.MustCompile(`^[a-z0-9_+'-]{1,100}$`)
 
-// applyRule saves one change of the sentence or More options. It returns a
-// short notice on success, what to fix, or the sentence a person confirms
-// before the people they chose can delete.
+// Fields the editor posts beside the ones in workflow_form.go: the two
+// status emoji (short names) and the thread file's format.
+const (
+	fieldNotifyReaction = "notify_reaction"
+	fieldMarkerReaction = "marker_reaction"
+	fieldSaveFormat     = "save_format"
+)
+
+// What the editor says, and applyRule answers, when a step that needs the
+// saved copy is asked for while Save is off.
+const (
+	needsSaveFile   = "A thread file needs Save on: it is made from the saved copy."
+	needsSaveMark   = "Marks need Save on: they show that a thread was saved."
+	needsSaveDelete = "Delete needs Save on, so nothing is deleted without a saved copy."
+)
+
+// ruleSetup is what applyRule is given for a workspace that setup has just
+// written and that is not running yet: who the pasted token belongs to and
+// the people setup offered.
+type ruleSetup struct {
+	access pluginapi.DeleteAccess
+	people []pluginapi.Choice
+	// facts is setup's directory: it knows the app's own ids (R24).
+	facts pluginapi.WorkspaceFacts
+}
+
+// applyRule saves one change of the workflow editor, from the Workflow page
+// or from setup screen 2. It returns a short notice on success, what to
+// fix, or the sentence a person confirms before the people they chose can
+// delete.
 //
 // Who may delete changes only through the who control (who_changed), and
 // adding someone needs owners_consent; every other save keeps the delete
 // owners exactly as they are.
 func (a *App) applyRule(ctx context.Context, id string, f url.Values) (string, string, string) {
+	return a.applyRuleFor(ctx, id, f, nil)
+}
+
+// applyRuleFor is applyRule; setup passes what it already knows about a
+// workspace that is not running yet.
+func (a *App) applyRuleFor(ctx context.Context, id string, f url.Values, setup *ruleSetup) (string, string, string) {
 	if !config.Writable(a.opts.Config) {
 		return "", "This configuration is managed. Change it in the configuration file.", ""
 	}
@@ -53,7 +86,9 @@ func (a *App) applyRule(ctx context.Context, id string, f url.Values) (string, s
 	manifest := entry.Plugin.Manifest()
 	running := a.running(id)
 	var access pluginapi.DeleteAccess
-	if running != nil {
+	if setup != nil {
+		access = setup.access
+	} else if running != nil {
 		// The token owner is what "You" means, so wait for the first probe.
 		p := a.probe(running)
 		for i := 0; !p.done && i < 250 && ctx.Err() == nil; i++ {
@@ -72,6 +107,9 @@ func (a *App) applyRule(ctx context.Context, id string, f url.Values) (string, s
 	del := mapIn(wf, "delete")
 	recommended := f.Get("recommended") == "1" && f.Get("consent") == "1"
 	dir := a.cachedDirectory(ctx, *entry, -1)
+	if setup != nil {
+		dir.people = setup.people
+	}
 
 	// Emoji.
 	reactions := ws.Trigger.Reactions
@@ -79,7 +117,8 @@ func (a *App) applyRule(ctx context.Context, id string, f url.Values) (string, s
 		if !reactionName.MatchString(emoji) {
 			return "", "Choose an emoji from the list.", ""
 		}
-		if emoji == ws.Workflow.Notify.Reaction || emoji == ws.Workflow.Delete.Marker {
+		// A status emoji changed in the same save is judged below.
+		if emoji == firstNonEmpty(strings.Trim(f.Get(fieldNotifyReaction), ":"), ws.Workflow.Notify.Reaction) || emoji == firstNonEmpty(strings.Trim(f.Get(fieldMarkerReaction), ":"), ws.Workflow.Delete.Marker) {
 			return "", "ChatKeeper adds that emoji itself. Choose another one.", ""
 		}
 		reactions = []string{emoji}
@@ -97,6 +136,16 @@ func (a *App) applyRule(ctx context.Context, id string, f url.Values) (string, s
 		known := map[string]bool{}
 		for _, p := range dir.people {
 			known[p.ID] = true
+		}
+		// Everyone the pickers list, people and apps alike.
+		var facts pluginapi.WorkspaceFacts
+		if setup != nil {
+			facts = setup.facts
+		} else if running != nil {
+			facts = a.directory(ctx, id)
+			for _, p := range facts.People {
+				known[p.ID] = true
+			}
 		}
 		for _, o := range ws.Trigger.Owners {
 			known[o] = true
@@ -117,12 +166,23 @@ func (a *App) applyRule(ctx context.Context, id string, f url.Values) (string, s
 		if who != "owner" && who != "people" && who != "any" {
 			return "", "Choose who can save threads.", ""
 		}
+		// R24: the app itself is never an actor, whatever the form sent. It
+		// is known by the ids its own token answered with, never by name.
+		// Under "You" the ticks choose nobody, so they are not judged.
+		if who != "owner" {
+			if e := RefuseOwnBot(facts, f["owners"]); e != nil {
+				return "", e.Error(), ""
+			}
+		}
 		owners = []string{}
 		if installer != "" {
 			owners = append(owners, installer)
 		}
 		if who != "owner" {
 			owners = append(owners, picked...)
+		}
+		if e := RefuseOwnBot(facts, owners); e != nil {
+			return "", e.Error(), ""
 		}
 		if who != "any" && len(owners) == 0 {
 			return "", "ChatKeeper can't tell who you are yet. Choose the person under \"You and these people\", or paste your token first.", ""
@@ -208,10 +268,104 @@ func (a *App) applyRule(ctx context.Context, id string, f url.Values) (string, s
 		}
 	}
 
-	// More options.
-	if f.Get("options") == "1" {
+	// The status emoji (#94). Each must differ from the emoji that starts
+	// the workflow and from the other one.
+	notifyEmoji := ws.Workflow.Notify.Reaction
+	if nt, ok := wf["notify"].(map[string]any); ok {
+		notifyEmoji, _ = nt["reaction"].(string)
+	}
+	wasNotify := notifyEmoji
+	markerEmoji := ws.Workflow.Delete.Marker
+	for _, c := range []struct {
+		field string
+		value *string
+	}{{fieldNotifyReaction, &notifyEmoji}, {fieldMarkerReaction, &markerEmoji}} {
+		name := strings.Trim(f.Get(c.field), ":")
+		if name == "" || name == *c.value {
+			continue
+		}
+		if !reactionName.MatchString(name) {
+			return "", "Choose an emoji from the list.", ""
+		}
+		*c.value = name
+	}
+	if notifyEmoji != wasNotify || markerEmoji != ws.Workflow.Delete.Marker {
+		if slices.Contains(reactions, notifyEmoji) || slices.Contains(reactions, markerEmoji) {
+			return "", "Choose a different emoji; this one starts the workflow.", ""
+		}
+		if notifyEmoji != "" && notifyEmoji == markerEmoji {
+			return "", "Choose a different emoji; ChatKeeper already uses this one for the other mark.", ""
+		}
+		if notifyEmoji != wasNotify {
+			mapIn(wf, "notify")["reaction"] = notifyEmoji
+		}
+		if _, on := del["marker"]; on && markerEmoji != "" {
+			del["marker"] = markerEmoji
+		}
+	}
+
+	// Save, the step every other step works from. Thread file, marks and
+	// Delete need the saved copy, so turning Save off turns them off with
+	// it (the notice names them), and none can be turned on while it is off.
+	saveOff := ws.Workflow.SaveOff
+	turnedOff := []string{}
+	if posted := f[fieldSave]; len(posted) > 0 {
+		on := slices.Contains(posted, "on")
+		if on {
+			delete(wf, "save")
+		} else {
+			wf["save"] = map[string]any{"enabled": false}
+		}
+		if !on && !saveOff {
+			if ws.Workflow.SaveFile.Enabled {
+				turnedOff = append(turnedOff, "thread file")
+			}
+			if ws.Workflow.Notify.Enabled {
+				turnedOff = append(turnedOff, "marks")
+			}
+			if deletesAny(ws) || ws.Workflow.Delete.Enabled {
+				turnedOff = append(turnedOff, "Delete")
+			}
+			mapIn(wf, "save_file")["enabled"] = false
+			mapIn(wf, "notify")["enabled"] = false
+			// Nothing may delete while nothing is saved, by any path.
+			mapIn(wf, "delete")["enabled"] = false
+			if cl, ok := raw["cleanup"].(map[string]any); ok {
+				cl["enabled"] = false
+			}
+		}
+		saveOff = !on
+	}
+	savedOff := saveOff && !ws.Workflow.SaveOff // off in this very save
+	wantDelete := f.Get(fieldDelete)
+	if savedOff {
+		wantDelete = "off"
+	}
+	if saveOff && !savedOff {
+		switch {
+		case wantDelete == "on":
+			return "", needsSaveDelete, ""
+		case f.Get("options") == "1" && f.Get(fieldSaveFile) == "on":
+			return "", needsSaveFile, ""
+		case f.Get("options") == "1" && f.Get(fieldNotify) == "on":
+			return "", needsSaveMark, ""
+		}
+	}
+
+	// The step switches and what they hold. While Save is off they stay as
+	// they are: off.
+	if f.Get("options") == "1" && !saveOff {
 		sf := mapIn(wf, "save_file")
 		sf["enabled"] = f.Get("save_file") == "on"
+		if format := f.Get(fieldSaveFormat); format != "" {
+			canonical, ok := config.WorkflowFormats[format]
+			if !ok {
+				return "", "Choose one of the listed file formats.", ""
+			}
+			if canonical != ws.Workflow.SaveFile.Format {
+				sf["format"] = canonical
+			}
+		}
 		if _, has := sf["format"]; !has {
 			sf["format"] = pluginapi.FormatMarkdown
 		}
@@ -225,18 +379,19 @@ func (a *App) applyRule(ctx context.Context, id string, f url.Values) (string, s
 			sf["folder"] = folder
 		}
 		nt := mapIn(wf, "notify")
-		reaction, _ := nt["reaction"].(string)
-		if reaction == "" && manifest.Defaults.Notify != "" && !slices.Contains(reactions, manifest.Defaults.Notify) {
-			reaction = manifest.Defaults.Notify
-			nt["reaction"] = reaction
+		if notifyEmoji == "" && manifest.Defaults.Notify != "" && !slices.Contains(reactions, manifest.Defaults.Notify) && manifest.Defaults.Notify != markerEmoji {
+			notifyEmoji = manifest.Defaults.Notify
+			nt["reaction"] = notifyEmoji
 		}
-		nt["enabled"] = f.Get("notify") == "on" && (reaction != "" || nt["reply"] == true)
+		nt["enabled"] = f.Get("notify") == "on" && (notifyEmoji != "" || nt["reply"] == true)
 		if f.Get("marker") == "on" {
-			marker := firstNonEmpty(ws.Workflow.Delete.Marker, manifest.Defaults.Marker)
-			if marker != "" && !slices.Contains(reactions, marker) && marker != reaction {
+			marker := firstNonEmpty(markerEmoji, manifest.Defaults.Marker)
+			if marker != "" && !slices.Contains(reactions, marker) && marker != notifyEmoji {
 				del["marker"] = marker
 			}
-		} else {
+		} else if !ws.Workflow.SaveOff {
+			// Save was off, so the box could not be ticked: the waiting
+			// mark stays as it was.
 			delete(del, "marker")
 		}
 	}
@@ -244,13 +399,13 @@ func (a *App) applyRule(ctx context.Context, id string, f url.Values) (string, s
 	// Delete. Off stops every path that deletes: the built-in step, an
 	// older batch schedule and the platform's automation steps all need
 	// cleanup on. Pending deletes are then kept (builtinReconcile).
-	turnOn := f.Get("delete") == "on" && !deletesAny(ws)
+	turnOn := wantDelete == "on" && !deletesAny(ws)
 	// A workspace whose steps run from the platform's automation tool
 	// stays that way: Delete on lets its delete step delete, each time
 	// after the person confirms there. Nothing switches to the rule.
 	builder := builderSteps(ws)
 	switch {
-	case f.Get("delete") == "off" && (deletesAny(ws) || ws.Workflow.Delete.Enabled):
+	case wantDelete == "off" && (deletesAny(ws) || ws.Workflow.Delete.Enabled):
 		del["enabled"] = false
 		if cl, ok := raw["cleanup"].(map[string]any); ok {
 			cl["enabled"] = false
@@ -352,7 +507,7 @@ func (a *App) applyRule(ctx context.Context, id string, f url.Values) (string, s
 		return "", "That change was not saved: the settings did not pass the check. Try another choice.", ""
 	}
 	if e := a.Manager.Reload(); e != nil {
-		return "", "Saved, but ChatKeeper could not restart this workspace. Open Logs for details.", ""
+		return "", "Saved, but ChatKeeper could not restart this workspace. Open Activity for details.", ""
 	}
 	a.reconcileBuiltin()
 	a.forgetProbe(ws.ID)
@@ -367,6 +522,15 @@ func (a *App) applyRule(ctx context.Context, id string, f url.Values) (string, s
 	}
 	if turnOn {
 		return "Delete is on. Threads marked from now on are saved, then deleted.", "", ""
+	}
+	switch {
+	case savedOff && len(turnedOff) > 0:
+		list := andList(turnedOff)
+		return "Save is off, so this workflow does nothing now. " + strings.ToUpper(list[:1]) + list[1:] + " turned off with it: " + map[bool]string{true: "it needs", false: "they need"}[len(turnedOff) == 1] + " the saved copy.", "", ""
+	case savedOff:
+		return "Save is off, so this workflow does nothing now.", "", ""
+	case !saveOff && ws.Workflow.SaveOff:
+		return "Save is on. The other steps stay off until you turn them on.", "", ""
 	}
 	return "Saved.", "", ""
 }

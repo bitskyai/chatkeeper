@@ -14,6 +14,7 @@ const (
 	fieldConsent       = "consent"        // set once the person agreed to deleting
 	fieldMinutes       = "minutes"        // how long a delete waits
 	fieldOptions       = "options"        // "1" when More options was posted
+	fieldSave          = "save"           // the Save step: "on" among its values, else off
 	fieldSaveFile      = "save_file"
 	fieldSaveFolder    = "save_folder"
 	fieldNotify        = "notify"
@@ -22,7 +23,7 @@ const (
 )
 
 // workflowFields lists every field of the editor's form.
-var workflowFields = []string{fieldWho, fieldWhoChanged, fieldOwners, fieldOwnersConsent, fieldReaction, fieldChannelMode, fieldChannels, fieldDelete, fieldConsent, fieldMinutes, fieldOptions, fieldSaveFile, fieldSaveFolder, fieldNotify, fieldMarker, fieldRecommended}
+var workflowFields = []string{fieldWho, fieldWhoChanged, fieldOwners, fieldOwnersConsent, fieldReaction, fieldChannelMode, fieldChannels, fieldDelete, fieldConsent, fieldMinutes, fieldOptions, fieldSave, fieldSaveFile, fieldSaveFolder, fieldNotify, fieldMarker, fieldRecommended}
 
 // Values of fieldWho and fieldChannelMode.
 const (
