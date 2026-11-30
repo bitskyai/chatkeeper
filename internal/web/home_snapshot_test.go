@@ -323,7 +323,7 @@ func TestHomeSaysWhatWorksOnAFreePlan(t *testing.T) {
 	f.settle(t)
 	page := body(t, do("GET", "/", nil))
 	for _, want := range []string{
-		`<details class="works" id="works-fixture"><summary>What works here</summary><div id="works-list-fixture" hx-get="/" hx-trigger="every 10s" hx-select="#works-list-fixture" hx-swap="outerHTML">`,
+		`<details class="works" id="works-fixture" hx-preserve><summary>What works here</summary><div id="works-list-fixture" hx-get="/" hx-trigger="every 5s" hx-select="#works-list-fixture" hx-swap="outerHTML">`,
 		`<strong>Workflow Builder steps</strong> <span class="badge">Not available</span> Workflow Builder steps need a paid Slack plan. Your workspace is on Free. The built-in workflow does the same job. <a class="small-link" href="/workflow?workspace=fixture">Open Workflow</a>`,
 		`<strong>Older messages</strong> <span class="badge">Limited</span> Slack&#39;s Free plan hides messages older than 90 days. ChatKeeper can only save what Slack still shows.`,
 		`<span class="mark">✓</span> <strong>Save threads</strong>`,
@@ -336,10 +336,11 @@ func TestHomeSaysWhatWorksOnAFreePlan(t *testing.T) {
 			t.Fatalf("Home lacks %q: %s", want, page)
 		}
 	}
-	// What works is outside the part Home swaps every five seconds and
-	// refreshes only its own list, so an opened list stays open.
-	if polled, _, _ := strings.Cut(page, `<details class="works"`); !strings.Contains(polled, `id="workspaces"`) || strings.Contains(polled, "Workflow Builder steps") {
-		t.Fatal("the list is inside the part that is swapped whole")
+	// What works sits in the card, above Recent. Home's five-second swap
+	// keeps it as it is (so an opened list stays open); the list refreshes
+	// itself. TestBrowserHome checks both in a browser.
+	if works, recent := strings.Index(page, `<details class="works"`), strings.Index(page, "<h3>Recent</h3>"); works < 0 || recent < works {
+		t.Fatal("What works is not above Recent")
 	}
 	if strings.Contains(page, "can't see your Slack plan") {
 		t.Fatalf("a known plan is called unknown: %s", visible(page))
