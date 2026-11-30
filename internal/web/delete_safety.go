@@ -216,10 +216,23 @@ func (a *App) deleteArchived(wid string, k pluginapi.Key) {
 		slog.Warn("delete baseline unavailable", "workspace", wid, "error", errText(e))
 		return
 	}
+	if on {
+		if e := a.renewCarryReaction(entry.Workspace, k); e != nil {
+			slog.Warn("delete approval renewal unavailable", "workspace", wid, "error", errText(e))
+			return
+		}
+	}
 	if !on || ep.all {
 		return
 	}
 	if armed, e := a.armedLocked(wid, k.Channel); e == nil && armed {
+		return
+	}
+	// A terminal failure is not pending and must keep its reason and attempt
+	// count across rule changes. Re-baselining it would let Gate 8 replace
+	// that failure with a generic keep. It cannot retry without a new reaction
+	// or an explicit action, which still goes through the other safety gates.
+	if final, e := a.finalDelete(wid, k); e != nil || final {
 		return
 	}
 	// A thread carried into this epoch is not "approved before the rule".
@@ -404,7 +417,9 @@ func (a *App) baselineApprovedLocked(wid, channel, epoch string, keys []pluginap
 			continue
 		}
 		if _, e = tx.Exec(`INSERT OR IGNORE INTO delete_baseline(workspace,channel,root,at) SELECT ?1,?2,?3,?4
-			WHERE NOT EXISTS (SELECT 1 FROM delete_carried WHERE workspace=?1 AND channel=?2 AND root=?3 AND epoch=?5)`, wid, k.Channel, k.RootTS, now, epoch); e != nil {
+            WHERE NOT EXISTS (SELECT 1 FROM delete_carried WHERE workspace=?1 AND channel=?2 AND root=?3 AND epoch=?5)
+            AND NOT EXISTS (SELECT 1 FROM builtin_workflow_runs WHERE workspace=?1 AND channel=?2 AND root=?3
+                AND json_extract(state,'$.steps.delete.status')='failed' AND json_extract(state,'$.steps.delete.final')=1)`, wid, k.Channel, k.RootTS, now, epoch); e != nil {
 			return e
 		}
 	}
@@ -617,4 +632,12 @@ func (a *App) pendingDeleteAction(ctx context.Context, wid string, k pluginapi.K
 		a.builtin.enqueue(builtinItem{ws: wid, k: k})
 	}
 	return e
+}
+
+// finalDelete reports a terminal failure, which a rule change leaves alone.
+func (a *App) finalDelete(wid string, k pluginapi.Key) (bool, error) {
+	var n int
+	e := a.db.QueryRow(`SELECT count(*) FROM builtin_workflow_runs WHERE workspace=? AND channel=? AND root=?
+ AND json_extract(state,'$.steps.delete.status')='failed' AND json_extract(state,'$.steps.delete.final')=1`, wid, k.Channel, k.RootTS).Scan(&n)
+	return n > 0, e
 }

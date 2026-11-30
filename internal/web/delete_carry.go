@@ -211,8 +211,9 @@ func carryApproved(ws pluginapi.Workspace, rec *carryRecord, msgs []pluginapi.Me
 // never deletes the thread. It returns the reason the thread is kept.
 func (a *App) carryLost(ws pluginapi.Workspace, k pluginapi.Key, rec *carryRecord, msgs []pluginapi.Message) (string, error) {
 	reason, other := keptCarryGone, approved(ws, msgs)
+	var origin deleteRule
 	switch {
-	case rec.damaged || len(rec.authorizers) == 0 || rec.originRule == "":
+	case rec.damaged || len(rec.authorizers) == 0 || rec.originRule == "" || json.Unmarshal([]byte(rec.originRule), &origin) != nil:
 		reason = keptRule
 	case other:
 		reason = keptCarryOther
@@ -348,7 +349,8 @@ func (a *App) carryDecision(tx *sql.Tx, ws pluginapi.Workspace, old epochState, 
 			return keptRule, nil, nil
 		}
 	}
-	if rec != nil && (rec.damaged || len(rec.authorizers) == 0 || rec.originRule == "") {
+	var origin deleteRule
+	if rec != nil && (rec.damaged || len(rec.authorizers) == 0 || rec.originRule == "" || json.Unmarshal([]byte(rec.originRule), &origin) != nil) {
 		return keptRule, nil, nil
 	}
 	snap, e := readSnapshot(a.ctx, ws, k)
@@ -418,10 +420,47 @@ func mergeDelete(mine, loaded, cur *stepState) *stepState {
 		kept := *cur
 		kept.Marked = mine.Marked
 		return &kept
+	case loaded.Status == statusSkipped && cur.Status == statusWaiting && mine.Status == statusSkipped && mine.Error == loaded.Error && (loaded.Error == keptCarryGone || loaded.Error == keptCarryOther):
+		// Capture observed all approvals absent after this stale worker loaded
+		// the kept carry. Preserve the wait for a fresh reaction.
+		renewed := *cur
+		return &renewed
 	case cur.Epoch != loaded.Epoch && mine.Epoch == loaded.Epoch:
 		carried := *mine
 		carried.Epoch = cur.Epoch
 		return &carried
 	}
 	return mine
+}
+
+// renewCarryReaction runs only for the thread just re-archived, under
+// epochMu. Observing every eligible approval absent permits a later fresh
+// reaction; an old approval that remains can never renew a kept carry.
+func (a *App) renewCarryReaction(ws pluginapi.Workspace, k pluginapi.Key) error {
+	if !stepEnabled(ws, stepDelete) {
+		return nil
+	}
+	run, e := a.loadRun(ws.ID, k)
+	if e != nil {
+		return e
+	}
+	if run == nil {
+		return nil
+	}
+	s := run.Steps[stepDelete]
+	if s == nil || s.Status != statusSkipped || (s.Error != keptCarryGone && s.Error != keptCarryOther) {
+		return nil
+	}
+	snap, e := readSnapshot(a.ctx, ws, k)
+	if e != nil || snap == nil || len(snap.Messages) == 0 || approved(ws, snap.Messages) {
+		return e
+	}
+	// Capture must not save the whole run: the worker may have completed
+	// another step since loadRun. Change only this field in the latest row.
+	_, e = a.db.Exec(`UPDATE builtin_workflow_runs SET state=json_set(state,'$.steps.delete.status',?)
+        WHERE workspace=? AND channel=? AND root=?
+        AND json_extract(state,'$.steps.delete.status')='skipped'
+        AND json_extract(state,'$.steps.delete.error') IN (?,?)`,
+		statusWaiting, ws.ID, k.Channel, k.RootTS, keptCarryGone, keptCarryOther)
+	return e
 }
