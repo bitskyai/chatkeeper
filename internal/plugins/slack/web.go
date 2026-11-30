@@ -328,7 +328,9 @@ func (c *Client) Download(ctx context.Context, rawURL string) ([]byte, error) {
 type Session struct {
 	client         *Client
 	team, appToken string
-	live           liveState
+	// app is the app's id, for links to its settings pages; may be "".
+	app  string
+	live liveState
 	// triggers are the configured reaction names (tone suffixes folded) used
 	// to decide which realtime reaction events are worth a thread-root lookup.
 	triggers map[string]bool
@@ -437,12 +439,32 @@ type liveState struct {
 	mu        sync.Mutex
 	connected bool
 	detail    string
+	// failure is why the connection cannot open; zero while it is open or
+	// only reconnecting after a close.
+	failure pluginapi.LiveFailure
 }
 
 func (l *liveState) set(connected bool, detail string) {
 	l.mu.Lock()
 	l.connected, l.detail = connected, detail
+	if connected {
+		l.failure = pluginapi.LiveFailure{}
+	}
 	l.mu.Unlock()
+}
+
+// fail records why the connection could not open.
+func (l *liveState) fail(failure pluginapi.LiveFailure) {
+	l.mu.Lock()
+	l.connected, l.detail, l.failure = false, failure.Text, failure
+	l.mu.Unlock()
+}
+
+// RealtimeFailure is why the live connection cannot open, or zero.
+func (s *Session) RealtimeFailure() pluginapi.LiveFailure {
+	s.live.mu.Lock()
+	defer s.live.mu.Unlock()
+	return s.live.failure
 }
 func (s *Session) RealtimeStatus() (bool, string) {
 	if s.appToken == "" {

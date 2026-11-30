@@ -22,10 +22,13 @@ reaction ──▶ 1 Archive ──▶ 2 Save thread file ──▶ 3 Notify ─
 | **Built-in workflow** (default) | ChatKeeper, on the trigger reaction | any, including Free | `workflow.mode: builtin` |
 | **Workflow Builder steps** | Slack Workflow Builder calls ChatKeeper (#46) | paid only | `workflow.mode: builder` |
 
-The two modes never both run, so a reaction can't fire one thread twice.
+The two modes never both run. `workflow_steps` (**Run workflow steps**)
+answers Workflow Builder's step calls; it may also be on beside the built-in
+mode, where the rule keeps running and a step archives the same thread under
+the same key. Builder mode needs it on. New installs turn it on; saving an app
+token turns it on unless the user switched it off (`workflow.steps_off: true`).
 Existing configs with `workflow_steps: true` and no `workflow.mode` keep
-builder mode. `workflow_steps` stays as a legacy key, and Settings writes it so
-it always matches the mode.
+builder mode.
 
 **Plan detection.** ChatKeeper doesn't detect the plan. `team.info` documents
 no plan field: its team object has only `id`, `name`, `domain`,
@@ -68,7 +71,7 @@ workspaces:
 
 Validation fails the whole config (as every other key does) when:
 
-- `mode` is not `builtin` or `builder`, or it contradicts `workflow_steps`;
+- `mode` is `builder` while `workflow_steps` is `false`, or is not `builtin` or `builder`;
 - `format` is not one of the accepted names;
 - `folder` is longer than 200 bytes, is absolute, has a `..` segment, has more
   than 4 segments or contains a NUL byte;

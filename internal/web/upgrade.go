@@ -7,6 +7,7 @@ import (
 	"maps"
 	"net/http"
 	"net/url"
+	"slices"
 	"strings"
 	"time"
 
@@ -108,9 +109,18 @@ func (a *App) upgradeLinks(running *app.Running) []pluginapi.Link {
 	if !config.Writable(a.opts.Config) {
 		return nil
 	}
+	out := []pluginapi.Link{}
+	for _, step := range a.missingUpgrades(running) {
+		out = append(out, pluginapi.Link{Label: step.Upgrade, URL: "/settings/upgrade?" + url.Values{"workspace": {running.Entry.Workspace.ID}, "step": {step.ID}}.Encode()})
+	}
+	return out
+}
+
+// missingUpgrades lists Upgrade steps whose secret fields are not saved.
+func (a *App) missingUpgrades(running *app.Running) []pluginapi.SetupStep {
 	var raw map[string]any
 	_ = json.Unmarshal(running.Entry.Workspace.Settings, &raw)
-	out := []pluginapi.Link{}
+	out := []pluginapi.SetupStep{}
 	for _, step := range running.Entry.Plugin.SetupFlow() {
 		if step.Upgrade == "" {
 			continue
@@ -123,7 +133,7 @@ func (a *App) upgradeLinks(running *app.Running) []pluginapi.Link {
 			}
 		}
 		if missing {
-			out = append(out, pluginapi.Link{Label: step.Upgrade, URL: "/settings/upgrade?" + url.Values{"workspace": {running.Entry.Workspace.ID}, "step": {step.ID}}.Encode()})
+			out = append(out, step)
 		}
 	}
 	return out
@@ -201,6 +211,7 @@ func (a *App) upgrade(w http.ResponseWriter, r *http.Request, csrf string) {
 			result, e = call(hook, input)
 		}
 		if e == nil && result.OK && !tested {
+			saved := []string{}
 			for k, v := range entered {
 				if v == "" {
 					continue
@@ -210,7 +221,9 @@ func (a *App) upgrade(w http.ResponseWriter, r *http.Request, csrf string) {
 					http.Error(w, "Credential save failed. Environment credentials must be changed on the host.", http.StatusBadRequest)
 					return
 				}
+				saved = append(saved, k)
 			}
+			a.stepsOnWithLiveToken(running.Entry, saved)
 			if a.Manager.Reload() != nil {
 				http.Error(w, "Configuration reload failed; previous configuration retained", http.StatusBadRequest)
 				return
@@ -238,4 +251,53 @@ func (a *App) upgrade(w http.ResponseWriter, r *http.Request, csrf string) {
 	}
 	a.redactPage(&pg, creds)
 	a.render(w, pg)
+}
+
+// stepsOnWithLiveToken turns the platform's automation steps on once a
+// live-connection token (an Upgrade step's secret) is saved: steps arrive
+// only over that connection. A user's own switch-off is kept: an install
+// from before steps_off that already has workflow_steps: false counts as
+// one and gets steps_off recorded. The steps run beside the rule, so the
+// built-in workflow is pinned and never stopped. Call it before reloading.
+func (a *App) stepsOnWithLiveToken(entry config.Entry, saved []string) {
+	ws := entry.Workspace
+	if ws.WorkflowSteps || ws.Workflow.StepsOff || !config.Writable(a.opts.Config) {
+		return
+	}
+	if _, ok := entry.Plugin.(pluginapi.ActionSetup); !ok || !entry.Plugin.Manifest().Capabilities.Realtime {
+		return
+	}
+	live := false
+	for _, step := range entry.Plugin.SetupFlow() {
+		if step.Upgrade == "" {
+			continue
+		}
+		for _, f := range schemaFields(step.Schema) {
+			live = live || slices.Contains(saved, f.Name)
+		}
+	}
+	if !live {
+		return
+	}
+	var raw map[string]any
+	_ = json.Unmarshal(ws.Settings, &raw)
+	if raw == nil {
+		return
+	}
+	wf, _ := raw["workflow"].(map[string]any)
+	if wf == nil {
+		wf = map[string]any{}
+	}
+	raw["workflow"] = wf
+	if on, has := raw["workflow_steps"]; has && on == false {
+		wf["steps_off"] = true
+	} else {
+		raw["workflow_steps"] = true
+		// Without a mode, workflow_steps alone would read as steps
+		// instead of the rule.
+		if _, has := wf["mode"]; !has {
+			wf["mode"] = pluginapi.WorkflowBuiltin
+		}
+	}
+	_ = config.UpdateValidated(a.opts.Config, ws.ID, raw, func(path string) error { _, err := config.Load(path, false); return err })
 }

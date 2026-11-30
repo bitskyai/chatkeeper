@@ -514,7 +514,7 @@ func parseWorkflow(v any, ws *pluginapi.Workspace, legacy bool) error {
 	}
 	if v != nil {
 		m, ok := mapping(v)
-		if !ok || !keys(m, "mode", "save_file", "notify", "delete") {
+		if !ok || !keys(m, "mode", "save_file", "notify", "delete", "steps_off") {
 			return ErrConfig
 		}
 		if mode, has := m["mode"]; has {
@@ -522,7 +522,9 @@ func parseWorkflow(v any, ws *pluginapi.Workspace, legacy bool) error {
 			if wf.Mode != pluginapi.WorkflowBuiltin && wf.Mode != pluginapi.WorkflowBuilder {
 				return ErrConfig
 			}
-			if legacy && ws.WorkflowSteps != (wf.Mode == pluginapi.WorkflowBuilder) {
+			// The automation steps may run beside the rule, but steps
+			// instead of the rule need them on.
+			if legacy && !ws.WorkflowSteps && wf.Mode == pluginapi.WorkflowBuilder {
 				return ErrConfig
 			}
 		}
@@ -535,6 +537,9 @@ func parseWorkflow(v any, ws *pluginapi.Workspace, legacy bool) error {
 				*dst = b
 			}
 			return nil
+		}
+		if flag(m, "steps_off", &wf.StepsOff) != nil {
+			return ErrConfig
 		}
 		if v, has := m["save_file"]; has {
 			sf, ok := mapping(v)
@@ -605,6 +610,6 @@ func parseWorkflow(v any, ws *pluginapi.Workspace, legacy bool) error {
 		return ErrConfig
 	}
 	ws.Workflow = wf
-	ws.WorkflowSteps = wf.Mode == pluginapi.WorkflowBuilder
+	ws.WorkflowSteps = ws.WorkflowSteps || wf.Mode == pluginapi.WorkflowBuilder
 	return nil
 }

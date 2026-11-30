@@ -142,7 +142,7 @@ func (a *App) workflowSettings(w http.ResponseWriter, r *http.Request, csrf stri
 	if n := r.FormValue("moved"); n != "" {
 		pg.Notice = "Archive moved: " + n + " threads copied and verified. The old folder " + r.FormValue("old") + " was kept; delete it after you check the archive."
 	}
-	if pg.Mode == pluginapi.WorkflowBuilder {
+	if pg.Enabled {
 		pg.Problems = a.workflowProblems(*entry)
 	}
 	render(http.StatusOK)
@@ -166,21 +166,31 @@ func (a *App) workflowForm(r *http.Request, entry config.Entry, pg *workflowSett
 		}
 		return raw, ""
 	}
-	mode := r.FormValue("mode")
-	if mode == "" { // the earlier form had only "Run workflow steps"
-		mode = pluginapi.WorkflowBuiltin
-		if r.FormValue("enabled") == "true" {
-			mode = pluginapi.WorkflowBuilder
+	wf, _ := raw["workflow"].(map[string]any)
+	if wf == nil {
+		wf = map[string]any{}
+	}
+	mode, steps := r.FormValue("mode"), r.FormValue("enabled") == "true"
+	if mode == "" {
+		// "Run workflow steps" runs them beside the rule; turning them
+		// off also ends steps instead of the rule.
+		mode = ws.Workflow.Mode
+		if !steps || mode == "" {
+			mode = pluginapi.WorkflowBuiltin
 		}
+	} else {
+		steps = mode == pluginapi.WorkflowBuilder
 	}
 	if mode != pluginapi.WorkflowBuiltin && mode != pluginapi.WorkflowBuilder {
 		return nil, "Choose a workflow mode."
 	}
-	pg.Mode = mode
-	raw["workflow_steps"] = mode == pluginapi.WorkflowBuilder
-	wf, _ := raw["workflow"].(map[string]any)
-	if wf == nil {
-		wf = map[string]any{}
+	pg.Mode, pg.Enabled = mode, steps
+	raw["workflow_steps"] = steps
+	// Remember a switch-off so a later app token does not undo it.
+	if steps {
+		delete(wf, "steps_off")
+	} else {
+		wf["steps_off"] = true
 	}
 	// Switching to the built-in steps never turns their Delete on: that
 	// needs the consent on Rules and starts a new delete epoch there.

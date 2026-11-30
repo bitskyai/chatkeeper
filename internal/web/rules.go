@@ -75,9 +75,11 @@ type rulesView struct {
 	Recent                   []recentRow
 	Error, Notice            string
 	Join                     *ruleChoice
-	Open                     string
-	Managed                  bool
-	Others                   []string
+	// Problems are the live connection's, the same lines Home shows.
+	Problems []problemCard
+	Open     string
+	Managed  bool
+	Others   []string
 	// Self is the archive owner shown as "you" while the token's owner is
 	// unknown; the form keeps them among the owners.
 	Self string
@@ -411,6 +413,7 @@ func (a *App) rulesView(ctx context.Context, running *app.Running, csrf string) 
 	p := a.probe(running)
 	v := &rulesView{Workspace: ws.ID, CSRF: csrf, Platform: manifest.Name, Managed: !config.Writable(a.opts.Config)}
 	v.Sentence = a.sentence(running, dir, p.access)
+	v.Problems = a.liveProblems(running)
 	installer, inferred := shownInstaller(ws, p.access)
 	v.Installer = "you"
 	if inferred {
@@ -828,8 +831,12 @@ func (a *App) applyRule(ctx context.Context, id string, f url.Values) (string, s
 			tr["owners"] = owners
 		}
 		if !builder {
+			// Leaving steps-instead-of-the-rule turns those steps off; the
+			// steps beside the rule stay as they are.
+			if !ws.Builtin() {
+				raw["workflow_steps"] = false
+			}
 			wf["mode"] = pluginapi.WorkflowBuiltin
-			raw["workflow_steps"] = false
 			del["enabled"] = true
 			if _, has := del["undo_minutes"]; !has {
 				del["undo_minutes"] = 1
@@ -854,8 +861,10 @@ func (a *App) applyRule(ctx context.Context, id string, f url.Values) (string, s
 	}
 
 	if recommended {
+		if !ws.Builtin() {
+			raw["workflow_steps"] = false
+		}
 		wf["mode"] = pluginapi.WorkflowBuiltin
-		raw["workflow_steps"] = false
 		// Older deletes become the built-in step, as the consent says.
 		if deletesAny(ws) && !deleteOn(ws) {
 			del["enabled"] = true

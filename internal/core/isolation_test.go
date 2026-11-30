@@ -22,6 +22,9 @@ type fixturePlugin struct {
 	hooks   pluginapi.ContentHooks
 }
 
+func (p fixturePlugin) Manifest() pluginapi.Manifest {
+	return pluginapi.Manifest{Capabilities: pluginapi.Capabilities{ReadHistory: true, Realtime: true}}
+}
 func (p fixturePlugin) NewSession(context.Context, pluginapi.Workspace, pluginapi.Env) (pluginapi.Session, error) {
 	return p.session, nil
 }

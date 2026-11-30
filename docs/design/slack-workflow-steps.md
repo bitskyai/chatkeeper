@@ -1,6 +1,6 @@
 # ChatKeeper steps in Slack Workflow Builder
 
-Status: implemented on `feat/slack-workflow-steps`. You opt in for each workspace: set `workflow_steps: true` and use the workflow manifest.
+Status: implemented on `feat/slack-workflow-steps`. New installs have `workflow_steps: true` (Run workflow steps, beside the rule); add the app token and use the workflow manifest.
 
 ChatKeeper provides its actions as **custom steps**. You can chain them in
 Workflow Builder with any other app's steps. Each step has typed outputs, and

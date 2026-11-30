@@ -84,7 +84,9 @@ func applyInstallDefaults(ctx context.Context, p pluginapi.Plugin, entry map[str
 		"notify":    notify,
 		"delete":    del,
 	}
-	entry["workflow_steps"] = false
+	// The platform's automation steps run beside the rule; they need the
+	// live-connection token and the steps added to the app.
+	entry["workflow_steps"] = true
 	if after == AfterArchiveDelete {
 		cleanup, _ := entry["cleanup"].(map[string]any)
 		if cleanup == nil {

@@ -192,6 +192,7 @@ func (a *App) settings(w http.ResponseWriter, r *http.Request, csrf string) {
 			case "/settings/credentials":
 				var raw map[string]any
 				_ = json.Unmarshal(running.Entry.Workspace.Settings, &raw)
+				saved := []string{}
 				for _, f := range schemaFields(running.Entry.Plugin.CredentialSchema()) {
 					if v := r.FormValue(f.Name); v != "" {
 						name := credentialReference(running.Entry.Plugin, raw, f.Name)
@@ -199,8 +200,10 @@ func (a *App) settings(w http.ResponseWriter, r *http.Request, csrf string) {
 							http.Error(w, "Credential rotation failed. Environment credentials must be changed on the host.", http.StatusBadRequest)
 							return
 						}
+						saved = append(saved, f.Name)
 					}
 				}
+				a.stepsOnWithLiveToken(running.Entry, saved)
 			}
 		}
 		if !found {

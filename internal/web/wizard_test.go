@@ -9,6 +9,7 @@ import (
 	"github.com/bitskyai/chatkeeper/internal/config"
 	"github.com/bitskyai/chatkeeper/internal/plugins/slack/slacktest"
 	"github.com/bitskyai/chatkeeper/internal/web"
+	"github.com/bitskyai/chatkeeper/pkg/pluginapi"
 	"github.com/zalando/go-keyring"
 	"html"
 	"io"
@@ -136,6 +137,45 @@ func TestWizardBackTestSkipPickerAndCheckNow(t *testing.T) {
 	if e != nil || len(cfg.Workspaces) != 1 {
 		t.Fatal(e)
 	}
+	// A new install runs the automation steps beside its rule.
+	if ws := cfg.Workspaces[0].Workspace; !ws.WorkflowSteps || !ws.Builtin() {
+		t.Fatalf("new install: steps %v, rule %v", ws.WorkflowSteps, ws.Builtin())
+	}
+	// setSteps rewrites the workspace as an older install had it: steps
+	// is nil to leave workflow_steps out, and an empty mode drops
+	// workflow.mode.
+	setSteps := func(steps *bool, off bool, mode string) {
+		t.Helper()
+		var raw map[string]any
+		_ = json.Unmarshal(cfg.Workspaces[0].Workspace.Settings, &raw)
+		delete(raw, "workflow_steps")
+		if steps != nil {
+			raw["workflow_steps"] = *steps
+		}
+		wf := raw["workflow"].(map[string]any)
+		if off {
+			wf["steps_off"] = true
+		} else {
+			delete(wf, "steps_off")
+		}
+		delete(wf, "mode")
+		if mode != "" {
+			wf["mode"] = mode
+		}
+		if e := config.UpdateValidated(cfgPath, "fixture", raw, func(path string) error { _, err := config.Load(path, false); return err }); e != nil {
+			t.Fatal(e)
+		}
+		if e := a.Manager.Reload(); e != nil {
+			t.Fatal(e)
+		}
+	}
+	no, yes := false, true
+	// An install from before steps_off with workflow_steps and
+	// workflow.mode left out runs only the built-in rule.
+	setSteps(nil, false, "")
+	if ws := a.Manager.List()[0].Entry.Workspace; ws.WorkflowSteps || !ws.Builtin() {
+		t.Fatalf("older install: steps %v, rule %v", ws.WorkflowSteps, ws.Builtin())
+	}
 	// Enable instant capture reopens the app-level token step for the
 	// polling-only workspace, rejects another app's token and saves a good one.
 	upgrade := "/settings/upgrade?step=app_token&workspace=fixture"
@@ -143,6 +183,19 @@ func TestWizardBackTestSkipPickerAndCheckNow(t *testing.T) {
 	// The dashboard's Make it instant opens the same paste box as setup,
 	// with the step's instructions; the upgrade page stays available.
 	c.expect("Your threads, kept safe", "Make it instant")
+	// Without the app token Home and Rules say what is off in one line,
+	// with a link to the same paste box; the workspace keeps working.
+	const need = "Automation steps and instant capture need the app token (xapp-)."
+	fix := regexp.MustCompile(`<a class="button small" href="/settings/connect\?step=app_token(&amp;|&)workspace=fixture">Paste app token</a>`)
+	c.expect("Your threads, kept safe", need, "Working · checks every")
+	if !fix.MatchString(c.body) {
+		t.Fatal("Home does not link to the paste box")
+	}
+	c.do("GET", "/rules?workspace=fixture", nil)
+	if !strings.Contains(c.body, need) || !fix.MatchString(c.body) {
+		t.Fatal("Rules does not ask for the app token")
+	}
+	c.do("GET", "/", nil)
 	if !regexp.MustCompile(`href="/settings/connect\?step=app_token(&amp;|&)workspace=fixture"`).MatchString(c.body) {
 		t.Fatal(regexp.MustCompile(`href="[^"]*connect[^"]*"`).FindAllString(c.body, -1))
 	}
@@ -170,9 +223,53 @@ func TestWizardBackTestSkipPickerAndCheckNow(t *testing.T) {
 	if strings.Contains(c.body, "Make it instant") {
 		t.Fatal("upgrade still offered after saving the token")
 	}
+	if strings.Contains(c.body, need) || strings.Contains(c.body, "Paste app token") {
+		t.Fatal("app token still asked for after saving it")
+	}
+	c.do("GET", "/rules?workspace=fixture", nil)
+	if strings.Contains(c.body, need) || strings.Contains(c.body, "Paste app token") {
+		t.Fatal("Rules still asks for the app token after saving it")
+	}
 	cfg, e = config.LoadWithResolver(cfgPath, true, func(k string) string { v, _, _ := a.Secrets.Get(k); return v })
 	if e != nil || cfg.Workspaces[0].Credentials["app_token"] != "xapp-synthetic" {
 		t.Fatal("app token not saved", e)
+	}
+	// Saving the app token turns the steps on beside the rule: the built-in
+	// workflow keeps running.
+	if ws := cfg.Workspaces[0].Workspace; !ws.WorkflowSteps || !ws.Builtin() {
+		t.Fatalf("app token saved: steps %v, rule %v", ws.WorkflowSteps, ws.Builtin())
+	}
+	if ws := a.Manager.List()[0].Entry.Workspace; !ws.WorkflowSteps || !ws.Builtin() {
+		t.Fatalf("running workspace: steps %v, rule %v", ws.WorkflowSteps, ws.Builtin())
+	}
+	saveToken := func() pluginapi.Workspace {
+		t.Helper()
+		c.do("POST", "/settings/upgrade", url.Values{"workspace": {"fixture"}, "step": {"app_token"}, "app_token": {"xapp-synthetic"}, "action": {"save"}})
+		cfg, e = config.LoadWithResolver(cfgPath, true, func(k string) string { v, _, _ := a.Secrets.Get(k); return v })
+		if e != nil {
+			t.Fatal(e)
+		}
+		return cfg.Workspaces[0].Workspace
+	}
+	// A user who switched them off keeps them off.
+	setSteps(&no, true, pluginapi.WorkflowBuiltin)
+	if ws := saveToken(); ws.WorkflowSteps || !ws.Builtin() {
+		t.Fatal("saving the app token undid the user's switch-off")
+	}
+	// An install from before steps_off that had them off: that is the
+	// user's choice too, and it is recorded.
+	setSteps(&no, false, "")
+	if ws := saveToken(); ws.WorkflowSteps || !ws.Workflow.StepsOff || !ws.Builtin() {
+		t.Fatalf("older off install: steps %v, steps_off %v, rule %v", ws.WorkflowSteps, ws.Workflow.StepsOff, ws.Builtin())
+	}
+	setSteps(&no, false, pluginapi.WorkflowBuiltin)
+	if ws := saveToken(); ws.WorkflowSteps || !ws.Workflow.StepsOff {
+		t.Fatal("older off install with a mode: steps turned on")
+	}
+	// Steps already on stay on, and the rule keeps running.
+	setSteps(&yes, false, pluginapi.WorkflowBuiltin)
+	if ws := saveToken(); !ws.WorkflowSteps || !ws.Builtin() {
+		t.Fatal("steps on: rule stopped")
 	}
 	// The viewer shows glyphs and marks trigger reactions.
 	c.do("GET", "/view/fixture/CFIXTURE/100.000001", nil)

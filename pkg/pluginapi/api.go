@@ -205,6 +205,27 @@ type RealtimeReporter interface {
 	RealtimeStatus() (connected bool, detail string)
 }
 
+// RealtimeFailer is an optional Session extension: why the live connection
+// cannot open. It is the zero LiveFailure while the connection is open or is
+// only connecting again.
+type RealtimeFailer interface {
+	RealtimeFailure() LiveFailure
+}
+
+// LiveFailure says, for a non-technical reader, why the live connection
+// cannot open and how to fix it.
+type LiveFailure struct {
+	// Text is the plain sentence shown; "" means no failure.
+	Text string
+	// Code is the platform's own error code, shown only in small print.
+	Code string
+	// Links open the platform's settings page where the fix is made.
+	Links []Link
+	// Paste reports whether pasting a new token fixes it, so the dashboard
+	// offers the paste box only then.
+	Paste bool
+}
+
 // ReplyReaction is a reaction on a non-root message, reported by diagnostics only.
 type ReplyReaction struct {
 	Channel, RootTS, TS, Name string
@@ -456,11 +477,15 @@ type SetupStep struct {
 	Links                 []Link
 	Copy                  []CopyText
 	Upgrade               string
-	Schema                json.RawMessage
-	Run                   func(context.Context, SetupState, json.RawMessage, Env) (StepResult, error)
-	Prepare               func(context.Context, SetupState, Env) (StepResult, error)
-	Test                  func(context.Context, SetupState, json.RawMessage, Env) (StepResult, error)
-	Skip, SkipNote        string
+	// UpgradeNeed, when set, is one plain line the dashboard and Rules
+	// show while this step's secret fields are unset: what is off without
+	// them. UpgradeFix labels its link to the paste box.
+	UpgradeNeed, UpgradeFix string
+	Schema                  json.RawMessage
+	Run                     func(context.Context, SetupState, json.RawMessage, Env) (StepResult, error)
+	Prepare                 func(context.Context, SetupState, Env) (StepResult, error)
+	Test                    func(context.Context, SetupState, json.RawMessage, Env) (StepResult, error)
+	Skip, SkipNote          string
 	// Trouble is fallback guidance (plain text, one paragraph per line) that
 	// the simple setup shows collapsed under "Having trouble?", so the step's
 	// Body can stay one or two short sentences.
