@@ -43,7 +43,7 @@ type workflowFixture struct {
 // newWorkflowFixture runs a desktop app connected to the fake source over
 // Socket Mode. The root carries only the delete-approval reaction (no archive
 // reaction), so archiving proves the step itself is the trigger.
-func newWorkflowFixture(t *testing.T, steps bool) *workflowFixture {
+func newWorkflowFixture(t *testing.T, steps bool, configure ...func(*workflowFixture)) *workflowFixture {
 	f := &workflowFixture{t: t, fake: slacktest.New(t), home: t.TempDir(), seen: map[string]int{}}
 	msg := pluginapi.Message{"ts": "1000000000.000001", "user": "UBOT", "text": "Deploy notes\nsecond line", "reply_count": 0, "reactions": []any{map[string]any{"name": "wastebasket", "users": []string{"UOWNER"}, "count": 1}}}
 	deleted := false
@@ -85,6 +85,9 @@ func newWorkflowFixture(t *testing.T, steps bool) *workflowFixture {
 		f.deletes++
 		f.mu.Unlock()
 		fmt.Fprint(w, `{"ok":true,"channel":"CFIXTURE","ts":"1000000000.000001"}`)
+	}
+	for _, setup := range configure {
+		setup(f)
 	}
 	t.Setenv("SLACK_BOT_TOKEN", "xoxb-synthetic")
 	t.Setenv("SLACK_APP_TOKEN", "xapp-synthetic")
@@ -620,13 +623,14 @@ func TestWorkflowSlowStepDoesNotBlockReader(t *testing.T) {
 // private or public, cannot authorize deleting its thread.
 func TestWorkflowDeleteNeedsConfirmedMember(t *testing.T) {
 	for _, private := range []bool{true, false} {
-		f := newWorkflowFixture(t, true)
-		f.fake.Overrides["conversations.info"] = func(w http.ResponseWriter, r *http.Request) {
-			fmt.Fprintf(w, `{"ok":true,"channel":{"id":%q,"is_private":%t,"is_member":true}}`, r.URL.Query().Get("channel"), private)
-		}
-		f.fake.Overrides["conversations.members"] = func(w http.ResponseWriter, r *http.Request) {
-			fmt.Fprint(w, `{"ok":true,"members":["UBOT","USOMEONE"]}`)
-		}
+		f := newWorkflowFixture(t, true, func(f *workflowFixture) {
+			f.fake.Overrides["conversations.info"] = func(w http.ResponseWriter, r *http.Request) {
+				fmt.Fprintf(w, `{"ok":true,"channel":{"id":%q,"is_private":%t,"is_member":true}}`, r.URL.Query().Get("channel"), private)
+			}
+			f.fake.Overrides["conversations.members"] = func(w http.ResponseWriter, r *http.Request) {
+				fmt.Fprint(w, `{"ok":true,"members":["UBOT","USOMEONE"]}`)
+			}
+		})
 		link := "https://fixture.slack.com/archives/CFIXTURE/p1000000000000001"
 		id := f.start(pluginapi.ActionDeleteThread, map[string]any{"message_link": link, "user_id": "UOWNER"})
 		nonce, ts := f.confirmation(1, "UOWNER")

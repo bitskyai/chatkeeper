@@ -3,10 +3,12 @@ package web
 import (
 	"errors"
 	"html/template"
+
+	"github.com/bitskyai/chatkeeper/pkg/pluginapi"
 )
 
 func simpleTemplateFuncs() template.FuncMap {
-	return template.FuncMap{"minutes": func() []string { return []string{"0", "1", "10", "60", "1440"} }, "delay": delayLabel, "recent": recentList, "rulesURL": rulesURL, "connectURL": connectURL, "dict": dict, "emoji": func(name string) string {
+	return template.FuncMap{"redact": pluginapi.Redact, "minutes": func() []string { return []string{"0", "1", "10", "60", "1440"} }, "delay": delayLabel, "recent": recentList, "rulesURL": rulesURL, "connectURL": connectURL, "dict": dict, "emoji": func(name string) string {
 		if name == "file_cabinet" {
 			return "🗄️"
 		}
