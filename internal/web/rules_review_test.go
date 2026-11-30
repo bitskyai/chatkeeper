@@ -5,10 +5,12 @@ package web
 import (
 	"net/http"
 	"net/url"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/bitskyai/chatkeeper/internal/app"
 	"github.com/bitskyai/chatkeeper/pkg/pluginapi"
 )
 
@@ -189,5 +191,103 @@ func TestRulesYouIsTokenOwnerNotArchiveOwner(t *testing.T) {
 	rulesPost(t, f, url.Values{"delete": {"on"}, "who_changed": {"1"}, "owners_consent": {"1"}, "who": {"owner"}})
 	if deleters() != "UOWNER" || strings.Contains(strings.Join(f.workspace().Trigger.Owners, ","), "UANA") {
 		t.Fatal("You resolved to someone other than the token owner", deleters(), f.workspace().Trigger.Owners)
+	}
+}
+
+// Owners the people list leaves out (a bot, a removed account) stay on the
+// page, ticked, and a save keeps them until someone unticks them.
+func TestRulesKeepsOwnersMissingFromPeopleList(t *testing.T) {
+	f := newBuiltinFixtureWith(t, simpleWorkflow, func(f *builtinFixture) {
+		ownerToken(t, f)
+		f.trigger = "{reactions: [file_cabinet], match: any, who: owner, owners: [UOWNER, UANA, UAPP]}"
+		f.cleanup = "{enabled: true, token_env: WORKFLOW_DELETE_TOKEN, scope: thread, min_age_hours: 0, allow_zero_age: true, approval: {who: owner, owners: [UOWNER, UANA, UAPP], reactions: [file_cabinet]}}"
+	})
+	f.a.probeMu.Lock()
+	f.a.dirs = map[string]*ruleDirectory{"fixture": {at: time.Now(), people: []pluginapi.Choice{{ID: "UOWNER", Label: "Owner"}, {ID: "UANA", Label: "Ana"}, {ID: "UCAT", Label: "Cat"}}}}
+	f.a.probeMu.Unlock()
+	trigger := func() string { return strings.Join(f.workspace().Trigger.Owners, ",") }
+	deleters := func() string { return strings.Join(f.workspace().CleanupApproval().Owners, ",") }
+	ticked := regexp.MustCompile(`name="owners" value="([^"]+)" checked`)
+	page := f.session()("GET", "/rules?workspace=fixture", nil).Body.String()
+	if !strings.Contains(page, `name="owners" value="UAPP" checked`) || !strings.Contains(visible(page), "UAPP (not a person; untick to remove)") {
+		t.Fatal("configured owner missing from the page", visible(page))
+	}
+	// Save what the page shows ticked, as the browser does.
+	form := url.Values{"delete": {"on"}, "who_changed": {"1"}, "who": {"people"}}
+	for _, m := range ticked.FindAllStringSubmatch(page, -1) {
+		form.Add("owners", m[1])
+	}
+	page = rulesPost(t, f, form)
+	if trigger() != "UOWNER,UANA,UAPP" || deleters() != "UOWNER,UANA,UAPP" || strings.Contains(page, "will be able to delete") {
+		t.Fatal("save dropped a configured owner", trigger(), deleters(), visible(page))
+	}
+	// Unticking it removes it, and it leaves the list.
+	page = rulesPost(t, f, url.Values{"delete": {"on"}, "who_changed": {"1"}, "who": {"people"}, "owners": {"UANA"}})
+	if trigger() != "UOWNER,UANA" || deleters() != "UOWNER,UANA" || strings.Contains(page, "UAPP") {
+		t.Fatal("unticked owner kept", trigger(), deleters())
+	}
+}
+
+// Live acceptance: until the probe has said whose token it is, the rule's
+// only owner is "you", not another person next to "you". The dashboard and
+// Rules agree, the owner is not offered as someone else, and the form still
+// sends them so a save keeps them.
+func TestRulesSoleOwnerIsYouBeforeTokenOwnerIsKnown(t *testing.T) {
+	f, do, _ := newRulesFixture(t)
+	people := []pluginapi.Choice{{ID: "UOWNER", Label: "Owner (@owner)"}, {ID: "UANA", Label: "Ana"}}
+	// The probe the fixture's first page started must not answer later.
+	for deadline := time.Now().Add(10 * time.Second); ; time.Sleep(10 * time.Millisecond) {
+		f.a.probeMu.Lock()
+		p := f.a.probes["fixture"]
+		f.a.probeMu.Unlock()
+		if p != nil && p.done {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("first probe never finished")
+		}
+	}
+	pending := func() {
+		f.a.probeMu.Lock()
+		f.a.dirs = map[string]*ruleDirectory{"fixture": {at: time.Now(), people: people}}
+		f.a.probes = map[string]*probeState{"fixture": {running: true, folder: true}}
+		f.a.probeMu.Unlock()
+	}
+	for _, path := range []string{"/", "/rules?workspace=fixture"} {
+		pending()
+		page := body(t, do("GET", path, nil))
+		if !strings.Contains(page, "When <strong>you</strong> react with") && !strings.Contains(page, `aria-label="Who: you"`) {
+			t.Fatal(path, "sole owner not shown as you: ", visible(page))
+		}
+	}
+	pending()
+	page := body(t, do("GET", "/rules?workspace=fixture", nil))
+	if strings.Contains(page, `type="checkbox" name="owners" value="UOWNER"`) || strings.Contains(page, "Owner (@owner) can also delete") || !strings.Contains(page, `type="checkbox" name="owners" value="UANA"`) {
+		t.Fatal("owner offered as another person")
+	}
+	if !strings.Contains(page, `<input type="hidden" name="owners" value="UOWNER">`) {
+		t.Fatal("owner not kept by the form")
+	}
+	running := f.a.running("fixture")
+	if running == nil {
+		t.Fatal("fixture not running")
+	}
+	dir := ruleDirectory{people: people}
+	// Still unknown: the first owner is you, the rest are named.
+	entry := running.Entry
+	entry.Workspace.Trigger.Owners = []string{"UOWNER", "UANA"}
+	two := app.Running{Entry: entry}
+	if who := f.a.sentence(&two, dir, pluginapi.DeleteAccess{}).Who; who != "you and Ana" {
+		t.Fatal(who)
+	}
+	// Known: the token's owner is you, whoever the archive owners are.
+	known := pluginapi.DeleteAccess{Level: "own", Name: "@owner", Who: pluginapi.Identity{UserID: "UOWNER"}}
+	if who := f.a.sentence(running, dir, known).Who; who != "you (@owner)" {
+		t.Fatal(who)
+	}
+	entry.Workspace.Trigger.Owners = []string{"UANA"}
+	two.Entry = entry
+	if who := f.a.sentence(&two, dir, known).Who; who != "you and Ana" {
+		t.Fatal(who)
 	}
 }

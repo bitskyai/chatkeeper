@@ -99,6 +99,15 @@ cp .env.example .env
 docker compose up -d
 ```
 
+Links back to a saved thread use the address ChatKeeper listens on. When
+people reach it somewhere else (a reverse proxy, a public host name), set
+that address in `config.yaml`:
+
+```yaml
+server:
+  public_url: https://keeper.example.com
+```
+
 Open `http://localhost:8787/login`. Compose binds loopback by default and persists
 configuration, secrets, indexes and archives in a named volume. Pin a released
 `v*` image tag for production. A configured admin password is reapplied at every

@@ -15,6 +15,7 @@
 <label class="choice"><input type="radio" name="who" value="owner"{{if eq .WhoMode "owner"}} checked{{end}}{{if .Managed}} disabled{{end}}> You</label>
 <label class="choice"><input type="radio" name="who" value="people"{{if eq .WhoMode "people"}} checked{{end}}{{if .Managed}} disabled{{end}}> You and these people</label>
 <label class="choice"><input type="radio" name="who" value="any"{{if eq .WhoMode "any"}} checked{{end}}{{if .Managed}} disabled{{end}}> Anyone</label>
+{{if .Self}}<input type="hidden" name="owners" value="{{.Self}}">{{end}}
 {{if .People}}<fieldset class="people"><legend>These people can also save and delete by reacting</legend>{{range .People}}<label class="choice"><input type="checkbox" name="owners" value="{{.ID}}"{{if .Selected}} checked{{end}}{{if $v.Managed}} disabled{{end}}> {{.Label}}</label>{{end}}</fieldset>{{end}}
 <p class="muted">With Anyone, everyone's reaction saves the thread, but only you and the people you chose can delete it.</p></div></details>
 {{.Sentence.Verb}} with

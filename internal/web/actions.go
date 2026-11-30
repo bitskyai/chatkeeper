@@ -21,6 +21,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -735,24 +736,29 @@ func firstLine(s string) string {
 	return s
 }
 
-// archiveURL links to the thread in this ChatKeeper's viewer. Desktop links
-// work on the computer running ChatKeeper; a server uses its public host.
+// archiveURL links to the thread in this ChatKeeper's viewer: under the
+// configured public URL when there is one, otherwise at the address the
+// listener is bound to (the configured address while that is unknown).
 func (a *App) archiveURL(id string, k pluginapi.Key) string {
-	host := net.JoinHostPort(a.opts.Host, "8787")
+	path := "/view/" + url.PathEscape(id) + "/" + url.PathEscape(k.Channel) + "/" + url.PathEscape(k.RootTS)
+	host, port := a.opts.Host, "8787"
 	if cfg, e := config.Load(a.opts.Config, false); e == nil {
-		host = cfg.Address()
-	}
-	if a.opts.Mode == "server" {
-		for _, h := range a.opts.AllowedHosts {
-			if h != "" && h != "localhost" && !config.Loopback(h) {
-				host = h
-				break
-			}
+		if cfg.PublicURL != "" {
+			return cfg.PublicURL + path
 		}
+		host, port = cfg.Host, strconv.Itoa(cfg.Port)
+	}
+	// The listener's own address wins: --bind may differ from the config.
+	if h, p, e := net.SplitHostPort(a.opts.Address); e == nil {
+		host, port = h, p
+	}
+	// A listener on every interface is reachable on this computer.
+	if ip := net.ParseIP(host); host == "" || ip != nil && ip.IsUnspecified() {
+		host = "localhost"
 	}
 	scheme := "http"
 	if a.opts.SecureCookies {
 		scheme = "https"
 	}
-	return scheme + "://" + host + "/view/" + url.PathEscape(id) + "/" + url.PathEscape(k.Channel) + "/" + url.PathEscape(k.RootTS)
+	return scheme + "://" + net.JoinHostPort(host, port) + path
 }

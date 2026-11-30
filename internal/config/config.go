@@ -13,6 +13,7 @@ import (
 	"io"
 	"math"
 	"net"
+	"net/url"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -33,8 +34,12 @@ type Config struct {
 	Workspaces []Entry
 	Host       string
 	Port       int
-	Token      pluginapi.Credentials
-	TokenEnv   string
+	// PublicURL is where people reach this ChatKeeper, when that differs
+	// from the listener (a reverse proxy, a public host name). It has no
+	// trailing slash.
+	PublicURL string
+	Token     pluginapi.Credentials
+	TokenEnv  string
 }
 
 func (c *Config) Address() string { return net.JoinHostPort(c.Host, strconv.Itoa(c.Port)) }
@@ -56,6 +61,24 @@ func keys(m map[string]any, allowed ...string) bool {
 	}
 	return true
 }
+
+// publicURL validates server.public_url: an http(s) URL with a host and an
+// optional path, and nothing else. The result has no trailing slash.
+func publicURL(raw string) (string, bool) {
+	u, e := url.Parse(raw)
+	if e != nil || u.Scheme != "http" && u.Scheme != "https" || u.Hostname() == "" || u.Opaque != "" || u.User != nil || u.RawQuery != "" || u.ForceQuery || u.Fragment != "" || strings.ContainsAny(raw, " \t\r\n#") {
+		return "", false
+	}
+	if p := u.Port(); p != "" {
+		if n, e := strconv.Atoi(p); e != nil || n < 1 || n > 65535 {
+			return "", false
+		}
+	} else if strings.HasSuffix(u.Host, ":") {
+		return "", false
+	}
+	return strings.TrimRight(u.String(), "/"), true
+}
+
 func text(v any) string { s, _ := v.(string); return s }
 func stringList(v any) ([]string, bool) {
 	a, ok := v.([]any)
@@ -138,7 +161,7 @@ func loadConfig(name string, requireSecrets bool, resolve func(string) string, r
 	if v, has := doc["server"]; has {
 		var ok bool
 		server, ok = mapping(v)
-		if !ok || !keys(server, "host", "port", "token_env") {
+		if !ok || !keys(server, "host", "port", "token_env", "public_url") {
 			return nil, ErrConfig
 		}
 	}
@@ -154,6 +177,13 @@ func loadConfig(name string, requireSecrets bool, resolve func(string) string, r
 			return nil, ErrConfig
 		}
 		c.Port = n
+	}
+	if v, has := server["public_url"]; has {
+		u, ok := publicURL(text(v))
+		if !ok {
+			return nil, ErrConfig
+		}
+		c.PublicURL = u
 	}
 	tokenEnv := "CHATKEEPER_API_TOKEN"
 	if v, has := server["token_env"]; has {

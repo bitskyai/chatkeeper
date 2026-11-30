@@ -3,6 +3,8 @@ package slack
 import (
 	"context"
 	"encoding/json"
+	"fmt"
+	"net/http"
 	"testing"
 
 	"github.com/bitskyai/chatkeeper/internal/plugins/slack/slacktest"
@@ -40,5 +42,26 @@ func TestCleanupSetupListsChannelsByName(t *testing.T) {
 		if m.Label == "" || m.Label != "Fixture owner" {
 			t.Fatalf("%+v", m)
 		}
+	}
+}
+
+func TestPeopleListLeavesOutBotsAndDeletedUsers(t *testing.T) {
+	fake := slacktest.New(t)
+	fake.Overrides["users.list"] = func(w http.ResponseWriter, r *http.Request) {
+		fmt.Fprint(w, `{"ok":true,"members":[
+			{"id":"USLACKBOT","name":"slackbot","real_name":"Slackbot"},
+			{"id":"UBOT","name":"fixture_bot","is_bot":true},
+			{"id":"UAPP","name":"fixture_app","is_app_user":true},
+			{"id":"UFLOW","name":"fixture_flow","is_workflow_bot":true},
+			{"id":"UGONE","name":"gone","deleted":true},
+			{"id":"UMEMBER","name":"member","is_bot":false,"deleted":false},
+			{"id":"UOWNER","name":"owner","profile":{"display_name":"Fixture owner"}}]}`)
+	}
+	people, e := Plugin{}.SetupPeople(context.Background(), pluginapi.SetupState{}, pluginapi.Env{Credentials: pluginapi.Credentials{"bot_token": "xoxb-synthetic"}, HTTP: fake.Client()})
+	if e != nil {
+		t.Fatal(e)
+	}
+	if len(people) != 2 || people[0] != (pluginapi.Choice{ID: "UMEMBER", Label: "@member"}) || people[1] != (pluginapi.Choice{ID: "UOWNER", Label: "Fixture owner (@owner)"}) {
+		t.Fatalf("%+v", people)
 	}
 }
