@@ -156,7 +156,7 @@ func TestWorkflowStatusEmoji(t *testing.T) {
 		t.Fatalf("a new install's marks: %+v", wf)
 	}
 	page := post(url.Values{"marker_reaction": {"eyes"}})
-	if got := f.workspace().Workflow.Delete.Marker; got != "eyes" || !strings.Contains(page, `aria-label="Waiting emoji: 👀"`) || !strings.Contains(page, "Saved.") {
+	if got := f.workspace().Workflow.Delete.Marker; got != "eyes" || !strings.Contains(page, `aria-label="Waiting emoji: :eyes:, change"`) || !strings.Contains(page, "Saved.") {
 		t.Fatalf("waiting emoji %q", got)
 	}
 	post(url.Values{"notify_reaction": {":bookmark:"}})

@@ -136,7 +136,7 @@ func TestSetupScreen2YouIgnoresTickedPeople(t *testing.T) {
 	}{{"owner", "UOWNER"}, {"", "UOWNER"}, {"people", "UOWNER,UANA"}} {
 		t.Run("who="+c.who, func(t *testing.T) {
 			w, cfgPath, home := setupToScreen2(t, "UANA", "UBEN")
-			w.expect("Your rule", `name="owners" value="UANA"`)
+			w.expect("Your rule", `data-people-picker data-name="owners"`)
 			form := url.Values{"workspace": {"fixture"}, "storage": {filepath.Join(home, "data", "fixture")}, "after_archive": {"delete"},
 				"owners": {"UANA"}, "minutes": {"1"}, "save_file": {"on"}, "notify": {"on"}, "marker": {"on"}}
 			if c.who != "" {
@@ -162,7 +162,34 @@ func TestSetupScreen2YouIgnoresTickedPeople(t *testing.T) {
 	w.do("POST", "/setup/step", url.Values{"workspace": {"fixture"}, "storage": {filepath.Join(home, "data", "fixture")}, "after_archive": {"delete"},
 		"who": {"owner"}, "owners": {"UANA"}, "minutes": {"7"}})
 	w.expect("Your rule", "Choose a listed number of minutes.", `name="who" value="owner" checked`)
-	if strings.Contains(w.body, `name="owners" value="UANA" checked`) || strings.Contains(w.body, "you and Person UANA") {
+	// Under "You and these people" the same post keeps the person chosen.
+	kept, _, home2 := setupToScreen2(t, "UANA")
+	kept.do("POST", "/setup/step", url.Values{"workspace": {"fixture"}, "storage": {filepath.Join(home2, "data", "fixture")}, "after_archive": {"delete"},
+		"who": {"people"}, "owners": {"UANA"}, "minutes": {"7"}})
+	kept.expect("Your rule", `name="who" value="people" checked`, `name="owners" value="UANA"`)
+	if strings.Contains(w.body, `name="owners" value="UANA"`) || strings.Contains(w.body, "you and Person UANA") {
 		t.Fatal("a person ticked under You is still chosen")
+	}
+}
+
+// R24 on setup screen 2: the app's own bot, by the id its token answered
+// with, cannot be saved as someone who may save and delete, and the refused
+// setup leaves no workspace behind.
+func TestSetupScreen2RefusesOwnBot(t *testing.T) {
+	c, cfgPath, home := setupToScreen2(t, "UANA", "UBOT")
+	c.expect("Your rule", `data-people-picker data-name="owners"`)
+	form := url.Values{"workspace": {"fixture"}, "storage": {filepath.Join(home, "data", "fixture")}, "after_archive": {"delete"},
+		"who": {"people"}, "owners": {"UANA", "UBOT"}, "minutes": {"1"}, "save_file": {"on"}, "notify": {"on"}, "marker": {"on"}}
+	c.do("POST", "/setup/step", form)
+	c.expect("Your rule", "ChatKeeper itself can")
+	if cfg, e := config.Load(cfgPath, false); e != nil || len(cfg.Workspaces) != 0 {
+		t.Fatalf("a refused setup left a workspace: %v %+v", e, cfg)
+	}
+	form["owners"] = []string{"UANA"}
+	c.do("POST", "/setup/step", form)
+	c.expect("Try it")
+	cfg, e := config.Load(cfgPath, false)
+	if e != nil || len(cfg.Workspaces) != 1 || strings.Join(cfg.Workspaces[0].Workspace.CleanupApproval().Owners, ",") != "UOWNER,UANA" {
+		t.Fatal(e, cfg)
 	}
 }

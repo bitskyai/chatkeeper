@@ -197,7 +197,13 @@ func (a *App) simpleRule(w http.ResponseWriter, r *http.Request, id, csrf string
 				}
 			}
 			if pg.Error == "" {
-				pg.Error, pg.Messages = a.saveSetup(ctx, p, hook, z, state, env, v, access, people, channels, after, r.Form)
+				// The app's own ids, for R24. The request holds the wizard
+				// lock, as setupSource asks.
+				var self pluginapi.WorkspaceFacts
+				if src, ok := a.setupSource(z); ok {
+					self = a.factsFrom(ctx, src)
+				}
+				pg.Error, pg.Messages = a.saveSetup(ctx, p, hook, z, state, env, v, &ruleSetup{access: access, people: people, facts: self}, channels, after, r.Form)
 			}
 			if pg.Error == "" {
 				z.Workspace = v.Setup.Name
@@ -220,7 +226,7 @@ func (a *App) simpleRule(w http.ResponseWriter, r *http.Request, id, csrf string
 // through applyRule, the one place that reads the editor's form. A choice
 // applyRule refuses leaves nothing behind: the workspace is taken out again
 // and the screen says what to fix.
-func (a *App) saveSetup(ctx context.Context, p pluginapi.Plugin, hook pluginapi.SimpleSetup, z *wizard, state pluginapi.SetupState, env pluginapi.Env, v *rulesView, access pluginapi.DeleteAccess, people []pluginapi.Choice, channels []string, after string, posted url.Values) (problem string, messages []string) {
+func (a *App) saveSetup(ctx context.Context, p pluginapi.Plugin, hook pluginapi.SimpleSetup, z *wizard, state pluginapi.SetupState, env pluginapi.Env, v *rulesView, known *ruleSetup, channels []string, after string, posted url.Values) (problem string, messages []string) {
 	const failed = "Could not save this workspace. Check the connection and folder, then try again."
 	input, _ := json.Marshal(map[string]any{"channels": channels, "reactions": []string{v.Emoji}, "match": "any"})
 	result, e := core.Call(ctx, 15*time.Second, func(c context.Context) (pluginapi.StepResult, error) { return hook.SetupRule(c, state, input, env) })
@@ -255,7 +261,7 @@ func (a *App) saveSetup(ctx context.Context, p pluginapi.Plugin, hook pluginapi.
 			chosen = append(chosen, c.ID)
 		}
 	}
-	if len(chosen) > 0 || v.WhoMode == whoAny && access.Who.UserID != "" {
+	if len(chosen) > 0 || v.WhoMode == whoAny && known.access.Who.UserID != "" {
 		// The screen names everyone who will be able to delete; continuing
 		// is the person's agreement.
 		form.Set(fieldWho, v.WhoMode)
@@ -263,7 +269,7 @@ func (a *App) saveSetup(ctx context.Context, p pluginapi.Plugin, hook pluginapi.
 		form.Set(fieldOwnersConsent, "1")
 		form[fieldOwners] = chosen
 	}
-	notice, problem, confirm := a.applyRuleFor(ctx, name, form, &ruleSetup{access: access, people: people})
+	notice, problem, confirm := a.applyRuleFor(ctx, name, form, known)
 	if problem == "" && confirm == "" && notice == "" {
 		// Nothing differed from a new install: start it as it is.
 		if a.Manager.Reload() != nil {

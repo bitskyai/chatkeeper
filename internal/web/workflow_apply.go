@@ -36,6 +36,8 @@ const (
 type ruleSetup struct {
 	access pluginapi.DeleteAccess
 	people []pluginapi.Choice
+	// facts is setup's directory: it knows the app's own ids (R24).
+	facts pluginapi.WorkspaceFacts
 }
 
 // applyRule saves one change of the workflow editor, from the Workflow page
@@ -128,8 +130,12 @@ func (a *App) applyRuleFor(ctx context.Context, id string, f url.Values, setup *
 			known[p.ID] = true
 		}
 		// Everyone the pickers list, people and apps alike.
-		if setup == nil && running != nil {
-			for _, p := range a.directory(ctx, id).People {
+		var facts pluginapi.WorkspaceFacts
+		if setup != nil {
+			facts = setup.facts
+		} else if running != nil {
+			facts = a.directory(ctx, id)
+			for _, p := range facts.People {
 				known[p.ID] = true
 			}
 		}
@@ -152,12 +158,23 @@ func (a *App) applyRuleFor(ctx context.Context, id string, f url.Values, setup *
 		if who != "owner" && who != "people" && who != "any" {
 			return "", "Choose who can save threads.", ""
 		}
+		// R24: the app itself is never an actor, whatever the form sent. It
+		// is known by the ids its own token answered with, never by name.
+		// Under "You" the ticks choose nobody, so they are not judged.
+		if who != "owner" {
+			if e := RefuseOwnBot(facts, f["owners"]); e != nil {
+				return "", e.Error(), ""
+			}
+		}
 		owners = []string{}
 		if installer != "" {
 			owners = append(owners, installer)
 		}
 		if who != "owner" {
 			owners = append(owners, picked...)
+		}
+		if e := RefuseOwnBot(facts, owners); e != nil {
+			return "", e.Error(), ""
 		}
 		if who != "any" && len(owners) == 0 {
 			return "", "ChatKeeper can't tell who you are yet. Choose the person under \"You and these people\", or paste your token first.", ""

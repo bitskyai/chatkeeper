@@ -4,6 +4,7 @@ package web
 
 import (
 	"fmt"
+	"github.com/bitskyai/chatkeeper/pkg/pluginapi/pluginapitest"
 	"net/http"
 	"net/url"
 	"os"
@@ -332,20 +333,21 @@ func TestRecentChipsInWords(t *testing.T) {
 	}
 }
 
-// A workspace whose only person is the installer has no one to add: the
-// "You and these people" choice says so instead of doing nothing.
+// A workspace whose only person is the installer still has apps and bots
+// to choose in the people picker, so "You and these people" stays usable
+// and the picker says what there is.
 func TestRulesNoOtherPeople(t *testing.T) {
 	f, do, _ := newRulesFixture(t)
 	const note = "No other people in this workspace yet."
 	disabled := regexp.MustCompile(`name="who" value="people"[^>]* disabled`)
 	f.a.dirs = map[string]*ruleDirectory{"fixture": {at: time.Now(), people: []pluginapi.Choice{{ID: "UOWNER", Label: "Owner"}}}}
 	page := body(t, do("GET", "/workflow?workspace=fixture", nil))
-	if !strings.Contains(page, note) || !disabled.MatchString(page) {
-		t.Fatal("sole person: choice not explained or still enabled", page)
+	if strings.Contains(page, note) || disabled.MatchString(page) || !strings.Contains(page, `data-people-picker data-name="owners"`) {
+		t.Fatal("sole person: the picker must stay usable", page)
 	}
 	f.a.dirs = map[string]*ruleDirectory{"fixture": {at: time.Now(), people: []pluginapi.Choice{{ID: "UOWNER", Label: "Owner"}, {ID: "UANA", Label: "Ana"}}}}
 	page = body(t, do("GET", "/workflow?workspace=fixture", nil))
-	if strings.Contains(page, note) || disabled.MatchString(page) || !strings.Contains(page, `name="owners" value="UANA"`) {
+	if strings.Contains(page, note) || disabled.MatchString(page) || !strings.Contains(page, `data-people-picker data-name="owners"`) {
 		t.Fatal("with another person the choice must stay usable", page)
 	}
 }
@@ -369,5 +371,50 @@ func TestRulesYouIgnoresTickedPeople(t *testing.T) {
 		if strings.Contains(page, `name="owners" value="UANA" checked`) || strings.Contains(page, "will be able to delete threads by reacting.") {
 			t.Fatal("ticked people shown or asked about under You")
 		}
+	}
+}
+
+// R24 on save: the app's own bot is refused as an actor on the Workflow
+// page, by the ids its token answered with and whatever it is called, and
+// nothing is written. Under "You" a tick chooses nobody, so that saves.
+func TestRulesRefuseOwnBotAsActor(t *testing.T) {
+	f, do, _ := newRulesFixture(t)
+	useFakeFacts(t, f, pluginapitest.NewFakeFacts(pluginapi.WorkspaceFacts{
+		Self: []string{"BFIXTURE", "UFIXTURESELF"},
+		People: []pluginapi.Person{
+			{ID: "UANA", Label: "Ana", Kind: pluginapi.KindPerson},
+			// A stale snapshot may still carry it, renamed.
+			{ID: "UFIXTURESELF", Label: "Renamed archive helper", Kind: pluginapi.KindBot},
+		},
+	}))
+	f.a.probeMu.Lock()
+	f.a.dirs = map[string]*ruleDirectory{"fixture": {at: time.Now(), people: []pluginapi.Choice{{ID: "UOWNER", Label: "Owner"}, {ID: "UANA", Label: "Ana"}}}}
+	f.a.probeMu.Unlock()
+	before := f.workspace()
+	for _, form := range []url.Values{
+		{"who_changed": {"1"}, "owners_consent": {"1"}, "who": {"people"}, "owners": {"UANA", "UFIXTURESELF"}, "delete": {"on"}},
+		{"who_changed": {"1"}, "who": {"people"}, "owners": {"UFIXTURESELF"}, "delete": {"on"}},
+		{"who_changed": {"1"}, "owners_consent": {"1"}, "who": {"any"}, "owners": {"BFIXTURE"}, "delete": {"on"}},
+	} {
+		page := body(t, do("POST", "/workflow?workspace=fixture", form))
+		if !strings.Contains(visible(page), "ChatKeeper itself can't be chosen") && !strings.Contains(visible(page), "ChatKeeper itself can&#39;t be chosen") {
+			t.Fatalf("%v: own bot not refused", form)
+		}
+		if strings.Contains(page, "UFIXTURESELF will be able") || strings.Contains(page, "data-owners-continue") {
+			t.Fatalf("%v: asked to confirm the own bot", form)
+		}
+		ws := f.workspace()
+		if strings.Join(ws.Trigger.Owners, ",") != strings.Join(before.Trigger.Owners, ",") || ws.Trigger.Who != before.Trigger.Who || strings.Join(ws.CleanupApproval().Owners, ",") != strings.Join(before.CleanupApproval().Owners, ",") {
+			t.Fatalf("%v: a refused save wrote %+v %+v", form, ws.Trigger, ws.CleanupApproval())
+		}
+	}
+	// Another app is a fine choice, and so is "You" with the box left ticked.
+	body(t, do("POST", "/workflow?workspace=fixture", url.Values{"who_changed": {"1"}, "owners_consent": {"1"}, "who": {"people"}, "owners": {"UANA"}, "delete": {"on"}}))
+	if got := strings.Join(f.workspace().CleanupApproval().Owners, ","); got != "UOWNER,UANA" {
+		t.Fatal("a person was refused:", got)
+	}
+	body(t, do("POST", "/workflow?workspace=fixture", url.Values{"who_changed": {"1"}, "who": {"owner"}, "owners": {"UFIXTURESELF"}, "delete": {"on"}}))
+	if got := strings.Join(f.workspace().CleanupApproval().Owners, ","); got != "UOWNER" {
+		t.Fatal("You with a stale tick:", got)
 	}
 }

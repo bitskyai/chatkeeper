@@ -59,7 +59,8 @@
     const who = (form.querySelector('input[name="who"]:checked') || {}).value;
     const you = form.querySelector('input[name="who"][value="owner"]');
     const youLabel = you ? you.closest('label').querySelector('[data-pop-label]').dataset.popLabel : 'you';
-    const others = names('owners');
+    // People chosen in the shared picker are its chips.
+    const others = names('owners').concat([...form.querySelectorAll('[data-people-picker] [data-pp-label]')].map(e => e.textContent.trim()).filter(Boolean));
     const whoText = who === 'any' ? 'anyone' : who === 'people' && others.length ? 'you and ' + others.join(', ') : youLabel;
     set('who', whoText);
     set('verb', who === 'any' ? 'reacts' : 'react');
@@ -127,6 +128,14 @@
       const part = {reaction: 'emoji', notify_reaction: 'marks'}[name];
       const strong = part && setup.querySelector('[data-s="' + part + '"]');
       if (strong && event.detail.label) strong.textContent = event.detail.label;
+      if (name === 'owners') {
+        // Choosing someone means "You and these people", as ticking a box does;
+        // under "You" the server would leave them out.
+        const people = setup.querySelector('input[name="who"][value="people"]');
+        const any = setup.querySelector('input[name="who"][value="any"]');
+        if ((event.detail.value || []).length && people && !people.disabled && !(any && any.checked)) people.checked = true;
+        redraw(setup);
+      }
       return;
     }
     const form = event.target.closest && event.target.closest('form[data-rules]');
