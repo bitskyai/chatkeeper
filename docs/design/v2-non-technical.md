@@ -14,27 +14,54 @@ Design for epic #100 (owner feedback on v0.1.0-rc.11: #80, #82–#99). Read agai
 
 ## 1. Research
 
-Slack facts were checked on 2026-11-30 against `docs.slack.dev` and `slack.com/help`. **Certain** = stated on the cited page. **Inferred** = reasoning; needs the live check named in the PR plan.
+Slack facts were checked on 2026-11-30 against `docs.slack.dev` and `slack.com/help`, and re-checked the same day for the review of this document. Three labels are used:
+
+- **Certain** = stated on the cited Slack page.
+- **Inferred** = our reasoning; Slack does not say it.
+- **Live gate (G1–G6)** = must be observed on a real workspace before the named PR merges. Each gate and its fallback is listed in 4.5. Nothing below a live gate is promised to the user until the gate has passed.
 
 ### 1.1 Which API tells us the plan and what will work
 
 | Question | Answer | Status |
 |---|---|---|
-| Plan of the workspace | `team.billing.info` → `{"ok":true,"plan":"free"}`. Values `free`, `std` (Pro), `plus` (Business+), `enterprise`, `compliance`. Scope `team.billing:read`, bot or user token, Tier 3. | Certain ([method page](https://docs.slack.dev/reference/methods/team.billing.info)) |
+| Plan of the workspace | `team.billing.info` → `{"ok":true,"plan":"free"}`. Values `free`, `std` (Pro), `plus` (Business+), `enterprise`, `compliance`. Scope `team.billing:read`, listed for bot and user tokens, Tier 3. | Method, scope and both token types: certain ([method](https://docs.slack.dev/reference/methods/team.billing.info), [scope](https://docs.slack.dev/reference/scopes/team.billing.read)). That a manifest-created, single-workspace app is granted the scope and gets an answer with its bot token on Free and on paid: **live gate G1** (before PR 0 merges the manifest line) |
 | Other methods | `team.info`, `auth.test`, `team.billableInfo`, `apps.connections.open` return **no** plan. `team.accessLogs` answers `paid_only` on Free but needs the broad `admin` user scope. | Certain; we do not use the probe |
 | Workflow Builder on Free | "Available on paid plans"; after a downgrade existing workflows stop. | Certain ([help](https://slack.com/help/articles/360035692513-Guide-to-Slack-Workflow-Builder), [Free limits](https://slack.com/help/articles/27204752526611-Feature-limitations-on-the-free-version-of-Slack)) |
 | Custom steps on Free | "You cannot develop custom workflow steps using a Free plan." | Certain ([workflow steps](https://docs.slack.dev/workflows/workflow-steps)) |
-| Does a Free workspace accept a manifest that contains `functions`? | Not documented. It does not matter for setup: the default manifest has no steps; they are added later from the Workflow Builder card, which Free never offers. | Unknown; live check in PR 1 only decides the wording |
-| Is there an API that says "steps are usable"? | None found. We derive it: `plan != free` **and** app token present **and** live connection open. | Inferred |
+| How an **existing** app gets a new scope | The app itself must be changed first (App Manifest, or OAuth & Permissions → Scopes), then reinstalled: "Some manifest changes, such as adding scopes, only take effect for existing installs after workspaces reinstall your app." A reinstall alone grants only what the app already asks for. | Certain ([manifests](https://docs.slack.dev/app-manifests/configuring-apps-with-app-manifests), [distribution](https://docs.slack.dev/app-management/distribution)) |
+| Do tokens change on reinstall? | Saving the manifest "does not modify OAuth tokens that have already been issued". Whether a reinstall hands back the same token strings is **not stated**. | First part certain; the rest unknown. ChatKeeper never promises it: it re-checks the tokens and asks for a re-paste if Slack refuses them. Observed and recorded in G5 |
+| Does a Free workspace accept a manifest that contains `functions`? | Not documented. ChatKeeper never offers the steps manifest on Free, so nothing depends on it. | Unknown; noted during G5, changes wording only |
+| What must the app contain for steps? | `functions` (one per step), `settings.function_runtime: remote`, `settings.org_deploy_enabled: true`, the `function_executed` bot event, interactivity. The default manifest has none of these (`org_deploy_enabled: false`). | Certain ([manifest reference](https://docs.slack.dev/reference/app-manifest), [workflow steps](https://docs.slack.dev/workflows/workflow-steps)); already encoded in `WorkflowManifest` |
+| Is there an API that says "steps are registered and usable"? | None documented. Paid plan + App-Level Token + open connection is **necessary, not sufficient**: the app must also carry the steps and Slack must have registered them. The only proof Slack gives is the `function_executed` event itself ("To receive this event, your app must have a function which is used as a step in a workflow"). | Absence of an API: docs silent. Event as proof: certain ([event](https://docs.slack.dev/reference/events/function_executed)). The whole path (update → reinstall → step appears → event arrives): **live gate G5** |
 | Free history limit | Free shows the most recent 90 days; `conversations.history` returns `is_limited` when older messages exist. | Certain (limit, field); inferred that replies behave the same |
 | Who can delete other people's messages | Only workspace owners/admins (and owners can restrict further). `users.info` gives `is_admin`/`is_owner`. A bot token deletes only the bot's posts. | Certain ([chat.delete](https://docs.slack.dev/reference/methods/chat.delete)) |
-| Bots in the people list | `users.list` objects carry `is_bot`/`is_app_user`. A bot's reaction arrives as `reaction_added` with `user` = the bot's user id. | Fields certain; that the list includes bots and the event carries the bot id is inferred, but rc.11 already filters bots out of this list in `person()`, so they are there |
+| Bots in the people list | `users.list` objects carry `is_bot`/`is_app_user`. A bot's reaction arrives as `reaction_added` with `user` = the bot's user id. | Fields certain; that the list includes bots is inferred from rc.11 already filtering them out in `person()`; that the event carries the bot's id is inferred, **live gate G4** (PR 3) |
 | App id from tokens | `auth.test` → `bot_id` → `bots.info` → `app_id` (already done in `botApp`). | Certain |
-| Deep links | `api.slack.com/apps?new_app=1&manifest_yaml=…` is documented. Per-app pages are not documented; the repo's live-tested form is `app.slack.com/app-settings/<team id>/<app id>/<page>` (`AppSettingsURL`; the older `api.slack.com/apps/<app id>/<page>` named in #88 no longer resolves). Pages used: `oauth`, `general`, `socket-mode`. | Create link certain; per-app form from our own live test; `oauth` page needs the PR 5 live check |
+| Deep links | `api.slack.com/apps?new_app=1&manifest_yaml=…` is documented. Per-app pages are **not** documented; the repo's live-tested form is `app.slack.com/app-settings/<team id>/<app id>/<page>` (`AppSettingsURL`; the older `api.slack.com/apps/<app id>/<page>` named in #88 no longer resolves). Pages already live-tested: `general`, `socket-mode`. Pages still to validate: `oauth`, `app-manifest`, `install-on-team`. | Create link certain. `general`/`socket-mode` from our own live test. `oauth`, `app-manifest`, `install-on-team`: inferred page names, **live gate G3** (PR 5); until it passes the link opens the generic app list and the words name the page ("App Manifest in the left sidebar") |
 
 **Earliest possible detection.** Before the app is installed ChatKeeper holds no token, so nothing can be asked. The earliest moment is the instant the Bot User OAuth Token lands in the Connect screen. At that moment, in one burst (5 calls): `auth.test`, `bots.info`, `team.info`, `team.billing.info`, and with the user token `users.info` on its owner. The result is a **capability report** stored per workspace and shown on the same screen before the user continues.
 
-**The one manifest change:** add bot scope `team.billing:read`. Existing installs lack it; `missing_scope` is treated as plan *unknown* (nothing is blocked) with a quiet line: "ChatKeeper can't see your Slack plan yet. **Reinstall the app ↗** (one click in Slack, tokens stay the same)."
+**The one scope added:** bot scope `team.billing:read`, in the default manifest, so apps created from now on have it (subject to G1).
+
+**Existing apps: update the app, then reinstall.** Reinstalling alone does not add a scope (table above). ChatKeeper knows which scopes each token really has (the `X-OAuth-Scopes` header `auth.test` returns, already read by `authTest`), so it shows exactly what is missing. Until it is fixed, `missing_scope` means plan *unknown*; nothing is blocked. Home and Settings show one quiet line, "ChatKeeper can't see your Slack plan yet. **Update the app in Slack**", which opens this panel:
+
+```
+Update the ChatKeeper app in Slack
+1  Add what's missing.                                [Open App Manifest ↗]
+   Under  oauth_config → scopes → bot  add this line:
+     +      - team.billing:read                                [Copy line]
+   Or replace everything with ChatKeeper's manifest:  [Copy full manifest]
+   Then click Save Changes in Slack.
+2  Reinstall.                                          [Open Install App ↗]
+   Install App → Reinstall to Acme → Allow.
+[Check again]
+If Slack shows different tokens after reinstalling, paste them:  [Replace tokens]
+```
+
+- The `+` lines are the **exact difference** between what the app has and what ChatKeeper needs: required scopes minus granted scopes for each token, and, for Workflow Builder (2.6), the step lines. The same panel serves both; it lists only what is missing.
+- "Copy full manifest" is offered second, with "If you changed the app yourself, add the lines instead": replacing overwrites the user's own edits.
+- **Check again** re-reads `auth.test` and says one of three things: "✓ Slack plan: Free"; "Slack still doesn't list it. Did you click Save Changes before reinstalling?"; or, when Slack refuses a token, the token field turns to "Slack issued a new token. Paste it here." No count of clicks and no promise about tokens appears anywhere in the product.
+- Word exception: this panel is the only place outside Activity's technical view that may say "App Manifest" (Slack's own page name) and show a scope as copyable text.
 
 **Capability report** (plugin → host through `pluginapi.Capability{Key, State, Why, FixLabel, FixURL}`; state is `ok`, `limited`, `unavailable`, `unknown`):
 
@@ -45,22 +72,29 @@ Slack facts were checked on 2026-11-30 against `docs.slack.dev` and `slack.com/h
 | `delete_all` (limited) | user is not admin/owner | "You're not a Slack admin, so Slack only lets ChatKeeper delete your own messages. Threads with other people's messages are saved and stay in Slack." · Ask an admin |
 | `instant` | no app-level token, or connection refused | "ChatKeeper checks every 2 minutes. Add the App-Level Token to make it instant." · Add it |
 | `builder_steps` | plan is `free` | "Workflow Builder steps need a paid Slack plan. Your workspace is on Free. The built-in workflow does the same job." |
-| `builder_steps` | paid, no app-level token | "Workflow Builder steps need the App-Level Token." · Add it (#80) |
+| `builder_steps` | paid, no app-level token or no live connection | "Workflow Builder steps need the App-Level Token." · Add it (#80) |
+| `builder_steps` (limited) | paid, connected, steps not yet added to the app | "Your Slack app doesn't have ChatKeeper's steps yet." · Update the app |
+| `builder_steps` (limited) | steps added, Slack has not run one yet | "Almost ready. Add a ChatKeeper step to a workflow in Slack and run it once; ChatKeeper will confirm here." · How to add a step |
+| `builder_steps` (unknown) | plan unknown | "ChatKeeper can't see your Slack plan, so it can't tell whether steps will work." · Update the app |
 | `old_history` (limited) | plan is `free` or `is_limited` seen | "Slack's Free plan hides messages older than 90 days. ChatKeeper can only save what Slack still shows." |
-| `plan` (unknown) | `missing_scope` | reinstall line above |
+| `plan` (unknown) | `missing_scope`, or G1 failed | the "Update the app in Slack" line above |
+
+`builder_steps` is `ok` ("Ready") only when **all five** hold: paid plan; App-Level Token; live connection; the user finished the update panel for the steps; and ChatKeeper has received a `function_executed` event for the current set of steps (2.6).
 
 ### 1.2 Rate limits and caching
 
-Limits are per method, per workspace, per app; over the limit Slack answers HTTP 429 with `Retry-After` seconds ([rate limits](https://docs.slack.dev/apis/web-api/rate-limits)). Tiers: T1 1/min, T2 20/min, T3 50/min, T4 100/min. The 2025 cut to 1 request/min for `conversations.history`/`replies` applies to commercially distributed apps; "internal customer-built applications are not impacted" (certain). A manifest app created inside the user's own workspace is internal (inferred, consistent with rc.11 behaviour).
+Limits are evaluated per method, per workspace, per app, in one-minute windows; over the limit Slack answers HTTP 429 with `Retry-After` seconds, and other methods keep working ([rate limits](https://docs.slack.dev/apis/web-api/rate-limits), certain). The published tier numbers are **minimum allowances, not caps and not guarantees of smooth service**: Tier 1 "1+ per minute", Tier 2 "20+", Tier 3 "50+", Tier 4 "100+", Special "varies". "Slack does not share precise burst limits externally" and recommends designing for about 1 request per second per method. ChatKeeper therefore budgets against the published minimum and treats a 429 as the real limit whenever one arrives; it never reasons "we are under the number, so we are safe".
+
+The May 29, 2025 change (`conversations.history`/`replies` down to 1 request/min and `limit` at most 15) applies to "applications that are commercially distributed outside of the Marketplace", that is, **non-Marketplace** distributed apps. "Internal customer-built applications are not impacted" and keep 50+/min and up to 1,000 objects ([changelog](https://docs.slack.dev/changelog/2025/05/29/rate-limit-changes-for-non-marketplace-apps), certain). A ChatKeeper app is created from a manifest inside the user's own workspace and is never distributed, so it should count as internal: **inferred; live gate G2** (PR 1): on a newly created app, `conversations.history` with `limit=200` returns more than 15 messages and 10 calls in one minute are not refused.
 
 **What went wrong in rc.11:** open pages call Slack. Home polls every 5 s and probes every 10 s; the Workflow page re-runs its whole handler every 5 s and refetches the directory every minute (`users.list` all pages, `conversations.list` twice, `emoji.list` twice); wizard step 2 has no cache at all. `users.list`, `conversations.list` and `emoji.list` are Tier 2, so two open tabs are enough to hit 429.
 
-**Rule: a page view or page poll never calls Slack.** Pages read a local snapshot; only the background worker, a user action (Save, Refresh, paste) or expiry refreshes it.
+**Rule: a page view or page poll never calls Slack.** Pages read a local snapshot. A page that finds a snapshot older than its "kept for" time still answers from the old value and at most *asks* for a refresh; refreshes run in the background, one at a time per kind, and at most once per "kept for" time **no matter how many pages or tabs are open**. One refresh of a list is one full paginated read (200 per page; `conversations.list` and `users.conversations` each have their own pages), so its number of calls follows the size of the workspace, never the number of viewers. With no page open and nothing expiring, only the capture worker talks to Slack.
 
 | Data | Methods (tier) | Kept for | Refreshed early by |
 |---|---|---|---|
 | Identity, app id | `auth.test` (special), `bots.info` (T3) | 10 min / until the token changes | token paste, a 401-class error |
-| Plan, team name | `team.billing.info`, `team.info` (T3) | 6 h | "Check again", reinstall |
+| Plan, team name | `team.billing.info`, `team.info` (T3) | 6 h | "Check again", finishing the "Update the app" panel |
 | Admin level | `users.info` (T4) | 10 min | "Check again" |
 | People and bots | `users.list` (T2) | 1 h | "Refresh list" in the picker; unknown id → one `users.info` |
 | Channels | `users.conversations` (T3), `conversations.list` (T2) | 5 min | joining a channel, `channel_*`/`member_joined_channel` events, "Refresh list" |
@@ -69,7 +103,15 @@ Limits are per method, per workspace, per app; over the limit Slack answers HTTP
 | Thread capture | `conversations.history`/`replies` (T3), `files.info` (T4) | not cached | — |
 | Writes | `reactions.add` (T3), `reactions.remove` (T2), `chat.delete` (T3), `chat.postMessage` (special, ~1/s per channel) | — | — |
 
-Implementation (all in `internal/plugins/slack`): one `snapshot` store keyed by (workspace, kind) persisted in SQLite so a restart does not refetch; single-flight per key; stale-while-revalidate (serve the old value, refresh in the background); a per-method budget at half the tier so user actions always have headroom; polling capture spaces `conversations.history` calls so that channels × calls stays under 25/min and stretches the interval (and says so) when there are too many channels. The existing per-token cooldown in `web.go` stays and now publishes its state.
+Implementation is **staged**, so the smallest safe part ships first:
+
+| Stage | PR | What | Not yet |
+|---|---|---|---|
+| A (minimum) | 1 | In-memory `snapshot` store keyed by (workspace, kind) in `internal/plugins/slack`; single-flight per key; serve-old-while-refreshing; every page reads only the snapshot; the existing per-token cooldown in `web.go` stays and publishes its state (`RateState`) for the slow-down line. | A restart refetches each kind once. No budget beyond single-flight and the cooldown. |
+| B | 1b | Snapshots persisted in SQLite (through `pluginapi.SnapshotStore`), so a restart inside the "kept for" time refetches nothing; a per-method budget at half the published minimum, with user actions served before background refreshes; polling capture spaces `conversations.history` so channels × calls stays under 25/min and stretches the interval (and says so) when there are too many channels. | — |
+| C | 9 | 30-minute live soak on a real workspace (4.4). | — |
+
+Stage A alone fixes what the owner saw in rc.11; B makes it hold across restarts and large workspaces. If G2 fails, B's history budget becomes 1 call/min with pages of 15 and the UI recommends the App-Level Token more strongly (4.5).
 
 **When Slack does rate-limit us**, Home and Activity show one calm line, never an error page:
 
@@ -81,7 +123,7 @@ If it happens more than 3 times in 10 minutes the line adds: "This usually means
 
 A browser cannot hand a web page the absolute path of a folder, and the Mac app is a menu-bar app that opens the system browser (no embedded webview), so the picker has to be opened by a local process.
 
-- **Mac app (desktop mode):** the page posts to `POST /api/desktop/pick-folder` (session + CSRF, desktop mode only). The server runs the system "choose folder" dialog (`osascript -e 'POSIX path of (choose folder with prompt "Where should ChatKeeper keep saved threads?" default location …)'`), waits, and returns the path or "cancelled". No new entitlement, no Swift change. **Inferred to work; live check in PR 8** (dialog comes to the front; cancel; a path with spaces and non-ASCII). **Fallback if the dialog opens behind the browser:** the page opens `chatkeeper://pick-folder?nonce=…`, the Swift app shows `NSOpenPanel` and posts the result to the same endpoint with its bearer token.
+- **Mac app (desktop mode):** the page posts to `POST /api/desktop/pick-folder` (session + CSRF, desktop mode only). The server runs the system "choose folder" dialog (`osascript -e 'POSIX path of (choose folder with prompt "Where should ChatKeeper keep saved threads?" default location …)'`), waits, and returns the path or "cancelled". No new entitlement, no Swift change. **Inferred to work; live gate G6 in PR 8** (dialog comes to the front; cancel; a path with spaces and non-ASCII). **Fallback if the dialog opens behind the browser:** the page opens `chatkeeper://pick-folder?nonce=…`, the Swift app shows `NSOpenPanel` and posts the result to the same endpoint with its bearer token.
 - **Server mode / Linux / Windows:** an in-page folder browser backed by `GET /api/folders?path=` (admin session; lists sub-folders only, never files; starts at the data folder; "New folder" button). The typed path remains available behind "Type a path instead".
 - **Both:** before moving, the server checks the folder exists or can be created, is writable, is not inside the current archive, and has enough free space, and says the result in words: "✓ 2.1 GB free, 340 MB needed". The move itself is the existing copy-verify-switch in `archive_move.go`.
 
@@ -100,7 +142,7 @@ A browser cannot hand a web page the absolute path of a folder, and the Mac app 
 | Activity | `/activity` (`/logs` redirects) | Logs | What ChatKeeper did, in words; technical log one click away |
 | Settings | `/settings` | Settings, Integrations, Advanced | Slack connection · Folder · Workflow Builder · Advanced |
 
-Words: "workflow" (not rule), "User OAuth Token / Bot User OAuth Token / App-Level Token" (Slack's exact names; not "your token", "cleanup token", "xapp"), "saved" (not archived), "Activity" (not logs), "folder" (not path/archive). Banned outside Activity's technical view: ids, raw timestamps, scope names, JSON, "Socket Mode", "manifest", "plugin", "polling", "epoch".
+Words: "workflow" (not rule), "User OAuth Token / Bot User OAuth Token / App-Level Token" (Slack's exact names; not "your token", "cleanup token", "xapp"), "saved" (not archived), "Activity" (not logs), "folder" (not path/archive). Banned outside Activity's technical view: ids, raw timestamps, scope names, JSON, "Socket Mode", "manifest", "plugin", "polling", "epoch". One exception: the "Update the app in Slack" panel (1.1) may say "App Manifest" and show the lines to add, because the user has to find that page and paste those lines.
 
 **Unavailable pattern** (one shared partial, `{{template "unavailable" .Capability}}`):
 
@@ -170,7 +212,7 @@ Step 1 of 3 · Connect Slack
 ```
 
 - Same order, same labels, same field look as Slack's "OAuth Tokens" box (#84). Each field accepts **any** token: a token pasted in the wrong field moves to the right one with "Moved to Bot User OAuth Token". Pasting two or three at once fills all fields. So there is still no wrong place to paste.
-- "Where is this? ↗" and "Open the token page ↗" are generic (`api.slack.com/apps`) until one token is accepted; then they deep-link to this app's settings (`AppSettingsURL`): the `oauth` page for the two OAuth tokens, the `general` page for the App-Level Token, with the 3-step popover ("Basic Information → App-Level Tokens → Generate, add `connections:write`").
+- "Where is this? ↗" and "Open the token page ↗" are generic (`api.slack.com/apps`) until one token is accepted; then they deep-link to this app's settings (`AppSettingsURL`): the `oauth` page for the two OAuth tokens (generic link plus the words "OAuth & Permissions" until G3 passes), the `general` page for the App-Level Token, with the 3-step popover ("Basic Information → App-Level Tokens → Generate, add `connections:write`").
 - The plan/capability block appears the moment the Bot token is accepted (1.1). **Continue** needs only the Bot token.
 - Removed from this screen: the permission card's scope names (kept behind the collapsed link), all mention of manifest/Socket Mode.
 
@@ -222,6 +264,9 @@ Using Slack Workflow Builder instead?  [Workflow Builder steps →]
 
 - **One fixed workflow, not a builder.** Steps cannot be added, removed or reordered; each optional step has a switch. Order is fixed because safety depends on it (save → verify → delete). This is stated nowhere; it simply has no drag handles.
 - **Who** (#91): `You` · `You and these…` · `Anyone`. The list has two tabs, **People** and **Apps & bots** (bots carry an `APP` badge like Slack), with a search box. Choosing a bot shows: "**Deploy Bot** will be able to save *and delete* threads by reacting. Only add apps you control." With `Anyone`, the existing rule holds: everyone's reaction saves; only you and the chosen people/apps delete. Empty tab: "No other people in this workspace yet." / "No apps or bots in this workspace yet."
+  - A chosen bot is treated exactly like a chosen person: its user id joins the same delete-approval list, and every existing safety rule applies to it unchanged (adopted default, section 5).
+  - ChatKeeper's own bot is never listed and is refused on save: its 📥 and ⏳ would otherwise start the workflow.
+  - Adding or removing a bot changes who may delete, so it starts a new delete epoch like any other rule change: reactions the bot made **before** it was allowed never delete anything. What happens to threads already waiting is defined in section 3 (#95).
 - **Emoji picker** (#92), one component used by all three emoji fields:
 
 ```
@@ -316,7 +361,7 @@ Slack connection                                    ● Connected · Free plan
   User OAuth Token       xoxp-…a1b2   ✓ You (Ana) · admin   [Replace] ↗
   Bot User OAuth Token   xoxb-…c3d4   ✓ ChatKeeper          [Replace] ↗
   App-Level Token        Not added    Makes it instant      [Add]     ↗
-  [Check again]   [Reinstall the app in Slack ↗]
+  [Check again]   [Update the app in Slack]      (shown only when something is missing)
 
 Folder
   Saved threads are kept in  ~/ChatKeeper/Acme (340 MB)
@@ -336,7 +381,15 @@ Slack Workflow Builder                                       Not available
 - **"What ChatKeeper needs from Slack"** (#87) is removed. Its job is done by the ✓ lines above and by capability notices that name the missing thing and link to the fix. The full permission list stays only behind "What will ChatKeeper be able to do?" on Connect.
 - **Plugins list** (#86): not rendered while one platform is registered (`len(plugins) < 2`); platform chooser already skipped. Settings file path and Reload move under Advanced.
 - **Admin password** (#85): **removed in desktop mode** (handler returns 404, form not rendered, Sign out not shown); the launch link is the sign-in. Server mode keeps it under Advanced and it is covered by an end-to-end test (change → all sessions signed out → old password refused → new one works).
-- **Workflow Builder** (#83), when available, is one card:
+- **Workflow Builder** (#83) is one card with five states. A paid plan and an App-Level Token do **not** make it Ready; the app must carry the steps and Slack must have shown they are registered.
+
+| State | When | Card shows |
+|---|---|---|
+| Not available | plan `free` | the unavailable pattern above |
+| Needs the App-Level Token | paid, no token or no live connection | "Workflow Builder steps need the App-Level Token." [Add it] |
+| Add the steps | paid, connected, update panel not finished for the current steps | "Your Slack app doesn't have ChatKeeper's steps yet." [Update the app in Slack] → the panel from 1.1 with the step lines (`functions`, `function_runtime: remote`, `org_deploy_enabled: true`, `function_executed`, interactivity) as the `+` lines, Copy, the App Manifest link, then Reinstall |
+| Almost ready | panel finished; no `function_executed` seen for the current steps | "Almost ready. Add a ChatKeeper step to a workflow in Slack and run it once; ChatKeeper will confirm here." [Open Workflow Builder ↗] [How to add a step (3 pictures) ↗] |
+| ● Ready | a `function_executed` event for a ChatKeeper step has arrived since the update | the card below |
 
 ```
 Slack Workflow Builder                                      ● Ready
@@ -348,7 +401,10 @@ Slack Workflow Builder                                      ● Ready
     → Message link → {} Insert a variable → Link to message.
 ```
 
-  Inputs/outputs tables, the YAML and the long explanations move to `docs/slack-workflow-steps.md` behind "How to add a step". "Run workflow steps" defaults to **on** when the capability is available. The built-in workflow and builder steps can both be on; a thread already handled by one is not handled twice (existing run de-duplication).
+  - **Why the event is the proof.** Slack has no API that lists an app's registered steps, and ChatKeeper cannot read the app's manifest (that needs a separate configuration token we do not ask for). Slack sends `function_executed` only to an app whose function is used as a step, so the first one is certain evidence that the steps exist, the event is subscribed and the connection delivers it. ChatKeeper stores "verified" together with a fingerprint of the step list; a ChatKeeper update that changes the steps returns the card to "Add the steps" with only the changed lines.
+  - "Almost ready" is honest about the remaining work: the user's first run *is* the check. That first run is handled normally (it is a real step run, with its Confirm button). If no event arrives within 10 minutes of a workflow being published, the card adds: "Nothing arrived yet. In Slack, check that the step is from ChatKeeper and the workflow is published. [Check the app again]".
+  - "Run workflow steps" turns **on** at the moment the user finishes the update panel (otherwise the first event would be refused) and stays on at Ready. A downgrade to Free, a removed token or a lost connection moves the card back to the matching state and says why.
+  - Inputs/outputs tables, the YAML and the long explanations move to `docs/slack-workflow-steps.md` behind "How to add a step". The built-in workflow and builder steps can both be on; a thread already handled by one is not handled twice (existing run de-duplication).
 
 ---
 
@@ -356,19 +412,19 @@ Slack Workflow Builder                                      ● Ready
 
 | # | Decision |
 |---|---|
-| #80 | **Being built** on `fix/xapp-missing-hint`; not duplicated. v2 folds its hint into the `instant` and `builder_steps` capabilities and uses the name "App-Level Token". The scaffold PR starts after it merges. Two follow-ups from live testing land in PR 9: steps default on; the message-link error wording above. |
+| #80 | **Being built** on `fix/xapp-missing-hint`; not duplicated. v2 folds its hint into the `instant` and `builder_steps` capabilities and uses the name "App-Level Token". The scaffold PR starts after it merges. Two follow-ups from live testing land in PR 9: the five-state card (steps are "Ready" only after registration is verified, 2.6); the message-link error wording above. |
 | #82 | **Build.** Same three screens; fewer concepts: Slack's own token names, exact deep links, capability block, no scope names, banned-word list enforced by the harness. We cannot remove the "create app + install" clicks without hosting a shared Slack app (a hosted OAuth service is out of scope for a self-hosted product). |
 | #83 | **Build.** One card (2.6); reference moves to docs. |
 | #84 | **Build.** Three labelled fields in Slack's order; any field accepts any token (2.2). |
-| #85 | **Remove in desktop mode**; keep and test in server mode. |
+| #85 | **Remove in desktop mode**; keep and test in server mode (adopted default, section 5). |
 | #86 | **Build.** Hide plugin list and platform words while one plugin exists; settings file under Advanced. Architecture unchanged. |
 | #87 | **Remove the section**; replace with capability notices tied to a fix. |
 | #88 | **Build.** Rename to "User OAuth Token", one-line reason, deep link to this app's `oauth` settings page (1.1 explains why the URL differs from the one in the issue). The config key `cleanup_token` stays (no migration); only labels change. |
 | #89 | **Build.** Native dialog on the Mac app, in-page folder browser elsewhere, validation before the move (1.3). |
 | #90 | **Build.** This document: new nav, Slack's words, one action per screen, the unavailable pattern. Visual polish stays within the existing dark theme and CSS; no framework. |
-| #91 | **Build.** Apps & bots tab with an explicit "can delete" warning. Default stays "You". |
+| #91 | **Build.** Apps & bots tab with an explicit "can delete" warning; a chosen bot may delete (adopted default, section 5). Default stays "You". Safety of the change is specified under #95 below. |
 | #92 | **Build.** Search, categories, frequently used (local), custom emoji. No skin tones, no GIFs, no "Add emoji". |
-| #93 | **Build.** Capability report at token paste; snapshot cache; pages never call Slack; slow-down line with resume time (1.1, 1.2). |
+| #93 | **Build**, staged. Capability report at token paste; pages never call Slack; slow-down line with resume time (PR 1). Persistence and budgets follow in PR 1b (1.1, 1.2). |
 | #94 | **Build.** Two emoji fields in step 3; keys exist, UI only, plus the "must differ" check. |
 | #95 | **Build**, see below. |
 | #96 | **Build.** Page renamed Workflow, sentence kept, trigger → steps editor with fixed steps (2.3). Not a free-form builder: reordering would let delete run before save. |
@@ -376,78 +432,234 @@ Slack Workflow Builder                                      ● Ready
 | #98 | **Build.** Activity page grouped by thread, plain events, filters, fixes; technical log collapsed (2.5). |
 | #99 | **Build.** Three sections + Advanced (2.6). |
 
-**#95 in detail.** Today any change to the trigger, approval, channels or capture view starts a new delete epoch and `cancelPendingDeletes` keeps every waiting thread ("the rule changed before it was deleted"). The epoch exists so that reactions older than the rule never delete. A waiting thread is different: a named owner marked it under a valid rule and its timer is running. New behaviour: when the epoch changes, each waiting thread is **re-checked against the new workflow** and carried into the new epoch, with its original deadline, if all hold: Delete is still on; its channel is still watched; the stored reactions still contain the (new) trigger emoji from someone who may delete under the new workflow. The last-moment live re-read before deleting is unchanged, so a removed reaction still cancels. Otherwise it is kept, with a specific reason instead of the generic one:
+**#95 in detail (and what #91 adds to it).**
+
+*Today.* `epochSignature` covers the trigger, the delete approval (emoji and who), "reactions on replies count" (`InThread`) and the channels. Any change starts a new delete epoch: every channel is unarmed, the next complete scan records every already-approved thread in `delete_baseline` so it is kept, and `cancelPendingDeletes` keeps every waiting thread with "the rule changed before it was deleted". This is what guarantees that only reactions made *after* a rule exists can delete. Choosing a bot in Who changes the approval list, so it goes through exactly this path.
+
+*The problem.* A waiting thread is different from an old reaction: someone allowed to delete marked it under a valid rule and its timer is running. Throwing it out is the bug in #95.
+
+*New behaviour: carry a waiting thread into the new epoch, one thread at a time, and only on evidence both rules accept.* When the epoch changes, each thread whose delete is pending under the **immediately previous** epoch is re-checked. It is carried only if every line holds:
+
+1. Delete is on in the new workflow.
+2. Its channel is watched by the old rule **and** the new rule.
+3. It has no `delete_baseline` row and its channel was armed in the old epoch (so the reaction was already known to be new).
+4. The stored thread is still approved under the **intersection rule**: an approval emoji that is in both the old and the new rule, added by someone (person or bot) who may delete under both. This is evaluated with the existing `approved()`/`cleanup.ThreadApproved` on a rule built from the two, not with new matching code.
+5. In-thread setting: if "reactions on replies count" is off in either rule, only an approval on the first message counts. Turning it off keeps a thread approved only on a reply; turning it on carries a thread approved on its first message.
+6. Capture mode changed (instant ↔ checks every 2 minutes) while replies count: carried only when the approval is on the first message, which both modes see.
+
+Line 4 is what makes bots safe. Allowing **Deploy Bot** never makes the bot's earlier reactions count, for waiting threads or any others: a waiting thread is carried only on the strength of someone who could already delete. Removing a person or bot keeps the threads only they approved. The previous rule is stored with the epoch (new column `delete_epochs.rule`, JSON of the signed fields); an epoch written before this change has no stored rule and carries nothing, which is today's behaviour.
+
+*What a carried thread keeps.* Its delete state is preserved exactly; only the epoch id is rewritten:
+
+| State when the rule changed | After carry |
+|---|---|
+| `scheduled` (in the undo window) | same deadline, same ⏳ marker; deleted once at the original time |
+| `held` (the brake paused it: more than 20 waiting) | still held; the brake row and its count are untouched; "Delete them" / "Keep them all" still decide it |
+| released (a person already chose "Delete them" or "Delete now") | still released; the brake is not asked again |
+| `failed`, will retry | same attempt count and next retry time |
+| `failed` for good (waits for the reaction to be re-added) | not pending, so not carried and not changed; as today only its marker is removed |
+| waiting for the legacy minimum age | same; still outside the brake's count |
+
+*Atomic, and nothing else is armed.* Carrying is per thread and never arms a channel. In **one SQLite transaction**, under `builtin.mu` and `epochMu`: write the new epoch row (every channel unarmed, as today); for each carried thread insert `delete_carried(workspace, channel, root, epoch)` and rewrite its `steps.delete.epoch`; mark every other pending delete kept with its specific reason. A crash leaves either the old epoch (the whole check runs again at start) or the complete new one; never a thread that is half carried.
+
+- `deleteAllowedNow` accepts a thread when the channel is armed **or** the thread has a carry row for the current epoch. All its other checks stay.
+- Baselines are reconciled in the same step: the scan that later arms the channel, and a re-archive of the thread (`deleteArchived`), skip the baseline insert for a thread with a current carry row. Without this the carried thread would be baselined as "approved before the rule" and kept. Every *other* approved thread in that channel is baselined exactly as today, so nothing unrelated becomes deletable, including saved threads that carry a newly allowed bot's old reaction.
+- A carry row is deleted when its delete finishes or is kept, and rows of older epochs are deleted when a new epoch starts. Two changes in a row (A → B → C) carry twice, each time against the immediately previous rule.
+- The last-moment live re-read before deleting is unchanged, so a removed reaction still cancels, and it is read with the new rule.
+
+*Kept, with a specific reason instead of the generic one:*
 
 - "Kept in Slack: Delete was turned off." · "Kept in Slack: #general is no longer watched."
 - "Kept in Slack: the workflow now uses 🗑️ and this thread has 🗄️. React with 🗑️ to delete it."
-- "Kept in Slack: Ana can no longer delete with a reaction."
+- "Kept in Slack: Ana can no longer delete with a reaction." · "Kept in Slack: Deploy Bot can no longer delete with a reaction."
+- "Kept in Slack: Deploy Bot reacted before it was allowed to delete. A new reaction from it will delete the thread."
+- "Kept in Slack: the reaction is on a reply, and replies no longer count."
 
 A longer or shorter wait applies to new threads; waiting threads keep their deadline (shortening must not surprise anyone watching ⏳). Changing only the status emoji, thread file or folder never touched the epoch and still does not.
+
+*Regression cases (PR 4's table test; each asserts the outcome, "exactly once", and the same result after a restart in the middle):*
+
+| # | Change while thread T waits | T | Everything else |
+|---|---|---|---|
+| R1 | Add Deploy Bot to Who; T approved by Ana | deleted at the original deadline | thread U (saved, not waiting, has the bot's old 🗄️) is baselined and kept; no channel armed by the carry |
+| R2 | Remove Deploy Bot; T approved only by the bot | kept: "Deploy Bot can no longer delete…" | — |
+| R3 | Remove Ana and add Deploy Bot in one save; T has Ana's and the bot's earlier reaction | kept: "Deploy Bot reacted before it was allowed…" | — |
+| R4 | Remove Ana; T approved by Ana and by Ben, who stays allowed | deleted | — |
+| R5 | Who: You → Anyone (or back) | deleted when the approver may delete under both | others' reactions still only save |
+| R6 | Replies count: on → off; T approved on a reply | kept: "the reaction is on a reply…" | — |
+| R7 | Replies count: on → off; T approved on the first message | deleted | — |
+| R8 | Replies count: off → on | deleted | old reply reactions on other threads are baselined, never deleted |
+| R9 | Emoji 🗄️ → 🗑️ | kept, with the "React with 🗑️" reason | — |
+| R10 | Add a second emoji; T has the first | deleted | — |
+| R11 | Remove T's channel | kept: "no longer watched" | — |
+| R12 | Add #other | deleted | #other starts unarmed; its already-marked threads are kept |
+| R13 | T is `held` by the brake | still held; count unchanged; "Delete them" deletes it, "Keep them all" keeps it | the brake neither trips nor clears because of the change |
+| R14 | T was released by a person | deleted without a second question | — |
+| R15 | T is `failed`, retrying (attempt 2) | retried at its planned time as attempt 3 | — |
+| R16 | T failed for good | unchanged; only the ⏳ marker is removed | — |
+| R17 | Two changes before the worker runs (A → B → C) | carried only if it passes A∩B and then B∩C | — |
+| R18 | Crash between the epoch write and the carry rows | after restart: old epoch and re-evaluated, or new epoch complete | no thread deleted twice, none half carried |
+| R19 | New reply arrives on T after the carry (re-archive) | no baseline row is created for T; the existing new-reply handling applies | — |
+| R20 | Reaction removed in Slack after the carry | kept by the live re-read | — |
+| R21 | Capture mode changes, replies count | deleted if approved on the first message, kept if on a reply | — |
+| R22 | Delete off, then on again | kept: "Delete was turned off" (nothing is carried across off) | new epoch, everything baselined |
+| R23 | Epoch stored before this change (no stored rule) | kept with the generic reason, as today | — |
+| R24 | ChatKeeper's own bot submitted in Who | save refused with a sentence | config unchanged |
+| R25 | Gate 8: thread marked before the rule and never scheduled | never deleted | unchanged |
+| R26 | Carry rows after T is deleted or kept, and after the next epoch | removed | — |
 
 ---
 
 ## 4. PR plan
 
-Ten PRs. PR 0 is small and goes first; PR 1–8 then run **in parallel**, each in its own worktree; PR 9 closes. Built-in workflow work is PR 1–5; integrations come last (PR 9).
+Eleven PRs. PR 0 is small and goes first; PR 1–8 then run **in parallel**, each in its own worktree; PR 1b follows PR 1; PR 9 closes and needs all of them. Built-in workflow work is PR 1–5; integrations come last (PR 9).
 
-### 4.1 Why a scaffold, and the shared-file rules
+### 4.1 PR 0: what moves where
 
-Today four files would be edited by almost every PR: `templates/admin.html` (35 KB, every page behind `{{if eq .Kind}}`), `static/app.css`, the path switch in `app.go`, and `pkg/pluginapi/api.go`. PR 0 removes that contention without changing behaviour:
+Today a handful of files would be edited by almost every PR, and four Go files hold functions that belong to two different PRs. PR 0 removes both problems **before** any feature work, so that afterwards no file has two owners. It is moves within the same package with no signature change, except the rows marked ◆, which are small behaviour-preserving refactors each covered by an existing test. A script compares every top-level function body before and after; only ◆ rows may differ.
 
-| Shared file | PR 0 does | Rule afterwards |
+**Go files in `internal/web`**
+
+| Today | After PR 0 (contents) | Owner |
 |---|---|---|
-| `templates/admin.html` | Split into `templates/layout.html` (nav, shell), `templates/pages/{home,setup,workflow,threads,activity,settings}.html`, `templates/partials/{picker,people,unavailable,notice,recent}.html`. Glob-parsed. | A PR edits only its own page file and the partials it owns. `layout.html` is frozen. |
-| `static/app.css` | Keep as base; add empty `static/css/{workflow,threads,activity,settings,setup,picker}.css`, all linked from the layout. | Page styles go in the page file. `app.css` is frozen except PR 0. |
-| `app.go` router | New routes `/workflow`, `/threads`, `/activity`, `/api/folders`, `/api/desktop/pick-folder` wired to named handler funcs (stubs call the old handlers); redirects from `/rules`, `/logs`, `/view`, `/search`. `openapi.json` updated once. | No PR touches the switch or `openapi.json`; each fills its handler in its own file. |
-| `pkg/pluginapi/api.go` | Declares every new type and optional interface used below: `Capability`, `CapabilityReporter`, `Person.Kind` (`person`/`bot`), `RateState`, `CredentialSlot.{Label,Why,LinkURL}`, `Avatar` in the saved-thread contract. Slack plugin gets no-op implementations. | Frozen; a PR needing a change sends it as a tiny PR to `main` first. |
-| `internal/plugins/slack/setup.go` | Manifest gains `team.billing:read`; `scopes_test.go`, `examples/slack-app-manifest.yaml` updated. | Manifest frozen. PR 5 owns the rest of the file. |
-| `rules.go` | Renamed `workflow.go`; `directory()` moved out to `internal/web/directory.go`. | PR 2 owns `workflow.go`; PR 1 owns `directory.go`. |
-| Harness | `tasks.go` registration split so each area has `tasks_<area>.go`; banned-word list updated ("workflow"/"trigger" now allowed; new list from section 2). `architecture_test.go` removed-pages list updated. | Each PR adds tasks only in its own file. |
+| `rules.go` (968 lines) | `workflow.go`: `rules`, `rulesView`, `sentence`, `legacySettings`, `legacySummary`, `pickWorkspace`, `back`, small helpers | PR 2 |
+| | `workflow_apply.go`: `applyRule`, `ruleAction` (the one write path) | PR 2 |
+| | `workflow_form.go`: the form field names as constants and the `workflowEditorView` struct (4.2) | frozen |
+| | `directory.go`: `ruleDirectory`, `directory`, `forgetDirectory`, `setupState`, `installerOf`, `shownInstaller`, `deleters` | PR 1 |
+| `builtin_workflow.go` (904 lines) | `builtin_runner.go`: `builtinRunner`, `stepState`, `runState`, `loadRun`, `saveRun`, `saveRunTx`, `stepEnabled`, `anyStep`, `runBuiltin`, `builtinDue`, `builtinProcess`, `notify`, `deleteStep`, `deleteFailed`, `setMarker`, `saveExact`, `fail`, `ready`, `logStep`, `expandFolder`, `contentDigest`, `readSnapshot` | frozen |
+| | `builtin_reconcile.go`: `builtinReconcile`, `cancelPendingDeletes`, `reconcileBuiltin` | PR 4 |
+| | `builtin_match.go`: `rootMatches`, `threadMatches`, `approved` | PR 4 |
+| `delete_safety.go` | unchanged, one owner | PR 4 |
+| `simple_wizard.go` | `setup_connect.go`: `simpleSetup`, `workspaceSlug` | PR 5 |
+| | `setup_workflow.go`: `simpleRule` (screen 2; renders the workflow editor) | PR 2 |
+| | `setup_try.go`: `simpleTry` | PR 5 |
+| | `template_funcs.go`: `simpleTemplateFuncs`, `delayLabel`, plus a `dict` helper ◆ | frozen |
+| `settings.go` | `dashboard.go`: `dashboard`, `redirectToRules` | PR 1 |
+| | `check.go`: `running`, `startCheck`, `checkPanel`, `renderCheckPanel` | PR 1 |
+| | `settings.go`: `settings` | PR 8 |
+| | `mode.go`: `DataRoot`, `ConfiguredMode`, `credentialReference` | frozen |
+| `workflow_settings.go` | `advanced_settings.go`: the `/settings/advanced` branch and the archive-move form ◆ | PR 8 |
+| | `builder_settings.go`: the Workflow Builder branch, `workflowProblems`, `workflowForm` ◆ | PR 9 |
+| `app.go` | Routes wired once to named handlers (stubs call the old handlers): `/workflow`, `/threads`, `/activity`, `/settings/builder`, `/api/folders`, `/api/desktop/pick-folder`, `/api/emoji`, `/api/people`, `/api/app-update/check`; redirects from `/rules`, `/logs`, `/view`, `/search`. `openapi.json` updated once. | frozen |
+| `migrations/` | Numbers reserved: `012-delete-carry.sql` (PR 4), `013-snapshots.sql` (PR 1b) | as named |
+
+So `builtin_workflow.go` no longer exists: PR 2 never needed it (its write path is `applyRule`, now in `workflow_apply.go`; the status-emoji keys are already read by the runner), and PR 4 owns the two files it changes. A PR that needs the frozen runner changed sends that as a tiny PR to `main` first.
+
+**Go files in `internal/plugins/slack`**
+
+| Today | After PR 0 (contents) | Owner |
+|---|---|---|
+| `cleanup_settings.go` (294 lines) | `directory.go`: `CleanupSetup`, `channelChoices`, and the member read split out as `fetchMembers(ctx, c) ([]map[string]any, error)` ◆ | PR 1 |
+| | `people.go`: `person`, `memberLabel`, and `memberChoice(u map[string]any) (pluginapi.Choice, bool)`, the only place that decides who is listed and as what ◆ | PR 3 |
+| | `delete_access.go`: `tokenKind`, `DescribeCleanupCredential`, `ownerName`, `TestCleanupCredential`, `testCleanupCredential`, `DeleteAccess`, `inspectCleanupCredential` | PR 1 |
+| | `cleanup_guide.go`: `cleanupSteps` and the other instruction texts | PR 5 |
+| `setup.go` (552 lines) | `manifest.go`: `AppManifest`, `CreateAppURL`, the scope lists; gains `team.billing:read` (after G1), with `scopes_test.go` and `examples/slack-app-manifest.yaml` | frozen |
+| | `setup.go`: `SetupFlow`, `validateBot`, `validateApp`, `appTokenLinks`, `setupTrigger`, `setupChannels`, `authTest` | PR 5 |
+| | `app_links.go`: `AppsURL`, `AppSettingsURL(team, app, page)`, `AppLinks`, `botApp`, `expectedApp`, `verifiedApp` | PR 5 (signatures frozen) |
+| | `socket_check.go`: `SocketCheck`, `socketHandshake` | PR 1 |
+| | `reactionChoices`, `ReactionNames` → `emoji.go` | PR 3 |
+| `simple_setup.go` | `SetupPeople` → `directory.go`; `SetupRule`, `PostTestThread` stay | PR 1 / PR 5 |
+| `plugin.go` | Gains two call sites and is then frozen: `saveAvatars(…)` in new `avatars.go` (no-op) ◆ and `Capabilities(…)` in new `capabilities.go` (returns nothing) ◆ | PR 6 / PR 1 |
+| `web.go`, `health.go` | unchanged, one owner | PR 1 |
+| `workflow.go`, `workflow_confirm.go` | unchanged, one owner | PR 9 |
+
+`cleanup_settings.go` no longer exists. PR 1 caches what `fetchMembers` returns (the raw member records) and calls `memberChoice` each time it builds a list, so PR 3 can change who counts as a person or a bot without touching PR 1's files or its cache.
+
+**Other shared files**
+
+| File | PR 0 does | Rule afterwards |
+|---|---|---|
+| `templates/admin.html`, `rules.html`, `view.html`, `workflow-settings.html` | Split, glob-parsed, into `layout.html` (nav, shell); `pages/{home, setup_connect, setup_workflow, setup_try, workflow, threads, activity, settings}.html`; `partials/{workflow_editor, emoji_picker, people_picker, capabilities, unavailable, notice, recent, app_update, builder}.html`. | One owner per file (4.3). `layout.html` is frozen. |
+| `static/app.css` | Keep as base; add empty `static/css/{workflow, threads, activity, settings, setup, picker}.css`, all linked from the layout. | Page styles go in the page's file. `app.css` is frozen. |
+| `pkg/pluginapi/api.go` | Declares every type and optional interface in 4.2. The Slack plugin gets no-op implementations. | Frozen; a PR needing a change sends it as a tiny PR to `main` first. |
+| `internal/core/runtime.go` | One call site for the optional `pluginapi.CapturePacer` ◆ (no pacer: today's interval). | Frozen; PR 1b implements the pacer in the plugin. |
+| Harness | `tasks.go` registration split into `tasks_<area>.go`; banned-word list updated ("workflow"/"trigger" allowed; new list and the one exception from section 2). `architecture_test.go` removed-pages list updated. | Each PR adds tasks only in its own file. |
 | Docs | — | README, AGENTS.md, `docs/*.md`, screenshots: PR 9 only. |
 
-### 4.2 The PRs
+### 4.2 Shared contracts (declared in PR 0, frozen)
+
+These are what let the parallel PRs meet without editing each other's files. Each has one implementer and any number of users.
+
+**Setup contract** (PR 5 builds the screen; PR 1 fills the report; PR 9 reuses the update panel)
+
+- `pluginapi.CredentialSlot{Key, Label, Why, LinkURL string; Optional bool}`: the three token fields, in Slack's order, from the plugin. PR 5 implements.
+- `POST /setup/paste` → `{slot, moved_from, identity, problem}`: which field the pasted token belongs to and who it is. PR 5.
+- `pluginapi.CapabilityReporter.Capabilities(ctx, Workspace, Env) []Capability` and the partial `{{template "capabilities" .Capabilities}}`. PR 1 implements both; PR 5 and PR 8 only include the partial. Until PR 1 merges the plugin returns nothing and the partial renders nothing.
+- `pluginapi.AppUpdater.AppUpdate(ctx, Workspace, Env, want []string) AppUpdate{Lines []string; FullManifest, EditURL, InstallURL string}` with `want` ∈ `plan`, `steps`; `POST /api/app-update/check` → `{done bool, sentence string, retoken []string}`; partial `{{template "app-update" .Update}}`. PR 5 implements (new `slack/app_update.go`); Settings (PR 8) and the Builder card (PR 9) only include the partial and pass `want`.
+
+**Workflow-editor contract** (PR 2 builds it; the Workflow page and setup screen 2 both use it)
+
+- `{{template "workflow-editor" .Editor}}` with `workflowEditorView{Mode string /* "page" or "setup" */; Consent bool; Legacy []string; Sentence sentenceView; …today's form values}`.
+- The form posts the field names fixed in `workflow_form.go` (today's names, unchanged) to the one write path, `applyRule(ctx, workspaceID, form) (notice, problem, field string)`. Setup screen 2 calls the same function; there is no second parser.
+- Who may be chosen is validated against `directory().People`, whatever each entry's `Kind`. PR 2 never needs to know about bots; PR 3 only makes the directory contain them.
+
+**Picker contract** (PR 3 builds both pickers; PR 2 and PR 5 only place them)
+
+- `{{template "emoji-picker" (dict "Name" "trigger" "Value" .Trigger "Exclude" .Others "Workspace" .ID)}}` renders a button plus a hidden input called `Name` holding the emoji's short name. `Exclude` is the list that must differ (#94).
+- `{{template "people-picker" (dict "Name" "owners" "Values" .Owners "Workspace" .ID)}}` renders hidden inputs called `Name`, one per chosen id.
+- Data, from the local snapshot only: `GET /api/emoji?workspace=` → `[{name, glyph, image, group, keywords}]`; `GET /api/people?workspace=&kind=person|bot` → `[{id, label, kind, badge}]`. `pluginapi.Person.Kind` is `person` or `bot`.
+- Both raise the DOM event `ck:pick` with `{name, value, label}` so the editor can redraw its sentence without knowing the picker's inside.
+
+**Other declarations:** `pluginapi.Capability{Key, State, Why, FixLabel, FixURL}`; `RateState{Until time.Time; Method string}`; `SnapshotStore` (get/put by workspace and kind; in-memory default); `CapturePacer`; `Avatar` in the saved-thread contract.
+
+### 4.3 The PRs
 
 | PR | Title | Issues | Owns (only these files) | Needs |
 |---|---|---|---|---|
-| 0 | Scaffold: split templates/CSS, routes, nav, contracts, scope | #90, #96 (rename only) | everything in 4.1 | #80 merged |
-| 1 | Slack snapshot cache, capability report, slow-down notice, Home | #93, #87 (notices), #80 fold-in | `slack/web.go`, new `slack/snapshot.go`, `slack/capabilities.go`, `slack/health.go`, `slack/cleanup_settings.go` (DeleteAccess part), `web/directory.go`, `web/problems.go`, `web/settings.go` (dashboard func only), `pages/home.html`, `partials/{unavailable,notice}.html`, migration `012-snapshots.sql` | 0 |
-| 2 | Workflow page: summary + trigger → steps editor, status emoji | #96, #94 | `web/workflow.go`, `web/builtin_workflow.go` (settings write path only), `pages/workflow.html`, `static/rules.js` → `workflow.js`, `css/workflow.css` | 0 |
-| 3 | Pickers: Slack-like emoji picker; people **and** apps & bots | #92, #91 | `static/picker.js`, `partials/{picker,people}.html`, `css/picker.css`, `slack/emoji.go`, `slack/emoji/`, `slack/simple_setup.go` (`SetupPeople`), `slack/cleanup_settings.go` (`person()` only) | 0 |
-| 4 | Keep a waiting delete when the new workflow still deletes it | #95 | `web/delete_safety.go`, `web/builtin_workflow.go` (`builtinReconcile`, `cancelPendingDeletes`), `web/recent.go`, `web/scheduled.go`, `partials/recent.html` | 0 |
-| 5 | Connect screen: three token fields, deep links, capability block | #82, #84, #88 | `web/simple_wizard.go`, `web/paste.go`, `web/connect.go`, `static/{paste,wizard}.js`, `pages/setup.html`, `css/setup.css`, `slack/setup.go` (slots, links), `slack/guide.go`, `slack/help/`, `slack/connect.go` | 0 (shows PR 1's report when present; a stub until then) |
-| 6 | Saved threads: Slack-like viewer, avatars, search | #97 | `web/viewer.go`, `templates/view.html` → `pages/threads.html`, `css/threads.css`, `slack/content.go`, `slack/written.go`, avatar download in `slack/plugin.go` save path, `internal/storage` | 0 |
-| 7 | Activity page | #98 | `web/logs.go`, `web/workspace_view.go`, `pages/activity.html`, `css/activity.css` | 0 |
-| 8 | Settings: sections, folder picker, desktop password removed, plugins hidden | #99, #89, #85, #86, #87 (section removed) | `web/settings.go` (all but dashboard), `web/workflow_settings.go` (Advanced part), `web/archive_move.go`, new `web/folder_picker.go` + `folder_picker_darwin.go`, `web/auth.go`, `web/desktop.go`, `pages/settings.html`, `css/settings.css`, `desktop/macos/` only if the fallback is needed | 0 |
-| 9 | Workflow Builder card, docs, release gate | #83, #80 follow-ups, #100 close-out | `web/workflow_settings.go` (Integrations part), `templates/workflow-settings.html` → `partials/builder.html`, `slack/workflow.go`, `slack/workflow_confirm.go`, `README.md`, `AGENTS.md`, `docs/*`, `docs/screenshots/`, `release.yml` | 1, 8 |
+| 0 | Scaffold: file moves, split templates/CSS, routes, nav, contracts, scope | #90, #96 (rename only) | everything in 4.1 and 4.2 | #80 merged; G1 for the scope line |
+| 1 | Snapshot (stage A), capability report, slow-down notice, Home | #93, #87 (notices), #80 fold-in | `slack/{web, snapshot (new), capabilities, health, directory, delete_access, socket_check}.go`, `web/{directory, dashboard, check, problems}.go`, `pages/home.html`, `partials/{capabilities, unavailable, notice}.html` | 0 |
+| 1b | Snapshot persistence, budgets, capture pacing (stage B) | #93 | new `slack/{snapshot_store, budget, pacing}.go`, new `web/snapshot_store.go`, `migrations/013-snapshots.sql` | 1 |
+| 2 | Workflow page: summary + trigger → steps editor, status emoji | #96, #94 | `web/{workflow, workflow_apply, setup_workflow}.go`, `pages/{workflow, setup_workflow}.html`, `partials/workflow_editor.html`, `static/rules.js` → `workflow.js`, `css/workflow.css` | 0 |
+| 3 | Pickers: Slack-like emoji picker; people **and** apps & bots | #92, #91 | `static/picker.js`, `partials/{emoji_picker, people_picker}.html`, `css/picker.css`, `slack/emoji.go`, `slack/emoji/`, `slack/people.go`, new `web/picker_api.go` | 0 |
+| 4 | Keep a waiting delete when the new workflow still deletes it | #95 (+ safety of #91) | `web/{delete_safety, builtin_reconcile, builtin_match, recent, scheduled}.go`, `partials/recent.html`, `migrations/012-delete-carry.sql` | 0 |
+| 5 | Connect screen: three token fields, deep links, update-the-app panel | #82, #84, #88 | `web/{setup_connect, setup_try, paste, connect}.go`, `static/{paste, wizard}.js`, `pages/{setup_connect, setup_try}.html`, `partials/app_update.html`, `css/setup.css`, `slack/{setup, app_links, app_update (new), cleanup_guide, simple_setup, guide, connect}.go`, `slack/help/` | 0 |
+| 6 | Saved threads: Slack-like viewer, avatars, search | #97 | `web/viewer.go`, `pages/threads.html`, `css/threads.css`, `slack/{content, written, avatars}.go`, `internal/storage` | 0 |
+| 7 | Activity page | #98 | `web/{logs, workspace_view}.go`, `pages/activity.html`, `css/activity.css` | 0 |
+| 8 | Settings: sections, folder picker, desktop password removed, plugins hidden | #99, #89, #85, #86, #87 (section removed) | `web/{settings, advanced_settings, archive_move, auth, desktop}.go`, new `web/folder_picker.go` + `folder_picker_darwin.go`, `pages/settings.html`, `css/settings.css`, `desktop/macos/` only if the fallback is needed | 0 |
+| 9 | Workflow Builder card, docs, release gate | #83, #80 follow-ups, #100 close-out | `web/builder_settings.go`, `partials/builder.html`, `slack/{workflow, workflow_confirm}.go`, `README.md`, `AGENTS.md`, `docs/*`, `docs/screenshots/`, `release.yml` | **1–8 and 1b, all merged** |
 
-Two files are split between PRs by function (`builtin_workflow.go`: PR 2 write path / PR 4 reconcile; `cleanup_settings.go`: PR 1 access / PR 3 `person()`; `settings.go`: PR 1 dashboard / PR 8 the rest; `workflow_settings.go`: PR 8 / PR 9). PR 0 moves those functions into separate files where it is a pure move (`web/dashboard.go`, `web/builder_settings.go`), so in practice no file has two owners. Merge order when several are ready: 1, 4, 3, 2, 5, 6, 7, 8, then 9. Any PR touching a frozen file fails review.
+No file appears in two rows. PR 1–8 may merge in any order; when several are ready at once the suggested order is 1, 4, 3, 2, 5, 6, 7, 8, then 1b. PR 9 starts only when all of them are on `main`: its card includes PR 5's update panel and PR 1's capabilities, its documentation and screenshots describe every page, and its release gate runs every task. Any PR touching a frozen file, or a file owned by another row, fails review.
 
-### 4.3 Acceptance per PR
+### 4.4 Acceptance per PR
 
 All PRs: `go test ./...`, `internal/architecture` green (no platform word outside `internal/plugins/`; new copy with "Slack" comes from the plugin), usability harness `-fake` green for existing T1–T9, no banned word on the pages it touches. New harness tasks (agent reads only the screen):
 
 | PR | Done when | Harness tasks |
 |---|---|---|
-| 0 | No visible change except nav labels and URLs; old URLs redirect; every existing test passes; templates render identically (golden HTML diff limited to nav). | T1–T9 pass with the new nav. |
-| 1 | Fake Slack server counts calls: 10 minutes with Home + Workflow open in two tabs → **0** Slack calls from page polls; ≤ 1 `users.list`, `conversations.list`, `emoji.list` each. A forced 429 shows the slow-down line with a resume time and clears itself. Plan `free`/`std`/`missing_scope` fixtures each produce the right sentences. **Live:** on a Free workspace `team.billing.info` answers `free` and the steps card shows the reason; note whether Slack accepts the steps manifest there. | T10 "Why can't I use Workflow Builder steps?" answered from the screen ≤ 10 s. T11 "ChatKeeper stopped for a moment; why, and when does it continue?" |
-| 2 | Summary sentence always equals the saved config; each step switch round-trips to YAML; status emoji saved and used on the next run; trigger emoji refused as status emoji; consent shown when Delete goes off → on; legacy configs still render read-only. | T2, T3 (existing) on the new page. T12 "Use 👀 instead of ⏳ while a thread waits" ≤ 5 clicks. |
-| 3 | Search "cab" finds 🗄️; custom emoji listed; keyboard only works; picker opens < 100 ms with 2,000 custom emoji; a bot reacting triggers save, and delete only when chosen; bot warning shown. **Live:** bot-added reaction carries the bot's id. | T6 (existing). T13 "Let the bot named Deploy Bot delete by reacting" ≤ 6 clicks and can state the consequence. T14 "Change the emoji to the recycling symbol" by search, 0 scrolling. |
-| 4 | Table test over every rule change × waiting thread: still matches → deleted at the original deadline, exactly once, across a restart; no longer matches → kept with the specific reason; Delete off → kept; reaction removed → kept. Gate 8 unchanged: a thread marked before the rule and never scheduled is still never deleted. | T15 "Add #other to the channels while a thread is waiting; what happens to it?" → it is deleted; row never shows "the rule changed". |
-| 5 | Token in the wrong field moves; three at once fill all; each field answers within 3 s; deep links carry the app id after the first token; capability block appears before Continue; zero banned words; non-admin and no-user-token sentences shown. | T1 budget (≤ 3 min, ≤ 15 clicks, 2 pastes, 0 typed). T9 (member). T16 "Where do I get the third token?" → opens the right Slack page in 1 click. |
+| 0 | No visible change except nav labels and URLs; old URLs redirect; every existing test passes unchanged; templates render identically (golden HTML diff limited to nav); the function-body comparison shows differences only in ◆ rows. **Live gate G1** passed, or the scope line is left out (4.5). | T1–T9 pass with the new nav. |
+| 1 | **Stage A**, against the fake Slack server with a fake clock and a workspace of 450 members (3 pages), 250 channels (2 pages for each of the two channel methods) and custom emoji. *Page polls:* Home + Workflow open in two tabs for 10 minutes cause **0** direct calls, and the totals below are the **same with 1 tab and with 10**. *Refreshes in those 10 minutes, counted as full reads, not calls:* members ≤ 1 (kept 1 h; 3 calls), emoji ≤ 1 (kept 1 h; 1 call), channels ≤ 3 (kept 5 min: at 0, 5 and 10 min; 4 calls each). *No page open:* after the first read, 0 list calls for 10 minutes. *Single-flight:* 20 simultaneous page loads on a cold start cause one read per kind. A forced 429 shows the slow-down line with a resume time and clears itself. Plan `free`/`std`/`missing_scope` fixtures each produce the right sentences. **Live gate G2** (history tier on a new app). **Live:** on a Free workspace `team.billing.info` answers `free` and the steps card shows the reason. | T10 "Why can't I use Workflow Builder steps?" answered from the screen ≤ 10 s. T11 "ChatKeeper stopped for a moment; why, and when does it continue?" |
+| 1b | **Stage B.** Restart inside the "kept for" time → 0 list calls; restart after it → one read per expired kind. Budget: a scripted burst of user actions plus background refreshes never sends more than half the published minimum of any method in any minute (≤ 10/min for Tier 2, ≤ 25/min for Tier 3), and a user action is never queued behind a background refresh. Pacing: a 40-channel polling fixture stays ≤ 25 `conversations.history` calls/min and Home says the interval was stretched and why. Migration applies on an rc.11 database and is harmless to roll back (table unused by stage A). | T11 repeated after a restart. |
+| 2 | Summary sentence always equals the saved config; each step switch round-trips to YAML; status emoji saved and used on the next run; trigger emoji refused as status emoji; consent shown when Delete goes off → on; legacy configs still render read-only; setup screen 2 and the Workflow page post to the same `applyRule`. | T2, T3 (existing) on the new page. T12 "Use 👀 instead of ⏳ while a thread waits" ≤ 5 clicks. |
+| 3 | Search "cab" finds 🗄️; custom emoji listed; keyboard only works; picker opens < 100 ms with 2,000 custom emoji; a bot reacting triggers save, and delete only when chosen; bot warning shown; ChatKeeper's own bot is not listed and is refused on save (R24); pickers read only the snapshot (0 Slack calls on open). **Live gate G4:** a bot-added reaction carries the bot's user id. | T6 (existing). T13 "Let the bot named Deploy Bot delete by reacting" ≤ 6 clicks and can state the consequence. T14 "Change the emoji to the recycling symbol" by search, 0 scrolling. |
+| 4 | Every row R1–R26 of section 3 passes, each also with a restart in the middle, each asserting "deleted exactly once" or "kept with this exact reason". Carry writes are one transaction (a fault injected after each statement leaves the old or the new state, never a mix). No test shows a channel armed by a carry. Migration `012` applies on an rc.11 database. Gate 8 unchanged. | T15 "Add #other to the channels while a thread is waiting; what happens to it?" → it is deleted; row never shows "the rule changed". |
+| 5 | Token in the wrong field moves; three at once fill all; each field answers within 3 s; deep links carry the app id after the first token; capability block appears before Continue; zero banned words; non-admin and no-user-token sentences shown. **Update panel:** a `missing_scope` fixture shows exactly the one line to add and nothing else; Check again gives each of its three answers from three fixtures (scope now present; still missing; token refused → re-paste); the strings "one click" and "tokens stay the same" appear nowhere. **Live gate G3:** the `oauth`, `app-manifest` and `install-on-team` links open the right page. | T1 budget (≤ 3 min, ≤ 15 clicks, 2 pastes, 0 typed). T9 (member). T16 "Where do I get the third token?" → opens the right Slack page in 1 click. T22 "ChatKeeper says it can't see your Slack plan. Fix it." using only the panel and the fake Slack app pages. |
 | 6 | Golden renders for the corpus fixtures (formatting, bot badge, reactions, replies, files, edited, deleted banner); avatars served from disk, no request leaves the machine (CSP test); old saves show initials; search highlights. | T8 (existing). T17 "Who replied second in the deploy thread, and with which reaction?" from the viewer alone. |
 | 7 | A full run reads as ≤ 6 plain lines; Problems only filter; every problem has a fix button; raw ids only inside Technical log; download still redacts tokens. | T18 "Why was 'Q3 numbers' not deleted?" ≤ 2 clicks. T7 (existing, three faults). |
-| 8 | Desktop: no password form, route 404, no Sign out. Server: password change e2e. Folder: dialog result or in-page browser → validated → move → old folder kept; cancel changes nothing; unwritable folder refused in words. Plugins list absent with one plugin, present with a second test plugin. **Live (Mac):** dialog comes to the front. | T19 "Move saved threads to the folder Backups on the Desktop" 0 typed characters. T20 "Replace the Bot token" ≤ 3 clicks to the right Slack page. |
-| 9 | Card is ≤ 8 lines; Free fixture shows the unavailable pattern; paid + app token → on by default; message-link failure shows the new sentence in Slack and on the card; README/AGENTS/screenshots match the new names. Release gate: T1–T20 `-live -strict` on a Free and a paid workspace. | T21 "Use ChatKeeper inside a Slack workflow" (paid) ≤ 5 clicks to Workflow Builder. |
+| 8 | Desktop: no password form, route 404, no Sign out. Server: password change e2e. Folder: dialog result or in-page browser → validated → move → old folder kept; cancel changes nothing; unwritable folder refused in words. Plugins list absent with one plugin, present with a second test plugin. **Live gate G6 (Mac):** dialog comes to the front. | T19 "Move saved threads to the folder Backups on the Desktop" 0 typed characters. T20 "Replace the Bot token" ≤ 3 clicks to the right Slack page. |
+| 9 | Card is ≤ 8 lines in every state. Fixtures: Free → Not available; paid without token → Needs the App-Level Token; paid + token → **Add the steps, never Ready**; panel finished → Almost ready; first `function_executed` → Ready; changed step list → back to Add the steps with only the changed lines; downgrade → Not available. Message-link failure shows the new sentence in Slack and on the card. README/AGENTS/screenshots match the new names. **Live gate G5** on a paid workspace. **Stage C:** 30-minute live soak, two tabs open, polling mode, no 429. **Release gate:** T1–T20 and T22 `-live -strict` on a Free **and** a paid workspace; **T21 on the paid workspace only, and it must pass for the release to be tagged.** | T21 "Use ChatKeeper inside a Slack workflow" (paid): from the card, through the update panel, to a first step run and the card showing Ready. |
 
-### 4.4 Risks
+### 4.5 Live gates and risks
 
-- **Unknowns needing a live check:** the `oauth` deep link (PR 5); the Mac folder dialog focus (PR 8); bot reaction user id (PR 3). Each has a stated fallback.
-- **Reinstall for the new scope:** existing installs see plan "unknown" until they click Reinstall once. Nothing is blocked.
+| Gate | PR | What must be seen on a real workspace | If it fails |
+|---|---|---|---|
+| G1 | 0 | A manifest-created app with `team.billing:read` installs on a Free and on a paid workspace and `team.billing.info` answers with the bot token. | Try the user token. If neither works, leave the scope out: plan stays `unknown`, the Builder card relies on the token, the update panel and the first event only, the Free sentence drops "Your workspace is on Free", and `old_history` uses `is_limited` alone. |
+| G2 | 1 | New app: `conversations.history` returns > 15 messages for `limit=200`; 10 calls in a minute are accepted. | Stage B budgets history at 1/min with pages of 15, the polling interval is stretched with a visible reason, and the App-Level Token is recommended on Home. |
+| G3 | 5 | `app-settings/<team>/<app>/{oauth, app-manifest, install-on-team}` open the right pages. | That link opens the generic app list and the words name the page to click. |
+| G4 | 3 | A reaction added by a bot arrives with the bot's user id. | The Apps & bots tab is not shipped; #91 is answered with the reason. |
+| G5 | 9 | Paid workspace: update panel → Save Changes → Reinstall → the ChatKeeper steps appear in Workflow Builder → first `function_executed` arrives → card says Ready. Also recorded: whether Slack demanded a reinstall, whether the token strings changed, and what a Free workspace does with the steps manifest. | The card's wording and the docs follow what was seen; if no event arrives the card stays "Almost ready" and the release is not tagged with T21 failing. |
+| G6 | 8 | The Mac folder dialog comes to the front; cancel; a path with spaces and non-ASCII. | The `chatkeeper://pick-folder` fallback in 1.3. |
+
+- **Existing installs and the new scope:** they see plan "unknown" until they finish the update panel (add the line, save, reinstall, and re-paste tokens if Slack issues new ones). Nothing is blocked meanwhile.
 - **Parallel UI drift:** wording is fixed by this file; PR 9 does a single pass over all pages against section 2.
+- **PR 0 is larger than a typical scaffold:** it is mechanical, checked by the function-body comparison, and nothing else starts until it is merged.
 
-## 5. Decisions for the owner
+## 5. Owner decisions: adopted defaults
 
-1. **Add `team.billing:read`** to the app (the only way to read the plan). Existing installs need one "Reinstall" click. Recommended: yes.
-2. **Desktop admin password: remove** (not fix). Recommended: remove on desktop, keep on server.
-3. **Bots may delete, not only save,** when chosen in Who, with the warning shown. Recommended: yes; say so if bots should be save-only.
-4. **Nav names "Saved threads" and "Activity"** instead of Search and Logs. Recommended: yes.
+The owner was asked on 2026-11-30; these are **adopted as defaults** so work is not blocked. Each can be overridden by the owner at any time; the cost of changing later is stated.
+
+| # | Decision | Adopted default | If overridden |
+|---|---|---|---|
+| 1 | Read the Slack plan | **Add bot scope `team.billing:read`** (subject to G1). Existing apps: update the app, then reinstall (1.1). | Drop the line from `manifest.go`; behaviour is G1's fallback. One file. |
+| 2 | Desktop admin password | **Removed on the desktop app; the server keeps it** (under Settings > Advanced, with an end-to-end test). | Keep the form in desktop mode: PR 8 only. |
+| 3 | Bots chosen in Who | **May delete**, not only save, with the warning shown and the safety rules of section 3. | Save-only bots: PR 3 hides the warning and PR 2's write path keeps bots out of the delete-approval list; R1–R3 and R24 still hold. |
+| 4 | Navigation names | **"Saved threads" and "Activity"** (instead of Search and Logs). | Two labels in `layout.html` and the harness word list. |
