@@ -107,8 +107,8 @@ Implementation is **staged**, so the smallest safe part ships first:
 
 | Stage | PR | What | Not yet |
 |---|---|---|---|
-| A (minimum) | 1 | In-memory `snapshot` store keyed by (workspace, kind) in `internal/plugins/slack`; single-flight per key; serve-old-while-refreshing; every page reads only the snapshot; the existing per-token cooldown in `web.go` stays and publishes its state (`RateState`) for the slow-down line. | A restart refetches each kind once. No budget beyond single-flight and the cooldown. |
-| B | 1b | Snapshots persisted in SQLite (through `pluginapi.SnapshotStore`), so a restart inside the "kept for" time refetches nothing; a per-method budget at half the published minimum, with user actions served before background refreshes; polling capture spaces `conversations.history` so channels × calls stays under 25/min and stretches the interval (and says so) when there are too many channels. | — |
+| A (minimum) | 1 | The refresher in `internal/plugins/slack/snapshot.go` writing to the in-memory `FactStore` (contract in 4.2), keyed by (workspace, kind); single-flight per key; serve-old-while-refreshing; every page reads only the snapshot; the existing per-token cooldown in `web.go` stays and publishes its state (`RateState`) for the slow-down line. | A restart refetches each kind once. No budget beyond single-flight and the cooldown. |
+| B | 1b | Snapshots persisted in SQLite (a second `pluginapi.FactStore`, 4.2), so a restart inside the "kept for" time refetches nothing; a per-method budget at half the published minimum, with user actions served before background refreshes; polling capture spaces `conversations.history` so channels × calls stays under 25/min and stretches the interval (and says so) when there are too many channels. | — |
 | C | 9 | 30-minute live soak on a real workspace (4.4). | — |
 
 Stage A alone fixes what the owner saw in rc.11; B makes it hold across restarts and large workspaces. If G2 fails, B's history budget becomes 1 call/min with pages of 15 and the UI recommends the App-Level Token more strongly (4.5).
@@ -442,12 +442,31 @@ Slack Workflow Builder                                      ● Ready
 
 1. Delete is on in the new workflow.
 2. Its channel is watched by the old rule **and** the new rule.
-3. It has no `delete_baseline` row and its channel was armed in the old epoch (so the reaction was already known to be new).
-4. The stored thread is still approved under the **intersection rule**: an approval emoji that is in both the old and the new rule, added by someone (person or bot) who may delete under both. This is evaluated with the existing `approved()`/`cleanup.ThreadApproved` on a rule built from the two, not with new matching code.
+3. Its approval is already known to be new under the old epoch. It has no `delete_baseline` row, **and** either its channel was armed in the old epoch **or** the thread holds a carry record for the old epoch (below). The second form is what lets a thread survive a second and third change: a carry never arms a channel, so after one change the carry record is the only evidence, and it is accepted as such.
+4. The stored thread is still approved under the **intersection rule**: an approval emoji that is in both the old and the new rule, added by someone (person or bot) who may delete under both. This is evaluated with the existing `approved()`/`cleanup.ThreadApproved` on a rule built from the two, not with new matching code. For a thread that already holds a carry record, only the reactions listed in that record's `authorizers` are given to the check; nothing else on the thread can count.
 5. In-thread setting: if "reactions on replies count" is off in either rule, only an approval on the first message counts. Turning it off keeps a thread approved only on a reply; turning it on carries a thread approved on its first message.
 6. Capture mode changed (instant ↔ checks every 2 minutes) while replies count: carried only when the approval is on the first message, which both modes see.
 
 Line 4 is what makes bots safe. Allowing **Deploy Bot** never makes the bot's earlier reactions count, for waiting threads or any others: a waiting thread is carried only on the strength of someone who could already delete. Removing a person or bot keeps the threads only they approved. The previous rule is stored with the epoch (new column `delete_epochs.rule`, JSON of the signed fields); an epoch written before this change has no stored rule and carries nothing, which is today's behaviour.
+
+*The carry record.* One row per carried thread, in `delete_carried` (migration `012`), primary key `(workspace, channel, root)`:
+
+| Column | Meaning |
+|---|---|
+| `epoch` | The epoch this record is evidence for. Always the current one after a carry. |
+| `origin_epoch`, `origin_rule` | The epoch in which the delete was scheduled (its channel was armed then) and that epoch's rule, as JSON of the signed fields. Copied unchanged through every later carry. |
+| `authorizers` | The **original approval**: JSON list of `{emoji, actor, message_ts}`, one per reaction that justified the carry. Slack reports no time for a reaction when it is read back, so a reaction is identified by who, which emoji and which message. |
+| `hops` | 1 after the first carry, +1 for each later one. Shown in the technical log only. |
+
+*How successive changes chain (A → B → C → …).* A is the epoch in which T was scheduled; its channel was armed.
+
+- **A → B.** Evidence for line 3 is the armed channel. `authorizers` = every reaction on the stored thread that approves under A **and** under B. If the list is empty T is kept with its reason; otherwise a record is written with `epoch = B`, `origin_epoch = A`, `origin_rule = rule(A)`, `hops = 1`.
+- **B → C.** T's channel is unarmed in B (unless a scan has armed it since; either is fine). Evidence for line 3 is the record with `epoch = B`. New `authorizers` = the old list, minus every reaction that does not approve under C. Empty: kept. Otherwise the same row is rewritten in the same transaction: `epoch = C`, `hops = 2`, origin columns untouched.
+- **C → D and later:** the same step again. There is no limit on the number of hops and no dependence on the worker or a scan running in between.
+
+Two properties follow and are tested. The list **only shrinks**: a reaction dropped at one change never returns, even if a later change allows its author again (deliberately strict; the author can react again). And a reaction that was **not** in the list at the first carry can never enter it, so no later change can promote an old reaction of a newly allowed person or bot.
+
+A record whose `epoch` is not the previous epoch is not evidence (it can only be left over from a crash and is removed with the other stale rows).
 
 *What a carried thread keeps.* Its delete state is preserved exactly; only the epoch id is rewritten:
 
@@ -460,12 +479,13 @@ Line 4 is what makes bots safe. Allowing **Deploy Bot** never makes the bot's ea
 | `failed` for good (waits for the reaction to be re-added) | not pending, so not carried and not changed; as today only its marker is removed |
 | waiting for the legacy minimum age | same; still outside the brake's count |
 
-*Atomic, and nothing else is armed.* Carrying is per thread and never arms a channel. In **one SQLite transaction**, under `builtin.mu` and `epochMu`: write the new epoch row (every channel unarmed, as today); for each carried thread insert `delete_carried(workspace, channel, root, epoch)` and rewrite its `steps.delete.epoch`; mark every other pending delete kept with its specific reason. A crash leaves either the old epoch (the whole check runs again at start) or the complete new one; never a thread that is half carried.
+*Atomic, and nothing else is armed.* Carrying is per thread and never arms a channel. In **one SQLite transaction**, under `builtin.mu` and `epochMu`: write the new epoch row (every channel unarmed, as today); for each carried thread write its carry record (insert on the first carry, rewrite on a later one) and rewrite its `steps.delete.epoch`; mark every other pending delete kept with its specific reason and remove its carry record if it had one; remove any record left with an older epoch. A crash leaves either the old epoch (the whole check runs again at start) or the complete new one; never a thread that is half carried.
 
-- `deleteAllowedNow` accepts a thread when the channel is armed **or** the thread has a carry row for the current epoch. All its other checks stay.
+- `deleteAllowedNow` accepts a thread when the channel is armed **or** the thread has a carry record for the current epoch. All its other checks stay. A thread with a carry record is additionally held to its carry authorization (next point) **for as long as the record exists, also after a scan has armed its channel**.
 - Baselines are reconciled in the same step: the scan that later arms the channel, and a re-archive of the thread (`deleteArchived`), skip the baseline insert for a thread with a current carry row. Without this the carried thread would be baselined as "approved before the rule" and kept. Every *other* approved thread in that channel is baselined exactly as today, so nothing unrelated becomes deletable, including saved threads that carry a newly allowed bot's old reaction.
-- A carry row is deleted when its delete finishes or is kept, and rows of older epochs are deleted when a new epoch starts. Two changes in a row (A → B → C) carry twice, each time against the immediately previous rule.
-- The last-moment live re-read before deleting is unchanged, so a removed reaction still cancels, and it is read with the new rule.
+- A carry record is removed when its delete finishes or is kept. Records are evaluated for the new epoch first and stale ones removed after, inside the same transaction, so the evidence a second change needs is never deleted before it is read.
+- **Carry authorization at the last moment.** The live re-read before deleting stays, but for a carried thread the current rule alone is not enough. The reactions read from Slack are first reduced to those listed in `authorizers`; the delete proceeds only if what is left approves under **both** `origin_rule` and the current rule (the existing `approved()` on the rule built from the two). Example of what this stops: Ana approved T; the rule then also allows Deploy Bot, whose reaction from last week is on T; Ana removes her reaction. Under the current rule alone the bot's old reaction would delete T. Here it is not in `authorizers`, so T is kept.
+- When the carry authorization is gone the thread is kept ("Kept in Slack: Ana's reaction was removed."), its record is removed, and in the same transaction a `delete_baseline` row is written if any other reaction on it approves under the current rule. From then on it is an ordinary thread approved before the rule: only a reaction added afterwards deletes it. A thread without a carry record is re-read with the current rule, as today.
 
 *Kept, with a specific reason instead of the generic one:*
 
@@ -474,6 +494,7 @@ Line 4 is what makes bots safe. Allowing **Deploy Bot** never makes the bot's ea
 - "Kept in Slack: Ana can no longer delete with a reaction." · "Kept in Slack: Deploy Bot can no longer delete with a reaction."
 - "Kept in Slack: Deploy Bot reacted before it was allowed to delete. A new reaction from it will delete the thread."
 - "Kept in Slack: the reaction is on a reply, and replies no longer count."
+- "Kept in Slack: Ana's reaction was removed." (at the last-moment check; if someone else's older reaction is still there: "… Deploy Bot's reaction was there before the workflow changed and does not count. A new reaction from it will delete the thread.")
 
 A longer or shorter wait applies to new threads; waiting threads keep their deadline (shortening must not surprise anyone watching ⏳). Changing only the status emoji, thread file or folder never touched the epoch and still does not.
 
@@ -497,22 +518,39 @@ A longer or shorter wait applies to new threads; waiting threads keep their dead
 | R14 | T was released by a person | deleted without a second question | — |
 | R15 | T is `failed`, retrying (attempt 2) | retried at its planned time as attempt 3 | — |
 | R16 | T failed for good | unchanged; only the ⏳ marker is removed | — |
-| R17 | Two changes before the worker runs (A → B → C) | carried only if it passes A∩B and then B∩C | — |
+| R17 | Two changes before the worker runs (A → B → C) | carried only if it passes A∩B and then, with only the surviving authorizers, B∩C | — |
 | R18 | Crash between the epoch write and the carry rows | after restart: old epoch and re-evaluated, or new epoch complete | no thread deleted twice, none half carried |
 | R19 | New reply arrives on T after the carry (re-archive) | no baseline row is created for T; the existing new-reply handling applies | — |
-| R20 | Reaction removed in Slack after the carry | kept by the live re-read | — |
+| R20 | Reaction removed in Slack after the carry (T's only approval) | kept by the live re-read: "Ana's reaction was removed" | carry record removed |
 | R21 | Capture mode changes, replies count | deleted if approved on the first message, kept if on a reply | — |
 | R22 | Delete off, then on again | kept: "Delete was turned off" (nothing is carried across off) | new epoch, everything baselined |
 | R23 | Epoch stored before this change (no stored rule) | kept with the generic reason, as today | — |
 | R24 | ChatKeeper's own bot submitted in Who | save refused with a sentence | config unchanged |
 | R25 | Gate 8: thread marked before the rule and never scheduled | never deleted | unchanged |
-| R26 | Carry rows after T is deleted or kept, and after the next epoch | removed | — |
+| R26 | Carry records after T is deleted or kept, and stale ones after the next epoch | removed | a record still needed as evidence for the next epoch is read before anything is removed |
+| | **Successive changes** | | |
+| R27 | Two edits that both keep T: add #other (A → B), then add a second emoji (B → C); T approved by Ana | deleted once, at the original deadline | after B, T's channel is unarmed and T has a record `epoch = B`; C accepts it; the record ends as `epoch = C`, `origin_epoch = A`, `hops = 2` |
+| R28 | Three edits (A → B → C → D), all keep T; run three ways: no worker or scan in between; a scan arms T's channel between B and C; a restart between each | deleted once, at the original deadline, in all three | exactly one record throughout; `hops = 3`; origin columns never change |
+| R29 | Two edits, the second removes the approver: add Deploy Bot (A → B), then remove Ana (B → C); T has Ana's reaction and the bot's from last week | carried at B on Ana; kept at C: "Deploy Bot reacted before it was allowed…" | the bot's reaction was never in `authorizers`, so C cannot use it |
+| R30 | Three edits, narrowed then widened: T approved by Ana and Ben; remove Ana (B); add Ana back (C); then Ben removes his reaction | carried at B and C on Ben alone; kept at the last-moment check: "Ben's reaction was removed" | Ana's reaction does not return to `authorizers` |
+| R31 | Two edits with unarmed channel and a new thread: after A → B, thread V in the same channel is marked for the first time; then B → C | T carried twice and deleted; V follows today's rules for its channel (deleted only if the channel was armed in B when it was marked) | the carry evidence of T is never used for V |
+| R32 | Second edit turns Delete off (A → B carried, B → C off), then on again (D) | kept at C: "Delete was turned off"; nothing returns at D | record removed at C |
+| R33 | Crash during the second carry (after the epoch row, before the record is rewritten) | after restart: epoch B with the record `epoch = B` intact, or epoch C complete | never a record pointing at a missing epoch that is treated as evidence |
+| | **Carry authorization** | | |
+| R34 | Add Deploy Bot; T has Ana's reaction and the bot's from last week; carried; **Ana removes her reaction** before the deadline | kept: "Ana's reaction was removed. Deploy Bot's reaction was there before…" | T gets a `delete_baseline` row; the bot removing and re-adding its reaction later deletes it |
+| R35 | Who: You → Anyone; T has Ana's reaction and Carl's older one; carried on Ana; Ana removes hers | kept, as R34 | — |
+| R36 | As R34, and a scan arms T's channel before the deadline | still kept | arming the channel does not lift the carry authorization |
+| R37 | As R34, but Ana's reaction stays | deleted once at the original deadline | — |
+| R38 | Carried on Ana and Ben; Ana removes hers | deleted (Ben is in `authorizers` and passes both rules) | — |
+| R39 | A → B → C carried; at the deadline a reaction passes rule C but is not in `authorizers`, and the listed one is gone | kept | — |
+| R40 | A → B adds a second emoji 🗑️; T carried on Ana's 🗄️; Ana swaps it for 🗑️ before the deadline | kept: `{🗑️, Ana}` is not the original approval | T is baselined; a later fresh reaction deletes it |
+| R41 | Record with `origin_rule` unreadable or empty `authorizers` (damaged row) | kept with the generic reason | never deleted on the current rule alone |
 
 ---
 
 ## 4. PR plan
 
-Eleven PRs. PR 0 is small and goes first; PR 1–8 then run **in parallel**, each in its own worktree; PR 1b follows PR 1; PR 9 closes and needs all of them. Built-in workflow work is PR 1–5; integrations come last (PR 9).
+Eleven PRs. PR 0 goes first; PR 1–8 and PR 1b are then built **in parallel**, each in its own worktree and each needing only PR 0; PR 1b merges after PR 1; PR 9 closes and needs all of them (graph in 4.3). Built-in workflow work is PR 1–5; integrations come last (PR 9).
 
 ### 4.1 PR 0: what moves where
 
@@ -540,7 +578,8 @@ Today a handful of files would be edited by almost every PR, and four Go files h
 | | `mode.go`: `DataRoot`, `ConfiguredMode`, `credentialReference` | frozen |
 | `workflow_settings.go` | `advanced_settings.go`: the `/settings/advanced` branch and the archive-move form ◆ | PR 8 |
 | | `builder_settings.go`: the Workflow Builder branch, `workflowProblems`, `workflowForm` ◆ | PR 9 |
-| `app.go` | Routes wired once to named handlers (stubs call the old handlers): `/workflow`, `/threads`, `/activity`, `/settings/builder`, `/api/folders`, `/api/desktop/pick-folder`, `/api/emoji`, `/api/people`, `/api/app-update/check`; redirects from `/rules`, `/logs`, `/view`, `/search`. `openapi.json` updated once. | frozen |
+| `app.go` | Routes wired once to named handlers (stubs call the old handlers): `/workflow`, `/threads`, `/activity`, `/settings/builder`, `/api/folders`, `/api/desktop/pick-folder`, `/api/emoji`, `/api/people`, `/api/facts/refresh`, `/api/app-update/check`; redirects from `/rules`, `/logs`, `/view`, `/search`. `openapi.json` updated once. | frozen |
+| new `snapshot_store.go` | `newFactStore(db) pluginapi.FactStore`, returning the in-memory store ◆ (4.2); handed to plugins in `Env.Facts` | PR 1b |
 | `migrations/` | Numbers reserved: `012-delete-carry.sql` (PR 4), `013-snapshots.sql` (PR 1b) | as named |
 
 So `builtin_workflow.go` no longer exists: PR 2 never needed it (its write path is `applyRule`, now in `workflow_apply.go`; the status-emoji keys are already read by the runner), and PR 4 owns the two files it changes. A PR that needs the frozen runner changed sends that as a tiny PR to `main` first.
@@ -559,11 +598,15 @@ So `builtin_workflow.go` no longer exists: PR 2 never needed it (its write path 
 | | `socket_check.go`: `SocketCheck`, `socketHandshake` | PR 1 |
 | | `reactionChoices`, `ReactionNames` → `emoji.go` | PR 3 |
 | `simple_setup.go` | `SetupPeople` → `directory.go`; `SetupRule`, `PostTestThread` stay | PR 1 / PR 5 |
-| `plugin.go` | Gains two call sites and is then frozen: `saveAvatars(…)` in new `avatars.go` (no-op) ◆ and `Capabilities(…)` in new `capabilities.go` (returns nothing) ◆ | PR 6 / PR 1 |
-| `web.go`, `health.go` | unchanged, one owner | PR 1 |
+| `plugin.go` | Gains its call sites and is then frozen: `saveAvatars(…)` in new `avatars.go` (no-op) ◆, `Capabilities(…)` in new `capabilities.go` (returns nothing) ◆, `Facts(…)`/`Refresh(…)` in new `snapshot.go` ◆, `newGate()` and `NextCapture(…)` below ◆ | PR 6 / PR 1 |
+| new `snapshot.go` | `Facts`, `Refresh`: a pass-through to today's directory reads, so behaviour is unchanged until PR 1 replaces the body ◆ | PR 1 |
+| new `gate.go` | `callGate` interface, the three priorities, `openGate` (lets everything through) (4.2) | frozen |
+| new `budget.go`, `pacing.go` | `newGate()` returning `openGate`; `NextCapture` returning today's interval ◆ | PR 1b |
+| `web.go` | The one function every Slack call goes through asks `gate.Wait` before sending and tells `gate.Observe` about a 429 ◆ (with `openGate`: no change). The existing cooldown stays. | PR 1 |
+| `health.go` | unchanged, one owner | PR 1 |
 | `workflow.go`, `workflow_confirm.go` | unchanged, one owner | PR 9 |
 
-`cleanup_settings.go` no longer exists. PR 1 caches what `fetchMembers` returns (the raw member records) and calls `memberChoice` each time it builds a list, so PR 3 can change who counts as a person or a bot without touching PR 1's files or its cache.
+`cleanup_settings.go` no longer exists. PR 1 stores what `fetchMembers` returns (the raw member records) as the `people` fact and calls `memberChoice` each time `Facts` builds a list, so PR 3 can change who counts as a person or a bot without touching PR 1's files or its cache.
 
 **Other shared files**
 
@@ -571,8 +614,8 @@ So `builtin_workflow.go` no longer exists: PR 2 never needed it (its write path 
 |---|---|---|
 | `templates/admin.html`, `rules.html`, `view.html`, `workflow-settings.html` | Split, glob-parsed, into `layout.html` (nav, shell); `pages/{home, setup_connect, setup_workflow, setup_try, workflow, threads, activity, settings}.html`; `partials/{workflow_editor, emoji_picker, people_picker, capabilities, unavailable, notice, recent, app_update, builder}.html`. | One owner per file (4.3). `layout.html` is frozen. |
 | `static/app.css` | Keep as base; add empty `static/css/{workflow, threads, activity, settings, setup, picker}.css`, all linked from the layout. | Page styles go in the page's file. `app.css` is frozen. |
-| `pkg/pluginapi/api.go` | Declares every type and optional interface in 4.2. The Slack plugin gets no-op implementations. | Frozen; a PR needing a change sends it as a tiny PR to `main` first. |
-| `internal/core/runtime.go` | One call site for the optional `pluginapi.CapturePacer` ◆ (no pacer: today's interval). | Frozen; PR 1b implements the pacer in the plugin. |
+| `pkg/pluginapi/api.go`, new `pkg/pluginapi/facts.go`, new `pkg/pluginapi/pluginapitest/` | Declares every type and optional interface in 4.2. The Slack plugin gets no-op or pass-through implementations. `pluginapitest` holds the fake `FactReader` and the in-memory `FactStore` with their fixtures. | Frozen; a PR needing a change sends it as a tiny PR to `main` first. |
+| `internal/core/runtime.go` | One call site for the optional `pluginapi.CapturePacer` ◆ (no pacer: today's interval). | Frozen; PR 1b implements the pacer in the plugin (`slack/pacing.go`). |
 | Harness | `tasks.go` registration split into `tasks_<area>.go`; banned-word list updated ("workflow"/"trigger" allowed; new list and the one exception from section 2). `architecture_test.go` removed-pages list updated. | Each PR adds tasks only in its own file. |
 | Docs | — | README, AGENTS.md, `docs/*.md`, screenshots: PR 9 only. |
 
@@ -584,31 +627,114 @@ These are what let the parallel PRs meet without editing each other's files. Eac
 
 - `pluginapi.CredentialSlot{Key, Label, Why, LinkURL string; Optional bool}`: the three token fields, in Slack's order, from the plugin. PR 5 implements.
 - `POST /setup/paste` → `{slot, moved_from, identity, problem}`: which field the pasted token belongs to and who it is. PR 5.
-- `pluginapi.CapabilityReporter.Capabilities(ctx, Workspace, Env) []Capability` and the partial `{{template "capabilities" .Capabilities}}`. PR 1 implements both; PR 5 and PR 8 only include the partial. Until PR 1 merges the plugin returns nothing and the partial renders nothing.
+- `pluginapi.CapabilityReporter.Capabilities(ctx, Workspace, Env) []Capability` and the partial `{{template "capabilities" .Capabilities}}`. PR 1 implements both; PR 5 and PR 8 only include the partial. It is computed from the stored facts (below) and never calls Slack. Until PR 1 merges the plugin returns nothing and the partial renders nothing.
 - `pluginapi.AppUpdater.AppUpdate(ctx, Workspace, Env, want []string) AppUpdate{Lines []string; FullManifest, EditURL, InstallURL string}` with `want` ∈ `plan`, `steps`; `POST /api/app-update/check` → `{done bool, sentence string, retoken []string}`; partial `{{template "app-update" .Update}}`. PR 5 implements (new `slack/app_update.go`); Settings (PR 8) and the Builder card (PR 9) only include the partial and pass `want`.
 
 **Workflow-editor contract** (PR 2 builds it; the Workflow page and setup screen 2 both use it)
 
 - `{{template "workflow-editor" .Editor}}` with `workflowEditorView{Mode string /* "page" or "setup" */; Consent bool; Legacy []string; Sentence sentenceView; …today's form values}`.
 - The form posts the field names fixed in `workflow_form.go` (today's names, unchanged) to the one write path, `applyRule(ctx, workspaceID, form) (notice, problem, field string)`. Setup screen 2 calls the same function; there is no second parser.
-- Who may be chosen is validated against `directory().People`, whatever each entry's `Kind`. PR 2 never needs to know about bots; PR 3 only makes the directory contain them.
+- Who may be chosen is validated against `directory().People` (the `WorkspaceFacts` below), whatever each entry's `Kind`. PR 2 never needs to know about bots; PR 3 only makes the directory contain them.
 
 **Picker contract** (PR 3 builds both pickers; PR 2 and PR 5 only place them)
 
 - `{{template "emoji-picker" (dict "Name" "trigger" "Value" .Trigger "Exclude" .Others "Workspace" .ID)}}` renders a button plus a hidden input called `Name` holding the emoji's short name. `Exclude` is the list that must differ (#94).
 - `{{template "people-picker" (dict "Name" "owners" "Values" .Owners "Workspace" .ID)}}` renders hidden inputs called `Name`, one per chosen id.
-- Data, from the local snapshot only: `GET /api/emoji?workspace=` → `[{name, glyph, image, group, keywords}]`; `GET /api/people?workspace=&kind=person|bot` → `[{id, label, kind, badge}]`. `pluginapi.Person.Kind` is `person` or `bot`.
+- Data, from the local snapshot only: `GET /api/emoji?workspace=` → `[{name, glyph, image, group, keywords}]`; `GET /api/people?workspace=&kind=person|bot` → `[{id, label, kind, badge}]`. `pluginapi.Person.Kind` is `person` or `bot`. Both handlers (PR 3's `picker_api.go`) call `directory()` and nothing else; "Refresh list" posts to `POST /api/facts/refresh?workspace=&kind=`, which calls `FactReader.Refresh`.
 - Both raise the DOM event `ck:pick` with `{name, value, label}` so the editor can redraw its sentence without knowing the picker's inside.
 
-**Other declarations:** `pluginapi.Capability{Key, State, Why, FixLabel, FixURL}`; `RateState{Until time.Time; Method string}`; `SnapshotStore` (get/put by workspace and kind; in-memory default); `CapturePacer`; `Avatar` in the saved-thread contract.
+**Snapshot and budget contract** (PR 0 declares all of it, with a working pass-through and a fake; PR 1 builds the refresher; PR 1b the SQLite store, the budget and the pacer)
+
+"Snapshot" in this document is the locally stored copy of what Slack told us about a workspace. In code it is called *facts*, because `pluginapi.Snapshot` already means a saved thread.
+
+```go
+// pkg/pluginapi/facts.go (PR 0, frozen)
+type FactKind string // identity, plan, admin, people, channels, emoji, health: the rows of the table in 1.2
+
+// What is stored. One record per (workspace, kind).
+type FactRecord struct {
+    Workspace string
+    Kind      FactKind
+    Version   int             // the plugin's encoding of Data; a record with another version is ignored
+    Data      json.RawMessage // raw platform answer, private to the plugin; never a token
+    FetchedAt time.Time
+    Problem   string          // last refresh error in words; Data keeps the last good value
+}
+
+// Where it is stored. The host owns it and hands it to the plugin in Env.Facts.
+type FactStore interface {
+    Get(workspace string, kind FactKind) (FactRecord, bool)
+    Put(FactRecord) error
+    Forget(workspace string) error // workspace removed, or its token replaced
+}
+
+// What pages read. Built from the records on every call; no field is fetched on demand.
+type WorkspaceFacts struct {
+    People       []Person                // Kind person|bot
+    Channels     []Choice
+    Emoji        []Emoji
+    Plan         Plan                    // State free|paid|unknown, Name
+    Capabilities []Capability
+    Rate         RateState
+    FetchedAt    map[FactKind]time.Time  // zero: never read yet
+    Problems     map[FactKind]string
+}
+type RateState struct {
+    Until        time.Time     // Slack asked us to wait until then; zero: not waiting
+    Method       string
+    CaptureEvery time.Duration // the polling interval in use; zero: the configured one
+    CaptureWhy   string        // why it was stretched, in words from the plugin
+}
+
+// The only way the host reads or refreshes. Implemented by the plugin.
+type FactReader interface {
+    // Never calls the platform. Answers from the store however old the records are, and at
+    // most asks the plugin's refresher to refresh what is past its "kept for" time.
+    Facts(ctx context.Context, ws Workspace, env Env) WorkspaceFacts
+    // A person asked (Refresh list, Check again, a token paste, the update panel). Runs now,
+    // ahead of background work, joins a refresh already running, returns when the record is written.
+    Refresh(ctx context.Context, ws Workspace, env Env, kind FactKind) error
+}
+
+type CapturePacer interface {
+    // Asked by core/runtime.go before each polling round. reason is "" when the interval is base.
+    NextCapture(ws Workspace, channels int, base time.Duration) (interval time.Duration, reason string)
+}
+```
+
+```go
+// internal/plugins/slack/gate.go (PR 0, frozen)
+type priority int // prioUser > prioCapture > prioBackground
+type callGate interface {
+    Wait(ctx context.Context, method string, p priority) error // blocks until this call may be sent
+    Observe(method string, retryAfter time.Duration)           // a 429 was seen
+}
+```
+
+| Part | Lives in | Written by | Read by |
+|---|---|---|---|
+| `FactRecord`s | the `FactStore` in `Env.Facts`: in memory (PR 0, `pluginapitest.MemFacts`, also the production default until PR 1b); SQLite table `workspace_facts(workspace, kind, version, data, fetched_at, problem)` from `web/snapshot_store.go` + migration `013` (PR 1b) | **only** the Slack plugin's refresher, `slack/snapshot.go` (PR 1): single-flight per (workspace, kind), "kept for" times of 1.2, early refresh on the listed events. `Forget` is called by `forgetDirectory` (PR 1). | **only** `slack/snapshot.go` (`Facts`) and `slack/capabilities.go`. No other file, in the plugin or the host, touches the store. |
+| `WorkspaceFacts` | built per call by `Facts` from the records, through `memberChoice` and the emoji table | — | the host, through one function: `directory(ctx, workspaceID) pluginapi.WorkspaceFacts` in `web/directory.go` (signature frozen in PR 0, body PR 1). Callers: Home and the check panel (PR 1), `applyRule` and the editor (PR 2), `picker_api.go` (PR 3), the Connect screen (PR 5), Settings (PR 8), the Builder card (PR 9). |
+| Refresh on request | `FactReader.Refresh` | — | `POST /api/facts/refresh` (route and handler in PR 0, in frozen `app.go`), `/setup/paste` and `/api/app-update/check` (PR 5), "Check again" (PR 1) |
+| Slow-down state (`Rate.Until`, `Method`) | the cooldown in `slack/web.go` | `web.go` on a 429 (PR 1) | `Facts` copies it into `WorkspaceFacts.Rate`; `partials/notice.html` (PR 1) shows it |
+| Budget | `slack/budget.go`, behind `callGate`; one gate per workspace token, created by `newGate()` in frozen `plugin.go` | PR 1b: per-method counters at half the published minimum; `Observe` shortens them after a 429 | the one send function in `web.go`, through the seam PR 0 adds. Priority comes from the caller's context: `Refresh` marks `prioUser`, the capture worker `prioCapture`, the refresher's own timers `prioBackground`. |
+| Capture pacing (`Rate.CaptureEvery`, `CaptureWhy`) | `slack/pacing.go` | PR 1b's `NextCapture` | `core/runtime.go` (interval) and `Facts` (the sentence on Home; PR 1 already renders it, tested with the fake, and it stays empty until PR 1b fills it) |
+
+What each PR runs against before the others merge:
+
+- **In tests:** `pluginapitest.FakeFacts` (a `FactReader` with settable `WorkspaceFacts`, a call log, and fixtures: 450 members with 3 bots, 250 channels, 2,000 custom emoji, plan `free`/`paid`/`unknown`, a waiting `RateState`) and `pluginapitest.MemFacts`. PR 2, 3, 5 and 8 test only against these; none imports a file of PR 1.
+- **In the running program:** PR 0's `slack/snapshot.go` answers `Facts` from today's directory code. So a picker or the Connect screen built before PR 1 merges shows real data with today's call pattern, and gets the snapshot behaviour the moment PR 1 lands, with no change on its side.
+- "Reads only the snapshot" is asserted twice: in PR 3, 5 and 8 against the fake (their handlers make `Facts` calls only, and `Refresh` only from a button); end to end with call counts against the fake Slack server in PR 1 and again in PR 9's release gate.
+
+**Other declarations:** `pluginapi.Capability{Key, State, Why, FixLabel, FixURL}`; `Plan{State, Name}`; `Emoji{Name, Glyph, Image, Group string; Keywords []string}`; `Avatar` in the saved-thread contract.
 
 ### 4.3 The PRs
 
 | PR | Title | Issues | Owns (only these files) | Needs |
 |---|---|---|---|---|
 | 0 | Scaffold: file moves, split templates/CSS, routes, nav, contracts, scope | #90, #96 (rename only) | everything in 4.1 and 4.2 | #80 merged; G1 for the scope line |
-| 1 | Snapshot (stage A), capability report, slow-down notice, Home | #93, #87 (notices), #80 fold-in | `slack/{web, snapshot (new), capabilities, health, directory, delete_access, socket_check}.go`, `web/{directory, dashboard, check, problems}.go`, `pages/home.html`, `partials/{capabilities, unavailable, notice}.html` | 0 |
-| 1b | Snapshot persistence, budgets, capture pacing (stage B) | #93 | new `slack/{snapshot_store, budget, pacing}.go`, new `web/snapshot_store.go`, `migrations/013-snapshots.sql` | 1 |
+| 1 | Snapshot (stage A), capability report, slow-down notice, Home | #93, #87 (notices), #80 fold-in | `slack/{web, snapshot, capabilities, health, directory, delete_access, socket_check}.go`, `web/{directory, dashboard, check, problems}.go`, `pages/home.html`, `partials/{capabilities, unavailable, notice}.html` | 0 |
+| 1b | Snapshot persistence, budgets, capture pacing (stage B) | #93 | `slack/{budget, pacing}.go`, `web/snapshot_store.go`, `migrations/013-snapshots.sql` | 0 to build; **1 merged** before it merges |
 | 2 | Workflow page: summary + trigger → steps editor, status emoji | #96, #94 | `web/{workflow, workflow_apply, setup_workflow}.go`, `pages/{workflow, setup_workflow}.html`, `partials/workflow_editor.html`, `static/rules.js` → `workflow.js`, `css/workflow.css` | 0 |
 | 3 | Pickers: Slack-like emoji picker; people **and** apps & bots | #92, #91 | `static/picker.js`, `partials/{emoji_picker, people_picker}.html`, `css/picker.css`, `slack/emoji.go`, `slack/emoji/`, `slack/people.go`, new `web/picker_api.go` | 0 |
 | 4 | Keep a waiting delete when the new workflow still deletes it | #95 (+ safety of #91) | `web/{delete_safety, builtin_reconcile, builtin_match, recent, scheduled}.go`, `partials/recent.html`, `migrations/012-delete-carry.sql` | 0 |
@@ -618,6 +744,25 @@ These are what let the parallel PRs meet without editing each other's files. Eac
 | 8 | Settings: sections, folder picker, desktop password removed, plugins hidden | #99, #89, #85, #86, #87 (section removed) | `web/{settings, advanced_settings, archive_move, auth, desktop}.go`, new `web/folder_picker.go` + `folder_picker_darwin.go`, `pages/settings.html`, `css/settings.css`, `desktop/macos/` only if the fallback is needed | 0 |
 | 9 | Workflow Builder card, docs, release gate | #83, #80 follow-ups, #100 close-out | `web/builder_settings.go`, `partials/builder.html`, `slack/{workflow, workflow_confirm}.go`, `README.md`, `AGENTS.md`, `docs/*`, `docs/screenshots/`, `release.yml` | **1–8 and 1b, all merged** |
 
+**Build graph (final).**
+
+```
+#80 merged ─► PR 0 ─┬─► PR 1 ──────────┐
+   (+ G1)           ├─► PR 1b ─(merges after PR 1)─┤
+                    ├─► PR 2 ──────────┤
+                    ├─► PR 3 ──────────┤
+                    ├─► PR 4 ──────────┼─► PR 9 ─► release
+                    ├─► PR 5 ──────────┤
+                    ├─► PR 6 ──────────┤
+                    ├─► PR 7 ──────────┤
+                    └─► PR 8 ──────────┘
+```
+
+- **Nine PRs start the moment PR 0 is on `main`** (1, 1b, 2–8). Each compiles, runs and passes its own acceptance on `main` + itself: every type, route, partial name, stub file and fake it needs from another PR is in PR 0.
+- **No build edge between PR 1–8.** In particular PR 3 (pickers), PR 2 (editor), PR 5 (Connect) and PR 8 (Settings) read workspace data through `directory()`/`FactReader` and test against `pluginapitest.FakeFacts`; none waits for PR 1's refresher.
+- **One merge edge: PR 1 → PR 1b.** PR 1b owns different files and is written at the same time, but its acceptance (restart inside the "kept for" time, budgets, pacing) measures PR 1's refresher, so it is rebased and accepted once PR 1 is on `main`. Stage B's history budget also takes its number from G2, which PR 1 runs.
+- **PR 9 needs everything.**
+
 No file appears in two rows. PR 1–8 may merge in any order; when several are ready at once the suggested order is 1, 4, 3, 2, 5, 6, 7, 8, then 1b. PR 9 starts only when all of them are on `main`: its card includes PR 5's update panel and PR 1's capabilities, its documentation and screenshots describe every page, and its release gate runs every task. Any PR touching a frozen file, or a file owned by another row, fails review.
 
 ### 4.4 Acceptance per PR
@@ -626,12 +771,12 @@ All PRs: `go test ./...`, `internal/architecture` green (no platform word outsid
 
 | PR | Done when | Harness tasks |
 |---|---|---|
-| 0 | No visible change except nav labels and URLs; old URLs redirect; every existing test passes unchanged; templates render identically (golden HTML diff limited to nav); the function-body comparison shows differences only in ◆ rows. **Live gate G1** passed, or the scope line is left out (4.5). | T1–T9 pass with the new nav. |
+| 0 | `FactReader` pass-through returns the same people, channels and emoji as today's directory (golden comparison on the fake Slack server); `openGate` and the default pacer change no call and no interval; `pluginapitest` fakes compile against the frozen interfaces and are used by one sample test per contract. No visible change except nav labels and URLs; old URLs redirect; every existing test passes unchanged; templates render identically (golden HTML diff limited to nav); the function-body comparison shows differences only in ◆ rows. **Live gate G1** passed, or the scope line is left out (4.5). | T1–T9 pass with the new nav. |
 | 1 | **Stage A**, against the fake Slack server with a fake clock and a workspace of 450 members (3 pages), 250 channels (2 pages for each of the two channel methods) and custom emoji. *Page polls:* Home + Workflow open in two tabs for 10 minutes cause **0** direct calls, and the totals below are the **same with 1 tab and with 10**. *Refreshes in those 10 minutes, counted as full reads, not calls:* members ≤ 1 (kept 1 h; 3 calls), emoji ≤ 1 (kept 1 h; 1 call), channels ≤ 3 (kept 5 min: at 0, 5 and 10 min; 4 calls each). *No page open:* after the first read, 0 list calls for 10 minutes. *Single-flight:* 20 simultaneous page loads on a cold start cause one read per kind. A forced 429 shows the slow-down line with a resume time and clears itself. Plan `free`/`std`/`missing_scope` fixtures each produce the right sentences. **Live gate G2** (history tier on a new app). **Live:** on a Free workspace `team.billing.info` answers `free` and the steps card shows the reason. | T10 "Why can't I use Workflow Builder steps?" answered from the screen ≤ 10 s. T11 "ChatKeeper stopped for a moment; why, and when does it continue?" |
 | 1b | **Stage B.** Restart inside the "kept for" time → 0 list calls; restart after it → one read per expired kind. Budget: a scripted burst of user actions plus background refreshes never sends more than half the published minimum of any method in any minute (≤ 10/min for Tier 2, ≤ 25/min for Tier 3), and a user action is never queued behind a background refresh. Pacing: a 40-channel polling fixture stays ≤ 25 `conversations.history` calls/min and Home says the interval was stretched and why. Migration applies on an rc.11 database and is harmless to roll back (table unused by stage A). | T11 repeated after a restart. |
 | 2 | Summary sentence always equals the saved config; each step switch round-trips to YAML; status emoji saved and used on the next run; trigger emoji refused as status emoji; consent shown when Delete goes off → on; legacy configs still render read-only; setup screen 2 and the Workflow page post to the same `applyRule`. | T2, T3 (existing) on the new page. T12 "Use 👀 instead of ⏳ while a thread waits" ≤ 5 clicks. |
-| 3 | Search "cab" finds 🗄️; custom emoji listed; keyboard only works; picker opens < 100 ms with 2,000 custom emoji; a bot reacting triggers save, and delete only when chosen; bot warning shown; ChatKeeper's own bot is not listed and is refused on save (R24); pickers read only the snapshot (0 Slack calls on open). **Live gate G4:** a bot-added reaction carries the bot's user id. | T6 (existing). T13 "Let the bot named Deploy Bot delete by reacting" ≤ 6 clicks and can state the consequence. T14 "Change the emoji to the recycling symbol" by search, 0 scrolling. |
-| 4 | Every row R1–R26 of section 3 passes, each also with a restart in the middle, each asserting "deleted exactly once" or "kept with this exact reason". Carry writes are one transaction (a fault injected after each statement leaves the old or the new state, never a mix). No test shows a channel armed by a carry. Migration `012` applies on an rc.11 database. Gate 8 unchanged. | T15 "Add #other to the channels while a thread is waiting; what happens to it?" → it is deleted; row never shows "the rule changed". |
+| 3 | Search "cab" finds 🗄️; custom emoji listed; keyboard only works; picker opens < 100 ms with 2,000 custom emoji; a bot reacting triggers save, and delete only when chosen; bot warning shown; ChatKeeper's own bot is not listed and is refused on save (R24); pickers read only the snapshot: against `FakeFacts` the two endpoints make `Facts` calls only, and `Refresh` only from "Refresh list" (the end-to-end count of 0 Slack calls on open is PR 1's and PR 9's). **Live gate G4:** a bot-added reaction carries the bot's user id. | T6 (existing). T13 "Let the bot named Deploy Bot delete by reacting" ≤ 6 clicks and can state the consequence. T14 "Change the emoji to the recycling symbol" by search, 0 scrolling. |
+| 4 | Every row R1–R41 of section 3 passes, each also with a restart in the middle, each asserting "deleted exactly once" or "kept with this exact reason". Carry writes are one transaction (a fault injected after each statement leaves the old or the new state, never a mix). No test shows a channel armed by a carry. A property test over random sequences of up to five rule changes and reaction removals asserts the two invariants: `authorizers` never grows, and a thread is deleted only if some reaction approves under its `origin_rule`, every rule in between and the current one. Migration `012` applies on an rc.11 database. Gate 8 unchanged. | T15 "Add #other to the channels while a thread is waiting; what happens to it?" → it is deleted; row never shows "the rule changed". |
 | 5 | Token in the wrong field moves; three at once fill all; each field answers within 3 s; deep links carry the app id after the first token; capability block appears before Continue; zero banned words; non-admin and no-user-token sentences shown. **Update panel:** a `missing_scope` fixture shows exactly the one line to add and nothing else; Check again gives each of its three answers from three fixtures (scope now present; still missing; token refused → re-paste); the strings "one click" and "tokens stay the same" appear nowhere. **Live gate G3:** the `oauth`, `app-manifest` and `install-on-team` links open the right page. | T1 budget (≤ 3 min, ≤ 15 clicks, 2 pastes, 0 typed). T9 (member). T16 "Where do I get the third token?" → opens the right Slack page in 1 click. T22 "ChatKeeper says it can't see your Slack plan. Fix it." using only the panel and the fake Slack app pages. |
 | 6 | Golden renders for the corpus fixtures (formatting, bot badge, reactions, replies, files, edited, deleted banner); avatars served from disk, no request leaves the machine (CSP test); old saves show initials; search highlights. | T8 (existing). T17 "Who replied second in the deploy thread, and with which reaction?" from the viewer alone. |
 | 7 | A full run reads as ≤ 6 plain lines; Problems only filter; every problem has a fix button; raw ids only inside Technical log; download still redacts tokens. | T18 "Why was 'Q3 numbers' not deleted?" ≤ 2 clicks. T7 (existing, three faults). |
