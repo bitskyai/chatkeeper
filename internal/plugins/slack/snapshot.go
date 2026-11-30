@@ -673,7 +673,7 @@ func facts(ctx context.Context, ws pluginapi.Workspace, env pluginapi.Env) plugi
 	if userRate := rateOf(env.Credentials["cleanup_token"]); userRate.Until.After(out.Rate.Until) {
 		out.Rate = userRate
 	}
-	return out
+	return capturePace(ws, env, out)
 }
 
 // planNames are Slack's plan codes in Slack's words.
