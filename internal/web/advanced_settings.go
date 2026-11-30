@@ -22,6 +22,7 @@ type advancedSettingsPage struct {
 	Managed                        bool
 	Problems                       []string
 	Storage, ArchivePath           string
+	FolderCheck                    string
 }
 
 func (a *App) advancedSettings(w http.ResponseWriter, r *http.Request, csrf string) {
@@ -84,6 +85,13 @@ func (a *App) advancedSettings(w http.ResponseWriter, r *http.Request, csrf stri
 		a.reconcileBuiltin()
 		http.Redirect(w, r, r.URL.Path+"?workspace="+url.QueryEscape(ws.ID)+"&saved=1", http.StatusSeeOther)
 		return
+	}
+	if selected := r.FormValue("selected"); selected != "" {
+		pg.ArchivePath = selected
+		pg.FolderCheck, e = a.checkArchiveFolder(ws.ID, selected)
+		if e != nil {
+			pg.Error = e.Error()
+		}
 	}
 	if r.FormValue("saved") == "1" {
 		pg.Notice = "Saved."

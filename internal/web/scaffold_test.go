@@ -92,7 +92,7 @@ func TestPageEndpointsAreRoutedBehindTheSession(t *testing.T) {
 			t.Errorf("%s without a session: %d", path, w.Code)
 		}
 	}
-	for _, path := range []string{"/api/emoji?workspace=fixture", "/api/people?workspace=fixture&kind=bot", "/api/folders"} {
+	for _, path := range []string{"/api/emoji?workspace=fixture", "/api/people?workspace=fixture&kind=bot"} {
 		if w := send("GET", path, nil); w.Code != 501 || !strings.Contains(w.Body.String(), "not available yet") {
 			t.Errorf("%s: %d %s", path, w.Code, w.Body.String())
 		}
@@ -454,7 +454,7 @@ func TestSignOutIsShownByItsOwnSwitch(t *testing.T) {
 	for _, c := range []struct {
 		p    page
 		want bool
-	}{{page{Title: "Fixture", CSRF: "synthetic-csrf"}, true}, {page{Title: "Fixture"}, false}} {
+	}{{page{Title: "Fixture", CSRF: "synthetic-csrf"}, false}, {page{Title: "Fixture"}, false}} {
 		if got := f.a.showSignOut(c.p); got != c.want {
 			t.Errorf("showSignOut(%+v) = %v", c.p.CSRF, got)
 		}
@@ -474,8 +474,8 @@ func TestSignOutIsShownByItsOwnSwitch(t *testing.T) {
 		}
 	}
 	send := f.session()
-	if page := send("GET", "/", nil).Body.String(); !strings.Contains(page, form) || !strings.Contains(page, ">Sign out<") {
-		t.Fatal("a signed-in page has no Sign out")
+	if page := send("GET", "/", nil).Body.String(); strings.Contains(page, form) || strings.Contains(page, ">Sign out<") {
+		t.Fatal("desktop page offers Sign out")
 	}
 	w := httptest.NewRecorder()
 	f.a.ServeHTTP(w, httptest.NewRequest("GET", "http://127.0.0.1/", nil))
@@ -488,6 +488,9 @@ func TestSignOutIsShownByItsOwnSwitch(t *testing.T) {
 // open it, as the design says. The launcher's token still reaches it, and
 // outside the desktop app it does not exist.
 func TestFolderDialogTakesTheSessionAndCSRF(t *testing.T) {
+	original := nativeFolderDialog
+	nativeFolderDialog = nil
+	t.Cleanup(func() { nativeFolderDialog = original })
 	f, _, _ := newRulesFixture(t)
 	const path = "/api/desktop/pick-folder"
 	send := f.session()

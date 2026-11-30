@@ -15,9 +15,13 @@ import (
 	"io"
 	"io/fs"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"runtime"
 	"slices"
+	"strconv"
 	"strings"
+	"time"
 )
 
 // moveArchive moves a workspace's archive folder to dest safely: no cleanup
@@ -25,6 +29,9 @@ import (
 // verified thread by thread before the configuration switches to it, and the
 // old folder is kept. It returns the number of threads moved.
 func (a *App) moveArchive(ctx context.Context, id, dest string) (int, error) {
+	if _, err := a.checkArchiveFolder(id, dest); err != nil {
+		return 0, err
+	}
 	cfg, e := config.Load(a.opts.Config, false)
 	if e != nil {
 		return 0, errors.New("cannot load workspace configuration")
@@ -43,14 +50,10 @@ func (a *App) moveArchive(ctx context.Context, id, dest string) (int, error) {
 	if current == "" || raw == nil {
 		return 0, errors.New("workspace not found")
 	}
-	dest = strings.TrimSpace(dest)
 	if !filepath.IsAbs(dest) || strings.ContainsRune(dest, 0) {
 		return 0, errors.New("the new archive folder must be an absolute path")
 	}
 	dest = filepath.Clean(dest)
-	if a.opts.Mode == "server" && !confined(StorageRoot(a.opts.Home, a.opts.Mode), dest) {
-		return 0, errors.New("choose a folder inside the server data root")
-	}
 	// Compare real paths: a symlink anywhere above dest, even when the
 	// folders below it do not exist yet, must not hide an overlap.
 	resolved, e := resolveExisting(dest)
@@ -335,4 +338,147 @@ func verifyCopy(ctx context.Context, src, dst string) (int, error) {
 		}
 	}
 	return len(want), nil
+}
+
+// checkArchiveFolder checks a choice before asking the user to confirm a move.
+func (a *App) checkArchiveFolder(id, dest string) (string, error) {
+	if !filepath.IsAbs(dest) || strings.ContainsRune(dest, 0) {
+		return "", errors.New("choose a folder using its full path")
+	}
+	dest, e := resolveExisting(dest)
+	if e != nil {
+		return "", errors.New("that folder cannot be opened")
+	}
+	if a.opts.Mode == "server" {
+		root, e := resolveExisting(StorageRoot(a.opts.Home, a.opts.Mode))
+		if e != nil || !confined(root, dest) {
+			return "", errors.New("choose a folder inside the server data folder")
+		}
+	}
+	cfg, e := config.Load(a.opts.Config, false)
+	if e != nil {
+		return "", errors.New("settings cannot be opened")
+	}
+	var current string
+	for _, entry := range cfg.Workspaces {
+		if entry.Workspace.ID == id {
+			current = entry.Workspace.Storage
+		}
+		if overlapReal(entry.Workspace.Storage, dest) {
+			return "", errors.New("choose a folder outside the current archive folder and other saved-thread folders, without containing them")
+		}
+	}
+	if current == "" {
+		return "", errors.New("workspace not found")
+	}
+	var needed int64
+	if e = filepath.WalkDir(current, func(_ string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		info, err := d.Info()
+		if err == nil && info.Mode().IsRegular() {
+			needed += info.Size()
+		}
+		return err
+	}); e != nil {
+		return "", errors.New("the current folder cannot be read. Nothing changed")
+	}
+	if entries, e := os.ReadDir(dest); e == nil {
+		if len(entries) > 0 {
+			return "", errors.New("choose an empty folder so existing files stay safe")
+		}
+	} else if !os.IsNotExist(e) {
+		return "", errors.New("that folder cannot be opened. Choose an empty folder")
+	}
+	parent := dest
+	for {
+		if info, e := os.Stat(parent); e == nil {
+			if !info.IsDir() {
+				return "", errors.New("choose a folder, not a file")
+			}
+			break
+		} else if !os.IsNotExist(e) {
+			return "", errors.New("the folder cannot be created")
+		}
+		next := filepath.Dir(parent)
+		if next == parent {
+			return "", errors.New("the folder cannot be created")
+		}
+		parent = next
+	}
+	probe, e := os.CreateTemp(parent, ".chatkeeper-write-check-")
+	if e != nil {
+		return "", errors.New("cannot write to that folder. Choose another folder")
+	}
+	name := probe.Name()
+	_ = probe.Close()
+	_ = os.Remove(name)
+	// The copy stages beside dest, so an existing writable destination is
+	// insufficient when its parent cannot create or replace entries.
+	stagingParent := filepath.Dir(dest)
+	for {
+		if _, err := os.Stat(stagingParent); err == nil {
+			break
+		} else if !os.IsNotExist(err) {
+			return "", errors.New("cannot open the parent folder. Choose another folder")
+		}
+		stagingParent = filepath.Dir(stagingParent)
+	}
+	stagingProbe, err := os.CreateTemp(stagingParent, ".chatkeeper-write-check-")
+	if err != nil {
+		return "", errors.New("cannot write to the parent folder to prepare the move. Choose another folder")
+	}
+	_ = stagingProbe.Close()
+	_ = os.Remove(stagingProbe.Name())
+	available, e := folderFreeBytes(parent)
+	if e != nil {
+		return "", errors.New("could not check the free space in that folder. Choose another folder")
+	}
+	if available < uint64(needed) {
+		return "", errors.New("there is not enough free space in that folder. Choose another folder")
+	}
+	return fmt.Sprintf("✓ %s free, %s needed", humanBytes(available), humanBytes(uint64(needed))), nil
+}
+
+func humanBytes(n uint64) string {
+	if n >= 1<<30 {
+		return fmt.Sprintf("%.1f GB", float64(n)/(1<<30))
+	}
+	if n >= 1<<20 {
+		return fmt.Sprintf("%.1f MB", float64(n)/(1<<20))
+	}
+	return fmt.Sprintf("%d KB", (n+1023)/1024)
+}
+
+// df reports the space available to this user. The path is an argument, never
+// shell code; LC_ALL keeps the numeric output stable on macOS and Linux.
+func folderFreeBytes(path string) (uint64, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if runtime.GOOS == "windows" {
+		cmd := exec.CommandContext(ctx, "powershell.exe", "-NoProfile", "-NonInteractive", "-Command", `([System.IO.DriveInfo]::new([System.IO.Path]::GetPathRoot($env:CK_FOLDER_SPACE_PATH))).AvailableFreeSpace`)
+		cmd.Env = append(os.Environ(), "CK_FOLDER_SPACE_PATH="+path)
+		output, e := cmd.Output()
+		if e != nil {
+			return 0, e
+		}
+		return strconv.ParseUint(strings.TrimSpace(string(output)), 10, 64)
+	}
+	cmd := exec.CommandContext(ctx, "df", "-Pk", path)
+	cmd.Env = append(os.Environ(), "LC_ALL=C")
+	output, e := cmd.Output()
+	if e != nil {
+		return 0, e
+	}
+	lines := strings.Split(strings.TrimSpace(string(output)), "\n")
+	if len(lines) < 2 {
+		return 0, errors.New("no disk space result")
+	}
+	fields := strings.Fields(lines[len(lines)-1])
+	if len(fields) < 4 {
+		return 0, errors.New("invalid disk space result")
+	}
+	blocks, e := strconv.ParseUint(fields[3], 10, 64)
+	return blocks * 1024, e
 }

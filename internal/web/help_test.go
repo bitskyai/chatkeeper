@@ -45,8 +45,8 @@ func TestSetupHelpAndPermissions(t *testing.T) {
 	c.expect("Connect Slack", `data-help-key="copy_bot_token"`, `data-help-key="bot_scopes"`, "xoxb-")
 	checkCSPSafe(t, c)
 	c.do("GET", "/settings/", nil)
-	if !strings.Contains(c.body, "What ChatKeeper needs from Slack") || strings.Contains(c.body, `<details class="panel perms" open>`) {
-		t.Fatal("settings shows the collapsed permission summary")
+	if strings.Contains(c.body, "What ChatKeeper needs from Slack") || strings.Contains(c.body, `<details class="panel perms"`) {
+		t.Fatal("settings still shows the removed permission summary")
 	}
 
 	res, e := http.Get(server.URL + "/help/slack/create_app.png")
