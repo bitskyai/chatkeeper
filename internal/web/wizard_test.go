@@ -143,6 +143,19 @@ func TestWizardBackTestSkipPickerAndCheckNow(t *testing.T) {
 	// The dashboard's Make it instant opens the same paste box as setup,
 	// with the step's instructions; the upgrade page stays available.
 	c.expect("Your threads, kept safe", "Make it instant")
+	// Without the app token Home and Rules say what is off in one line,
+	// with a link to the same paste box; the workspace keeps working.
+	const need = "Workflow steps and instant capture need the app token (xapp-)."
+	fix := regexp.MustCompile(`<a class="button small" href="/settings/connect\?step=app_token(&amp;|&)workspace=fixture">Paste app token</a>`)
+	c.expect("Your threads, kept safe", need, "Working · checks every")
+	if !fix.MatchString(c.body) {
+		t.Fatal("Home does not link to the paste box")
+	}
+	c.do("GET", "/rules?workspace=fixture", nil)
+	if !strings.Contains(c.body, need) || !fix.MatchString(c.body) {
+		t.Fatal("Rules does not ask for the app token")
+	}
+	c.do("GET", "/", nil)
 	if !regexp.MustCompile(`href="/settings/connect\?step=app_token(&amp;|&)workspace=fixture"`).MatchString(c.body) {
 		t.Fatal(regexp.MustCompile(`href="[^"]*connect[^"]*"`).FindAllString(c.body, -1))
 	}
@@ -169,6 +182,13 @@ func TestWizardBackTestSkipPickerAndCheckNow(t *testing.T) {
 	c.expect("Your threads, kept safe")
 	if strings.Contains(c.body, "Make it instant") {
 		t.Fatal("upgrade still offered after saving the token")
+	}
+	if strings.Contains(c.body, need) || strings.Contains(c.body, "Paste app token") {
+		t.Fatal("app token still asked for after saving it")
+	}
+	c.do("GET", "/rules?workspace=fixture", nil)
+	if strings.Contains(c.body, need) || strings.Contains(c.body, "Paste app token") {
+		t.Fatal("Rules still asks for the app token after saving it")
 	}
 	cfg, e = config.LoadWithResolver(cfgPath, true, func(k string) string { v, _, _ := a.Secrets.Get(k); return v })
 	if e != nil || cfg.Workspaces[0].Credentials["app_token"] != "xapp-synthetic" {

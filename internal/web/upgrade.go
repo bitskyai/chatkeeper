@@ -108,9 +108,18 @@ func (a *App) upgradeLinks(running *app.Running) []pluginapi.Link {
 	if !config.Writable(a.opts.Config) {
 		return nil
 	}
+	out := []pluginapi.Link{}
+	for _, step := range a.missingUpgrades(running) {
+		out = append(out, pluginapi.Link{Label: step.Upgrade, URL: "/settings/upgrade?" + url.Values{"workspace": {running.Entry.Workspace.ID}, "step": {step.ID}}.Encode()})
+	}
+	return out
+}
+
+// missingUpgrades lists Upgrade steps whose secret fields are not saved.
+func (a *App) missingUpgrades(running *app.Running) []pluginapi.SetupStep {
 	var raw map[string]any
 	_ = json.Unmarshal(running.Entry.Workspace.Settings, &raw)
-	out := []pluginapi.Link{}
+	out := []pluginapi.SetupStep{}
 	for _, step := range running.Entry.Plugin.SetupFlow() {
 		if step.Upgrade == "" {
 			continue
@@ -123,7 +132,7 @@ func (a *App) upgradeLinks(running *app.Running) []pluginapi.Link {
 			}
 		}
 		if missing {
-			out = append(out, pluginapi.Link{Label: step.Upgrade, URL: "/settings/upgrade?" + url.Values{"workspace": {running.Entry.Workspace.ID}, "step": {step.ID}}.Encode()})
+			out = append(out, step)
 		}
 	}
 	return out

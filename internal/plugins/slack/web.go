@@ -437,12 +437,32 @@ type liveState struct {
 	mu        sync.Mutex
 	connected bool
 	detail    string
+	// failure is why the connection cannot open; "" while it is open or
+	// only reconnecting after a close.
+	failure string
 }
 
 func (l *liveState) set(connected bool, detail string) {
 	l.mu.Lock()
 	l.connected, l.detail = connected, detail
+	if connected {
+		l.failure = ""
+	}
 	l.mu.Unlock()
+}
+
+// fail records why the connection could not open.
+func (l *liveState) fail(failure string) {
+	l.mu.Lock()
+	l.connected, l.detail, l.failure = false, failure, failure
+	l.mu.Unlock()
+}
+
+// RealtimeFailure is why the live connection cannot open, or "".
+func (s *Session) RealtimeFailure() string {
+	s.live.mu.Lock()
+	defer s.live.mu.Unlock()
+	return s.live.failure
 }
 func (s *Session) RealtimeStatus() (bool, string) {
 	if s.appToken == "" {

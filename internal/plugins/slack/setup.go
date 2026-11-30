@@ -85,6 +85,12 @@ Slack has no API that creates this token, so it takes one minute by hand:
 
 const appTokenUpgrade = "Make it instant"
 
+// appTokenNeed is the one line shown while no app token is saved.
+const appTokenNeed = "Workflow steps and instant capture need the app token (xapp-)."
+
+// appTokenFix labels the link to the paste box.
+const appTokenFix = "Paste app token"
+
 func (Plugin) SetupFlow() []pluginapi.SetupStep {
 	return []pluginapi.SetupStep{
 		{ID: "connect", Title: "Connect Slack", Kind: "form", Body: createBody, Trouble: createTrouble,
@@ -94,7 +100,7 @@ func (Plugin) SetupFlow() []pluginapi.SetupStep {
 			CredentialSlots: []pluginapi.CredentialSlot{{Key: "bot_token", Label: "ChatKeeper's token", Prefix: "xoxb-", Required: true}, {Key: "cleanup_token", Label: "Your token", Prefix: "xoxp-"}, {Key: "app_token", Label: "Instant mode · optional, add later", Prefix: "xapp-"}},
 			Schema:          json.RawMessage(`{"type":"object","properties":{"bot_token":{"type":"string","title":"ChatKeeper's token","x-secret":true},"cleanup_token":{"type":"string","title":"Your token","x-secret":true}},"required":["bot_token"]}`),
 			Run:             validateConnect, Test: validateConnect},
-		{ID: "app_token", Deferred: true, Title: "Add the app-level token", Kind: "form", Body: appTokenBody, Copy: []pluginapi.CopyText{{Label: "Token Name", Value: AppTokenName}, {Label: "Scope", Value: AppTokenScope}}, Schema: json.RawMessage(`{"type":"object","properties":{"app_token":{"type":"string","title":"App-Level Token (xapp-)","x-secret":true,"x-help":"app_token"}}}`), Help: []string{HelpAppToken, HelpSocketMode}, Prepare: appTokenLinks, Run: validateApp, Test: validateApp, Skip: "Continue with polling only", SkipNote: "Polling only: ChatKeeper checks for reactions on the first message of each thread every two minutes; reactions on replies need live events. Use Make it instant on the dashboard to add an app-level token later.", Upgrade: appTokenUpgrade},
+		{ID: "app_token", Deferred: true, Title: "Add the app-level token", Kind: "form", Body: appTokenBody, Copy: []pluginapi.CopyText{{Label: "Token Name", Value: AppTokenName}, {Label: "Scope", Value: AppTokenScope}}, Schema: json.RawMessage(`{"type":"object","properties":{"app_token":{"type":"string","title":"App-Level Token (xapp-)","x-secret":true,"x-help":"app_token"}}}`), Help: []string{HelpAppToken, HelpSocketMode}, Prepare: appTokenLinks, Run: validateApp, Test: validateApp, Skip: "Continue with polling only", SkipNote: "Polling only: ChatKeeper checks for reactions on the first message of each thread every two minutes; reactions on replies need live events. Use Make it instant on the dashboard to add an app-level token later.", Upgrade: appTokenUpgrade, UpgradeNeed: appTokenNeed, UpgradeFix: appTokenFix},
 		{ID: "channels", Title: "Choose channels", Kind: "choose", Body: "Choose All invited channels, or a channel below. Private channels appear after inviting the bot. If a channel says invite the bot, open that channel and type /invite @ChatKeeper, then refresh this page.", Schema: json.RawMessage(`{"type":"object","properties":{"channels":{"type":"array","title":"Channels","items":{"type":"string"},"x-widget":"channel-picker","x-help":"invite_bot"}}}`), Help: []string{HelpInviteBot}, Run: setupChannels, Prepare: func(ctx context.Context, st pluginapi.SetupState, env pluginapi.Env) (pluginapi.StepResult, error) {
 			return setupChannels(ctx, st, nil, env)
 		}},

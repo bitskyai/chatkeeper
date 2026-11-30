@@ -96,15 +96,25 @@ func (r *Runtime) observeRealtime(s pluginapi.Session) {
 		return
 	}
 	connected, detail := reporter.RealtimeStatus()
+	failure := ""
+	if f, ok := s.(pluginapi.RealtimeFailer); ok && !connected {
+		failure = f.RealtimeFailure()
+	}
 	r.mu.Lock()
 	changed := connected != r.realtimeUp
+	failed := failure != "" && failure != r.health.RealtimeFailure
 	r.realtimeUp = connected
 	r.health.RealtimeConnected = connected
+	r.health.RealtimeFailure = failure
 	r.mu.Unlock()
+	if failed {
+		r.logger().Warn("live connection failed", "workspace", r.Workspace.ID, "detail", failure)
+	}
 	if !changed {
 		return
 	}
 	if connected {
+		r.logger().Info("live connection open", "workspace", r.Workspace.ID)
 		r.record("realtime", "Live events connected")
 	} else {
 		r.record("realtime", strings.TrimSpace("Live events disconnected. "+detail))

@@ -75,9 +75,11 @@ type rulesView struct {
 	Recent                   []recentRow
 	Error, Notice            string
 	Join                     *ruleChoice
-	Open                     string
-	Managed                  bool
-	Others                   []string
+	// Problems are the live connection's, the same lines Home shows.
+	Problems []problemCard
+	Open     string
+	Managed  bool
+	Others   []string
 	// Self is the archive owner shown as "you" while the token's owner is
 	// unknown; the form keeps them among the owners.
 	Self string
@@ -411,6 +413,7 @@ func (a *App) rulesView(ctx context.Context, running *app.Running, csrf string) 
 	p := a.probe(running)
 	v := &rulesView{Workspace: ws.ID, CSRF: csrf, Platform: manifest.Name, Managed: !config.Writable(a.opts.Config)}
 	v.Sentence = a.sentence(running, dir, p.access)
+	v.Problems = a.liveProblems(running)
 	installer, inferred := shownInstaller(ws, p.access)
 	v.Installer = "you"
 	if inferred {
