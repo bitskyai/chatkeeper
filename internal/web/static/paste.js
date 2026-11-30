@@ -18,6 +18,30 @@
   const wait = ms => new Promise(done => setTimeout(done, ms));
   if (next) next.disabled = true;
 
+  // Continue waits for two things: the required tokens are in (ready), and
+  // the "what works here" block for those tokens has arrived (reported). A
+  // block that takes longer than reportWait says so in plain words and
+  // lets the person go on; the server checks the tokens again on Continue.
+  const reportWait = () => Number(root.dataset.reportWait) || 8000;
+  let ready = false;
+  let reported = !report;
+  let asked = 0;
+  let slow = null;
+  let late = false;
+  const gate = () => {
+    if (next) next.disabled = !(ready && (reported || late));
+    const line = report && report.querySelector('[data-report-slow]');
+    if (late && ready && !line) {
+      const p = document.createElement('p');
+      p.className = 'muted';
+      p.dataset.reportSlow = '';
+      p.textContent = 'Still checking… you can continue';
+      report.prepend(p);
+    } else if (!late && line) {
+      line.remove();
+    }
+  };
+
   const draw = reply => {
     for (const field of reply.fields || []) {
       const row = rows.find(r => r.dataset.slot === field.slot);
@@ -33,7 +57,8 @@
         if (from) part(from, 'moved').textContent = 'Moved to ' + row.dataset.label + '.';
       }
     }
-    if (next) next.disabled = !reply.ready;
+    ready = !!reply.ready;
+    gate();
   };
 
   // One request at a time: the server answers the newest paste only.
@@ -63,10 +88,30 @@
       if (failed) failed();
     }
   }));
-  const showReport = refresh => {
-    if (!setup || !report) return;
+  // The block is being read again: Continue waits for it, up to reportWait.
+  const awaitReport = () => {
+    if (!setup || !report) return 0;
+    const mine = ++asked;
+    reported = late = false;
+    gate();
+    clearTimeout(slow);
+    slow = setTimeout(() => {
+      if (mine !== asked || reported) return;
+      late = true;
+      gate();
+    }, reportWait());
+    return mine;
+  };
+  const showReport = (refresh, mine = awaitReport()) => {
+    if (!mine) return;
     send(refresh ? {report: '1', refresh: '1'} : {report: '1'}).then(reply => {
+      if (mine !== asked) return;
+      clearTimeout(slow);
+      // No answer (the request failed): Continue still works, the server checks.
       if (reply) report.innerHTML = reply.report || '';
+      reported = true;
+      late = false;
+      gate();
     });
   };
 
@@ -85,14 +130,20 @@
         before.set(r, part(r, 'status').textContent);
         part(r, 'status').textContent = 'Checking…';
       }
+      // What works here is not known for the new token until its block is in.
+      const mine = awaitReport();
       send({token: text, field: row.dataset.slot}, () => {
         for (const [r, old] of before) part(r, 'status').textContent = old;
         error.textContent = 'ChatKeeper could not check that. Paste it again.';
       }).then(reply => {
-        if (!reply) return;
+        if (!reply) {
+          // Nothing changed: the block on the page still describes the tokens.
+          if (mine && mine === asked) { clearTimeout(slow); reported = true; late = false; gate(); }
+          return;
+        }
         for (const [r, old] of before) if (part(r, 'status').textContent === 'Checking…') part(r, 'status').textContent = old;
         if (reply.problem && !(reply.fields || []).some(f => f.slot === reply.slot && f.text === reply.problem)) error.textContent = reply.problem;
-        showReport(true);
+        showReport(true, mine);
       });
     });
   }
@@ -115,7 +166,7 @@
   });
   if (setup) {
     // If the fields cannot be read, Continue still works: the server checks.
-    send({}, () => { if (next) next.disabled = false; });
+    send({}, () => { ready = true; gate(); });
     showReport(false);
   }
 })();
