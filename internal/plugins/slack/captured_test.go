@@ -31,11 +31,22 @@ var apart = map[string]string{
 
 	// Sent as text in a spelling the blocks do not keep.
 	"mrk-nested":          "bold inside italic and italic inside bold parse alike",
-	"mrk-pre-inline":      "a code block typed mid-line parses onto its own line",
-	"mrk-code-specials":   "a code block typed mid-line parses onto its own line",
-	"mrk-pre-newlines":    "line breaks typed inside the fence are not kept",
 	"mrk-quote-multi":     "a quote opened with three marks parses like any quote",
 	"mrk-link-label-same": "a label that repeats the address is dropped from the blocks",
+	"mrk-fence-indent":    "a tab typed in a code block is kept as spaces",
+}
+
+// respaced lists the captured messages sent as text whose blocks hold the
+// same writing with other line breaks beside a code fence, typed on a line of
+// its own or in the middle of one. They are shown once, from their blocks.
+var respaced = map[string]bool{
+	"mrk-pre-inline":    true,
+	"mrk-code-specials": true,
+	"mrk-pre-newlines":  true,
+	"mrk-fence-lines":   true,
+	"mrk-fence-blank":   true,
+	"mrk-fence-first":   true,
+	"mrk-fence-two":     true,
 }
 
 type capturedMessage struct {
@@ -339,6 +350,14 @@ func TestCapturedTextIsWrittenFromBlocks(t *testing.T) {
 			// A name typed beside a mention is kept in the text alone.
 			text = mentionPattern.ReplaceAllString(text, "<@$1>")
 		}
+		if respaced[c.Case] {
+			// Sent as text with spacing the blocks lay out anew: the same
+			// writing, and not character for character the same.
+			if !ok || form == text || laid(form) != laid(text) {
+				t.Errorf("%s: listed as respaced, but blocks write\n  %q (%v), the text is\n  %q", where, form, ok, text)
+			}
+			continue
+		}
 		if !ok || form != text {
 			t.Errorf("%s: blocks write\n  %q (%v), the text is\n  %q", where, form, ok, text)
 		}
@@ -364,6 +383,13 @@ func TestCapturedMessagesReadAsExpected(t *testing.T) {
 		"section-fields":         "Deploy\n*Env*\nprod\nStatus ok",
 		"header-section-divider": "Release notes\nline one\nline two",
 		"attachment-legacy":      "with attachment\nTitle\nattachment *body*\nfallback words",
+		// Sent as text; the blocks parsed from it are shown, and only they.
+		"mrk-pre-newlines": "intro\n```x := 1```\noutro",
+		"mrk-pre-inline":   "before \n```code```\n after",
+		"mrk-fence-lines":  "code block\n```func main() {\n    fmt.Println(\"a &lt; b &amp;&amp; c &gt; d\")\n}```\n&gt; quoted line\nrepeat repeat\nrepeat repeat",
+		"mrk-fence-two":    "first:\n```a := 1```\nsecond:\n```b := 2```",
+		// An address keeps its one escaping, in a label and bare.
+		"mrk-link-query": "see <https://example.com/spec?a=1&amp;b=2|the spec> and <https://example.com/q?x=1&amp;y=2> now",
 		// Shown with its text: the word "button" is in the text alone.
 		"section-button": "Approve? Yes button\nApprove?\nYes",
 	}
@@ -382,6 +408,29 @@ func TestCapturedMessagesReadAsExpected(t *testing.T) {
 	for name := range want {
 		if found[name] != 2 {
 			t.Errorf("%s: captured %d times, want 2", name, found[name])
+		}
+	}
+}
+
+// Two texts are laid alike only when they differ in the spacing beside a
+// code fence or at their ends; no other spacing is set aside.
+func TestLaidSetsAsideSpacingBesideFencesOnly(t *testing.T) {
+	for _, tc := range []struct {
+		a, b string
+		same bool
+	}{
+		{"intro\n```\nx := 1\n```\noutro", "intro\n```x := 1\n```\noutro", true},
+		{"before ```code``` after", "before \n```code```\n after", true},
+		{"```\nx\n```\n\nend ", "```x```\n\n\nend", true},
+		{"```\na  b\n```", "```a b```", false},
+		{"a  b", "a b", false},
+		{"a\tb", "a    b", false},
+		{"foo bar", "foobar", false},
+		{"*bold* text", "bold text", false},
+		{"<https://example.com/a|a>", "<https://example.com/a>", false},
+	} {
+		if got := laid(tc.a) == laid(tc.b); got != tc.same {
+			t.Errorf("laid(%q) == laid(%q): %v, want %v", tc.a, tc.b, got, tc.same)
 		}
 	}
 }

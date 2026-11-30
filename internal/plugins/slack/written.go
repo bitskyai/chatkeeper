@@ -1,6 +1,7 @@
 package slack
 
 import (
+	"regexp"
 	"strconv"
 	"strings"
 
@@ -15,14 +16,26 @@ import (
 
 // writes reports whether text is what the platform writes for the message's
 // blocks. A message sent as text keeps a link whose label only repeats its
-// address without the label, so that form is tried as well.
+// address without the label, so that form is tried as well. A text sent as
+// text also keeps the line breaks typed around a code fence, where the blocks
+// parsed from it start the code right at the fence, so the two are compared
+// as laid out; see laid.
 func writes(m pluginapi.Message, text string) bool {
 	for _, bare := range []bool{false, true} {
-		if form, ok := written(m, bare); ok && strings.TrimSpace(form) == strings.TrimSpace(text) {
+		if form, ok := written(m, bare); ok && laid(form) == laid(text) {
 			return true
 		}
 	}
 	return false
+}
+
+var fence = regexp.MustCompile("\\s*```\\s*")
+
+// laid sets aside the spacing beside a code fence and at either end of a
+// text. All other spacing stands: two texts that are laid alike are the same
+// character for character but for where a fence breaks the line.
+func laid(s string) string {
+	return fence.ReplaceAllString(strings.TrimSpace(s), "```")
 }
 
 // written returns the text written for a message's blocks: each block's text,
