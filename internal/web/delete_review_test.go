@@ -154,7 +154,7 @@ func TestPendingDeleteOlderEpochCancelled(t *testing.T) {
 		t.Fatal("marker left", f.fake.Posts())
 	}
 	// And the guard refuses a delete scheduled under another epoch.
-	if e := f.a.deleteAllowedNow(f.workspace(), builtinKey, "older", ""); e == nil {
+	if e := f.a.deleteAllowedNow(f.workspace(), builtinKey, "older"); e == nil {
 		t.Fatal("delete allowed under another epoch")
 	}
 }

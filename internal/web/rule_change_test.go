@@ -3,6 +3,7 @@
 package web
 
 import (
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -47,8 +48,21 @@ func TestRuleChangeKeepsDeleteTheNewRuleStillMakes(t *testing.T) {
 	if after.Status != statusScheduled || after.Due != before.Due || !after.Marked || after.Error != "" {
 		t.Fatalf("pending delete changed by an unrelated edit:\nbefore %+v\nafter  %+v", before, after)
 	}
-	if id, _, _, _ := f.epochNow(); after.Epoch != id || after.Carry != id {
+	id, _, _, armed := f.epochNow()
+	if after.Epoch != id {
 		t.Fatalf("delete not carried into the new epoch %s: %+v", id, after)
+	}
+	// Its record names the epoch and rule it was scheduled under and the
+	// reaction that approved it; the carry armed nothing.
+	rec := f.carried()
+	if rec == nil || rec.epoch != id || rec.originEpoch != before.Epoch || rec.hops != 1 || !strings.Contains(rec.originRule, `"Channels":["CFIXTURE"]`) {
+		t.Fatalf("carry record: %+v", rec)
+	}
+	if want := []authorizer{{"wastebasket", "UOWNER", builtinRoot}}; !slices.Equal(rec.authorizers, want) {
+		t.Fatalf("authorizers %+v, want %+v", rec.authorizers, want)
+	}
+	if armed != 0 && f.baselined() {
+		t.Fatal("carried thread baselined")
 	}
 	if f.posts("reactions.remove", "hourglass_flowing_sand") != 0 {
 		t.Fatal("marker removed although the delete is still scheduled")
@@ -64,8 +78,11 @@ func TestRuleChangeKeepsDeleteTheNewRuleStillMakes(t *testing.T) {
 	f.a.builtin.mu.Unlock()
 	f.a.builtinProcess(f.a.ctx, builtinItem{ws: "fixture", k: builtinKey})
 	f.waitRun("deleted", stepIs(stepDelete, statusDone))
-	if f.fake.Calls("chat.delete") == 0 {
-		t.Fatal("carried delete did not run")
+	if f.fake.Calls("chat.delete") != 1 {
+		t.Fatal("carried delete did not run exactly once")
+	}
+	if f.carried() != nil {
+		t.Fatal("carry record left after the delete")
 	}
 }
 
@@ -125,7 +142,7 @@ func TestRuleChangeDoesNotCarryUnarmedDelete(t *testing.T) {
 	f.a.builtinProcess(f.a.ctx, builtinItem{ws: "fixture", k: builtinKey})
 	r, _ := f.a.loadRun("fixture", builtinKey)
 	// Kept either by the older rule's own gate or because it is not carried.
-	if s := r.Steps[stepDelete]; s.Status != statusSkipped || s.Error != keptRule && s.Error != keptBefore || s.Carry != "" {
+	if s := r.Steps[stepDelete]; s.Status != statusSkipped || s.Error != keptRule && s.Error != keptBefore || f.carried() != nil {
 		t.Fatal("baselined delete carried into the new rule", s)
 	}
 	time.Sleep(200 * time.Millisecond)

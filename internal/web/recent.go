@@ -215,6 +215,12 @@ func keptWhy(reason string) string {
 		return "the delete reaction changed before it was deleted"
 	case reason == keptApprovalGone:
 		return "its delete approval no longer counts under the new rule"
+	case reason == keptReply:
+		return "the delete reaction is on a reply, and replies no longer count"
+	case reason == keptCarryGone:
+		return "the reaction that approved the delete was removed"
+	case reason == keptCarryOther:
+		return "the reaction that approved the delete was removed; a reaction that was there before the rule changed does not count, a new one will"
 	case reason == skippedBefore:
 		// Saved before delete was on, so its reaction came first too.
 		return "reacted before delete was turned on"
