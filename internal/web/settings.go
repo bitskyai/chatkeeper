@@ -96,18 +96,8 @@ func redirectToRules(w http.ResponseWriter, r *http.Request) {
 }
 
 func (a *App) settings(w http.ResponseWriter, r *http.Request, csrf string) {
-	// Rules replaces the delete and workflow pages; their form posts stay
-	// callable until the old UI is removed.
 	if r.URL.Path == "/settings/cleanup" || r.URL.Path == "/settings/workflow" {
-		if r.Method == "GET" || r.Method == "HEAD" {
-			redirectToRules(w, r)
-			return
-		}
-		if r.URL.Path == "/settings/cleanup" {
-			a.cleanupSettings(w, r, csrf, false)
-		} else {
-			a.workflowSettings(w, r, csrf)
-		}
+		redirectToRules(w, r)
 		return
 	}
 	// Settings > Integrations holds the platform automation mode; Advanced

@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/bitskyai/chatkeeper/internal/app"
 	"github.com/bitskyai/chatkeeper/pkg/pluginapi"
 )
 
@@ -224,5 +225,69 @@ func TestRulesKeepsOwnersMissingFromPeopleList(t *testing.T) {
 	page = rulesPost(t, f, url.Values{"delete": {"on"}, "who_changed": {"1"}, "who": {"people"}, "owners": {"UANA"}})
 	if trigger() != "UOWNER,UANA" || deleters() != "UOWNER,UANA" || strings.Contains(page, "UAPP") {
 		t.Fatal("unticked owner kept", trigger(), deleters())
+	}
+}
+
+// Live acceptance: until the probe has said whose token it is, the rule's
+// only owner is "you", not another person next to "you". The dashboard and
+// Rules agree, the owner is not offered as someone else, and the form still
+// sends them so a save keeps them.
+func TestRulesSoleOwnerIsYouBeforeTokenOwnerIsKnown(t *testing.T) {
+	f, do, _ := newRulesFixture(t)
+	people := []pluginapi.Choice{{ID: "UOWNER", Label: "Owner (@owner)"}, {ID: "UANA", Label: "Ana"}}
+	// The probe the fixture's first page started must not answer later.
+	for deadline := time.Now().Add(10 * time.Second); ; time.Sleep(10 * time.Millisecond) {
+		f.a.probeMu.Lock()
+		p := f.a.probes["fixture"]
+		f.a.probeMu.Unlock()
+		if p != nil && p.done {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("first probe never finished")
+		}
+	}
+	pending := func() {
+		f.a.probeMu.Lock()
+		f.a.dirs = map[string]*ruleDirectory{"fixture": {at: time.Now(), people: people}}
+		f.a.probes = map[string]*probeState{"fixture": {running: true, folder: true}}
+		f.a.probeMu.Unlock()
+	}
+	for _, path := range []string{"/", "/rules?workspace=fixture"} {
+		pending()
+		page := body(t, do("GET", path, nil))
+		if !strings.Contains(page, "When <strong>you</strong> react with") && !strings.Contains(page, `aria-label="Who: you"`) {
+			t.Fatal(path, "sole owner not shown as you: ", visible(page))
+		}
+	}
+	pending()
+	page := body(t, do("GET", "/rules?workspace=fixture", nil))
+	if strings.Contains(page, `type="checkbox" name="owners" value="UOWNER"`) || strings.Contains(page, "Owner (@owner) can also delete") || !strings.Contains(page, `type="checkbox" name="owners" value="UANA"`) {
+		t.Fatal("owner offered as another person")
+	}
+	if !strings.Contains(page, `<input type="hidden" name="owners" value="UOWNER">`) {
+		t.Fatal("owner not kept by the form")
+	}
+	running := f.a.running("fixture")
+	if running == nil {
+		t.Fatal("fixture not running")
+	}
+	dir := ruleDirectory{people: people}
+	// Still unknown: the first owner is you, the rest are named.
+	entry := running.Entry
+	entry.Workspace.Trigger.Owners = []string{"UOWNER", "UANA"}
+	two := app.Running{Entry: entry}
+	if who := f.a.sentence(&two, dir, pluginapi.DeleteAccess{}).Who; who != "you and Ana" {
+		t.Fatal(who)
+	}
+	// Known: the token's owner is you, whoever the archive owners are.
+	known := pluginapi.DeleteAccess{Level: "own", Name: "@owner", Who: pluginapi.Identity{UserID: "UOWNER"}}
+	if who := f.a.sentence(running, dir, known).Who; who != "you (@owner)" {
+		t.Fatal(who)
+	}
+	entry.Workspace.Trigger.Owners = []string{"UANA"}
+	two.Entry = entry
+	if who := f.a.sentence(&two, dir, known).Who; who != "you and Ana" {
+		t.Fatal(who)
 	}
 }

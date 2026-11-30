@@ -210,6 +210,9 @@ func (a *App) problems(running *app.Running, p probeState, csrf string) []proble
 		}
 		add(platform+" refused to delete "+title+".", fixAction{Label: "Try again", Post: "/rules/run", Action: runRetry, Channel: k.Channel, Root: k.RootTS})
 	}
+	if text, fix, ok := a.scheduledProblem(ws); ok {
+		add(text, fix)
+	}
 	if p.done && !p.folder {
 		add("ChatKeeper can't write to the archive folder.", fixAction{Label: "Open Settings", URL: "/settings/#workspace-" + ws.ID})
 	}

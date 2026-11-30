@@ -207,6 +207,10 @@ func (h *harness) proxyHandler(w http.ResponseWriter, r *http.Request) {
 			c.URL.Host = upstream
 			c.Host = upstream
 			c.Header.Del("X-CK-Upstream-Host")
+			// Let the transport negotiate and undo compression itself: a
+			// forwarded Accept-Encoding hands ModifyResponse a gzip body, so
+			// live posts were never tracked and cleanup left them behind.
+			c.Header.Del("Accept-Encoding")
 		},
 		Transport: transport,
 		ModifyResponse: func(r *http.Response) error {

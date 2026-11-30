@@ -12,8 +12,6 @@ import (
 	"github.com/bitskyai/chatkeeper/internal/storage"
 	"github.com/bitskyai/chatkeeper/pkg/pluginapi"
 	"net/http"
-	"net/http/httptest"
-	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -171,56 +169,6 @@ func TestCleanupScheduleGatesAndPersistentActions(t *testing.T) {
 				t.Fatal(e)
 			}
 		})
-	}
-}
-
-func TestScheduleServerConfirmation(t *testing.T) {
-	home := t.TempDir()
-	var a *App
-	fake := slacktest.New(t)
-	fake.Overrides["auth.test"] = func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("X-OAuth-Scopes", "chat:write,users:read,channels:history,groups:history")
-		fmt.Fprint(w, `{"ok":true,"team_id":"TFIXTURE","user_id":"UOWNER"}`)
-	}
-	fake.Overrides["users.list"] = func(w http.ResponseWriter, r *http.Request) {
-		fmt.Fprint(w, `{"ok":true,"members":[{"id":"UOWNER","name":"owner"}]}`)
-	}
-	fake.Overrides["users.info"] = func(w http.ResponseWriter, r *http.Request) {
-		fmt.Fprint(w, `{"ok":true,"user":{"id":"UOWNER","is_owner":true}}`)
-	}
-	t.Setenv("SLACK_BOT_TOKEN", "xoxb-synthetic")
-	a, err := NewApp(Options{Home: home, Host: "127.0.0.1", Mode: "server", HTTP: fake.Client()})
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer a.Close()
-	if err = a.savePassword("test-admin-password"); err != nil {
-		t.Fatal(err)
-	}
-	path := filepath.Join(home, "config.yaml")
-	cfg := "workspaces:\n - id: fixture\n   platform: slack\n   team_id: TFIXTURE\n   channels: [CFIXTURE]\n   storage: {type: folder, path: archive}\n"
-	if err = os.WriteFile(path, []byte(cfg), 0600); err != nil {
-		t.Fatal(err)
-	}
-	for _, tc := range []struct {
-		confirm, password string
-		saved             bool
-	}{{"", "", false}, {"fixture", "", false}, {"fixture", "wrong", false}, {"fixture", "test-admin-password", true}} {
-		v := url.Values{"workspace": {"fixture"}, "enabled": {"true"}, "automatic": {"true"}, "every_hours": {"1"}, "min_age_hours": {"24"}, "scope": {"thread"}, "owners": {"UOWNER"}, "reactions": {"wastebasket"}, "cleanup_token": {"xoxb-synthetic"}, "confirm": {tc.confirm}, "password": {tc.password}}
-		r := httptest.NewRequest("POST", "/settings/cleanup", strings.NewReader(v.Encode()))
-		r.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-		w := httptest.NewRecorder()
-		a.cleanupSettings(w, r, "csrf", false)
-		if (w.Code == 303) != tc.saved {
-			t.Fatal(tc.confirm, tc.saved, w.Code, w.Body.String())
-		}
-	}
-	loaded, err := config.Load(path, false)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if loaded.Workspaces[0].Workspace.Cleanup.ScheduleSince.IsZero() {
-		t.Fatal("missing schedule origin")
 	}
 }
 

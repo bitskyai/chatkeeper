@@ -5,7 +5,6 @@ package web
 import (
 	"context"
 	"github.com/chromedp/chromedp"
-	"github.com/chromedp/chromedp/kb"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
@@ -13,7 +12,7 @@ import (
 	"time"
 )
 
-// TestBrowserBuiltinWorkflow drives Settings > Workflow in headless Chrome at
+// TestBrowserBuiltinWorkflow drives Rules, Advanced and Integrations in Chrome at
 // desktop and narrow widths. CHATKEEPER_SCREENSHOTS=1 saves screenshots to
 // CHATKEEPER_SCREENSHOT_DIR (default docs/screenshots).
 func TestBrowserBuiltinWorkflow(t *testing.T) {
@@ -64,29 +63,19 @@ func TestBrowserBuiltinWorkflow(t *testing.T) {
 				}
 			}
 			run(chromedp.Navigate(f.a.LaunchURL(server.URL)), chromedp.Poll[chromedp.Void](`document.querySelector('h1') !== null`))
-			run(chromedp.Navigate(server.URL+"/settings/integrations?workspace=fixture"), has("Built-in workflow"), has("5 · Delete from Slack"), has("Recent runs"))
-			// No horizontal scrolling at any width.
-			var overflow bool
-			run(browserEvaluate(`document.documentElement.scrollWidth > window.innerWidth + 1`, &overflow))
-			if overflow {
-				t.Error("settings page scrolls horizontally at", size.w)
-			}
-			capture("builtin")
-			run(chromedp.Click(chromedp.CSS(`[data-help] .help-toggle[data-help-key="builtin.delete"]`)), has("To undo, remove"))
-			capture("help")
-			// Close the popover so it does not cover the mode controls at narrow widths.
-			run(chromedp.KeyEvent(kb.Escape))
-			save := func(mode, want string) {
-				t.Helper()
-				run(chromedp.Click(chromedp.CSS(`input[name=mode][value=` + mode + `]`)))
-				if _, e := chromedp.RunResponse(ctx, chromedp.Click(chromedp.CSS(`button[value=save]`))); e != nil {
-					t.Fatal(e)
+			for _, surface := range []struct{ path, title, control string }{
+				{"/rules", "Rules", "More options"},
+				{"/settings/advanced", "Advanced", "Move archive"},
+				{"/settings/integrations", "Integrations", "Run workflow steps"},
+			} {
+				run(chromedp.Navigate(server.URL+surface.path+"?workspace=fixture"), has(surface.title), has(surface.control))
+				var overflow bool
+				run(browserEvaluate(`document.documentElement.scrollWidth > window.innerWidth + 1`, &overflow))
+				if overflow {
+					t.Error(surface.path, "scrolls horizontally at", size.w)
 				}
-				run(has("Saved."), has(want))
+				capture(surface.title)
 			}
-			save("builder", "Steps from apps")
-			capture("builder")
-			save("builtin", "1 · Trigger")
 		})
 	}
 }

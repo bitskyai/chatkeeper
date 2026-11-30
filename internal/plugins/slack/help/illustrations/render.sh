@@ -4,7 +4,7 @@
 set -eu
 cd "$(dirname "$0")"
 CHROME=${CHROME:-google-chrome}
-for f in invite_bot find_admin workflow_manifest workflow_new workflow_add_step workflow_outputs workflow_publish workflow_confirm builtin_mode builtin_trigger builtin_archive builtin_save_file builtin_notify builtin_delete; do
+for f in invite_bot find_admin workflow_manifest workflow_new workflow_add_step workflow_outputs workflow_publish workflow_confirm; do
   "$CHROME" --headless --no-sandbox --disable-gpu --hide-scrollbars --window-size=904,470 --screenshot="/tmp/ck_$f.png" "file://$PWD/$f.html"
   "${PYTHON:-python3}" -I -c 'import sys
 from PIL import Image, ImageChops

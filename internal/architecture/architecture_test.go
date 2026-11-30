@@ -99,3 +99,54 @@ func TestPlatformBoundaries(t *testing.T) {
 		t.Fatal(e)
 	}
 }
+
+// Error text, pages, help and docs may only send people to pages that exist.
+// Settings has two sub-pages, Integrations and Advanced, written
+// "Settings > Name"; everything else is on Rules. The old Workflow, Workflow steps, Cleanup and "Delete from ..."
+// settings pages and the "Stop automatic cleanup" button are gone.
+func TestNoReferenceToRemovedPages(t *testing.T) {
+	root := "../.."
+	settings := regexp.MustCompile(`Settings\s*(?:>|&gt;)\s*\**([A-Za-z]+)`)
+	gone := regexp.MustCompile(`(?i)stop automatic cleanup|\bthe (?:Cleanup|Workflow) (?:page|tab)\b`)
+	e := filepath.WalkDir(root, func(name string, d fs.DirEntry, e error) error {
+		if e != nil {
+			return e
+		}
+		rel, _ := filepath.Rel(root, name)
+		rel = filepath.ToSlash(rel)
+		if d.IsDir() {
+			if d.Name() == ".git" || d.Name() == ".superpowers" {
+				return filepath.SkipDir
+			}
+			return nil
+		}
+		// The simple-setup design describes the old pages as the problem it
+		// solves; this file names them as the things to reject.
+		if rel == "docs/design/simple-setup.md" || rel == "internal/architecture/architecture_test.go" {
+			return nil
+		}
+		switch filepath.Ext(name) {
+		case ".go", ".html", ".js", ".css", ".md", ".yaml", ".yml", ".sh", ".txt":
+		default:
+			return nil
+		}
+		b, e := os.ReadFile(name)
+		if e != nil {
+			return e
+		}
+		for i, line := range strings.Split(string(b), "\n") {
+			for _, m := range settings.FindAllStringSubmatch(line, -1) {
+				if m[1] != "Integrations" && m[1] != "Advanced" {
+					t.Errorf("%s:%d: %q names a Settings page that does not exist", rel, i+1, m[0])
+				}
+			}
+			if m := gone.FindString(line); m != "" {
+				t.Errorf("%s:%d: %q names a removed page or button", rel, i+1, m)
+			}
+		}
+		return nil
+	})
+	if e != nil {
+		t.Fatal(e)
+	}
+}

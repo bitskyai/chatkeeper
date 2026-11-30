@@ -63,18 +63,24 @@ type rulesView struct {
 	Channels                  []ruleChoice
 	Minutes                   string
 	Delete, CanDelete         bool
-	AccessNote, TokenURL      string
-	SaveFile                  bool
-	SaveFolder, ExportDir     string
-	Notify, Marker            bool
-	NotifyEmoji, MarkerEmoji  string
-	Legacy                    []string
-	Recent                    []recentRow
-	Error, Notice             string
-	Join                      *ruleChoice
-	Open                      string
-	Managed                   bool
-	Others                    []string
+	// Builder: steps run from the platform's automation tool, so Delete
+	// turns its delete step on or off.
+	Builder                  bool
+	AccessNote, TokenURL     string
+	SaveFile                 bool
+	SaveFolder, ExportDir    string
+	Notify, Marker           bool
+	NotifyEmoji, MarkerEmoji string
+	Legacy                   []string
+	Recent                   []recentRow
+	Error, Notice            string
+	Join                     *ruleChoice
+	Open                     string
+	Managed                  bool
+	Others                   []string
+	// Self is the archive owner shown as "you" while the token's owner is
+	// unknown; the form keeps them among the owners.
+	Self string
 }
 
 // ruleDirectory caches the people, channels and emoji the controls offer.
@@ -155,6 +161,18 @@ func installerOf(access pluginapi.DeleteAccess) string {
 	return access.Who.UserID
 }
 
+// shownInstaller is who the Rules page and the sentence call "you". While
+// the token's owner is still unknown (the probe has not answered yet) it is
+// the first archive owner, which is where setup and Rules write the
+// installer. It is for display only: what a save may change still follows
+// installerOf.
+func shownInstaller(ws pluginapi.Workspace, access pluginapi.DeleteAccess) (id string, inferred bool) {
+	if id = installerOf(access); id == "" && len(ws.Trigger.Owners) > 0 {
+		return ws.Trigger.Owners[0], true
+	}
+	return id, false
+}
+
 // deleters are the people whose reaction deletes: the cleanup owners, or
 // the trigger owners while delete is off.
 func deleters(ws pluginapi.Workspace) []string {
@@ -183,8 +201,8 @@ func (a *App) sentence(running *app.Running, dir ruleDirectory, access pluginapi
 	for _, p := range dir.people {
 		names[p.ID] = personLabel(p.Label, p.ID)
 	}
-	installer := installerOf(access)
-	if n := personLabel(access.Name, installer); n != "a member" && access.Who.UserID == installer {
+	installer, inferred := shownInstaller(ws, access)
+	if n := personLabel(access.Name, installer); n != "a member" && !inferred {
 		names[installer] = n
 	}
 	v := sentenceView{Verb: "react", Folder: ws.Storage, Platform: platform, Delete: deletesAny(ws), Older: deletesAny(ws) && !deleteOn(ws), Delay: delayLabel(minutesOf(ws.Workflow.Delete.Undo))}
@@ -193,7 +211,7 @@ func (a *App) sentence(running *app.Running, dir ruleDirectory, access pluginapi
 		v.Who, v.Verb, v.Anyone = "anyone", "reacts", true
 	default:
 		v.Who = "you"
-		if n := names[installer]; n != "" && n != "a member" {
+		if n := names[installer]; n != "" && n != "a member" && !inferred {
 			v.Who = "you (" + n + ")"
 		}
 		others := []string{}
@@ -393,8 +411,13 @@ func (a *App) rulesView(ctx context.Context, running *app.Running, csrf string) 
 	p := a.probe(running)
 	v := &rulesView{Workspace: ws.ID, CSRF: csrf, Platform: manifest.Name, Managed: !config.Writable(a.opts.Config)}
 	v.Sentence = a.sentence(running, dir, p.access)
-	installer := installerOf(p.access)
+	installer, inferred := shownInstaller(ws, p.access)
 	v.Installer = "you"
+	if inferred {
+		// Not listed as another person, but still sent, so a save made
+		// before the token's owner is known keeps them.
+		v.Self = installer
+	}
 	deletes := deleters(ws)
 	for _, person := range dir.people {
 		if person.ID == installer {
@@ -481,7 +504,7 @@ func (a *App) rulesView(ctx context.Context, running *app.Running, csrf string) 
 	if ws.Workflow.Delete.Undo == 0 && !ws.Workflow.Delete.Enabled {
 		v.Minutes = "1"
 	}
-	v.Delete = deletesAny(ws)
+	v.Delete, v.Builder = deletesAny(ws), builderSteps(ws)
 	v.TokenURL = connectURL(ws.ID)
 	switch {
 	case !p.done:
@@ -508,6 +531,10 @@ func (a *App) rulesView(ctx context.Context, running *app.Running, csrf string) 
 	sort.Strings(v.Others)
 	return v
 }
+
+// builderSteps reports whether the workspace's steps run from the
+// platform's automation tool instead of the rule.
+func builderSteps(ws pluginapi.Workspace) bool { return !ws.Builtin() && ws.WorkflowSteps }
 
 // personName is how the who control names a person.
 func personName(people []pluginapi.Choice, id string) string {
@@ -770,6 +797,10 @@ func (a *App) applyRule(ctx context.Context, id string, f url.Values) (string, s
 	// older batch schedule and the platform's automation steps all need
 	// cleanup on. Pending deletes are then kept (builtinReconcile).
 	turnOn := f.Get("delete") == "on" && !deletesAny(ws)
+	// A workspace whose steps run from the platform's automation tool
+	// stays that way: Delete on lets its delete step delete, each time
+	// after the person confirms there. Nothing switches to the rule.
+	builder := builderSteps(ws)
 	switch {
 	case f.Get("delete") == "off" && (deletesAny(ws) || ws.Workflow.Delete.Enabled):
 		del["enabled"] = false
@@ -796,14 +827,16 @@ func (a *App) applyRule(ctx context.Context, id string, f url.Values) (string, s
 			owners = append([]string{installer}, owners...)
 			tr["owners"] = owners
 		}
-		wf["mode"] = pluginapi.WorkflowBuiltin
-		raw["workflow_steps"] = false
-		del["enabled"] = true
-		if _, has := del["undo_minutes"]; !has {
-			del["undo_minutes"] = 1
-		}
-		if _, has := del["in_thread"]; !has {
-			del["in_thread"] = true
+		if !builder {
+			wf["mode"] = pluginapi.WorkflowBuiltin
+			raw["workflow_steps"] = false
+			del["enabled"] = true
+			if _, has := del["undo_minutes"]; !has {
+				del["undo_minutes"] = 1
+			}
+			if _, has := del["in_thread"]; !has {
+				del["in_thread"] = true
+			}
 		}
 		cl := mapIn(raw, "cleanup")
 		if cl["enabled"] != true {
@@ -871,6 +904,12 @@ func (a *App) applyRule(ctx context.Context, id string, f url.Values) (string, s
 	a.forgetProbe(ws.ID)
 	if channelsChanged {
 		a.forgetDirectory(ws.ID)
+	}
+	if turnOn && builder {
+		// A new start: no delete epoch of an earlier rule stays armed, so
+		// nothing marked before now is ever deleted on its account.
+		a.dropEpoch(ws.ID)
+		return "Delete is on. The delete step in your " + manifest.Name + " workflows now deletes a thread after you confirm it there.", "", ""
 	}
 	if turnOn {
 		return "Delete is on. Threads marked from now on are saved, then deleted.", "", ""

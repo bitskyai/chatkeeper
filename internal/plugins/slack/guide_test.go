@@ -166,6 +166,7 @@ func setupHelpMarkdown() string {
 	md := func(s string) string { return strings.ReplaceAll(s, "<", "&lt;") }
 	b.WriteString("# Slack setup: permissions and step-by-step help\n\n")
 	b.WriteString("<!-- Generated from internal/plugins/slack/guide.go by TestSetupHelpDoc; do not edit. -->\n\n")
+	b.WriteString("The three setup screens are **Connect Slack**, **Your rule**, and **Try it**. Your rule is a sentence describing who can react, the channels, the archive and deletion after **one minute**. Archive, thread file, 📥 notification and Delete start on. Turn Delete off on Your rule or Rules; turn thread files and notifications off under Rules > More options. Move archive lives under Settings > Advanced; Workflow Builder steps live under Settings > Integrations. Existing YAML schedules remain supported and can be stopped from Rules.\n\n")
 	b.WriteString("The setup wizard shows the same content: the permission summary on its first step and in Settings, and each topic below behind a **?** next to the matching button or field.\n\n")
 	b.WriteString("## What ChatKeeper needs from Slack\n\n")
 	for _, g := range (Plugin{}).Permissions() {

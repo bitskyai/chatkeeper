@@ -39,7 +39,8 @@ func (a *App) logsPage(w http.ResponseWriter, r *http.Request, csrf string) {
 		return
 	}
 	// Logs is the technical view: Check now, the scan report, recent runs
-	// with their step states and every capture event, per workspace.
+	// with their step states, what each scheduled delete did and why, and
+	// every capture event, per workspace.
 	pg := page{Title: "Logs", Kind: "logs", CSRF: csrf, Filter: filter, Text: strings.Join(lines, "\n")}
 	now := time.Now()
 	var list []*app.Running
@@ -61,6 +62,7 @@ func (a *App) logsPage(w http.ResponseWriter, r *http.Request, csrf string) {
 		}
 		wr.Activity = activityRows(events, now)
 		wr.Runs = a.recentRuns(r.Context(), running, 20)
+		wr.Scheduled = a.scheduledRows(r.Context(), running)
 		wr.Check = a.checkPanel(r.Context(), running)
 		pg.Workspaces = append(pg.Workspaces, wr)
 	}
