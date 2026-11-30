@@ -285,11 +285,13 @@ func extract(message pluginapi.Message) ([]map[string]any, []string, int, error)
 				}
 			case "link":
 				if address, has := m["url"].(string); has && address != "" {
-					s, used = "<"+escape.Replace(address)+">", []string{"url"}
+					// A block keeps an address as it was sent, with its
+					// ampersands already escaped; those are not escaped again.
+					s, used = "<"+entities(address)+">", []string{"url"}
 					if isText {
 						used = append(used, "text")
-						if text != "" && text != address {
-							s = "<" + escape.Replace(address) + "|" + escape.Replace(text) + ">"
+						if text != "" && text != address && text != unescape.Replace(address) {
+							s = "<" + entities(address) + "|" + escape.Replace(text) + ">"
 						}
 					}
 				}
@@ -737,7 +739,9 @@ func (Hooks) Author(_ context.Context, user pluginapi.Message) (string, error) {
 // exception: when it only repeats them. It repeats them when it is, character
 // for character, a piece they already show, or the very text the platform
 // writes for those blocks (see written). Only spacing at the two ends of a
-// text is disregarded, never inside it. A block, element or field that is not
+// text is disregarded, and against the written text one line break right at
+// the fence of a code block (see matches), never any other inside it. A
+// block, element or field that is not
 // known, an unexpected shape and an extraction error all keep the text, on
 // either of those two grounds; a repeat is better than a loss.
 func (Hooks) Text(_ context.Context, m pluginapi.Message, users map[string]pluginapi.Message) (string, error) {

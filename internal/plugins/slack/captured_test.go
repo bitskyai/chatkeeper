@@ -7,6 +7,7 @@ import (
 	"regexp"
 	"slices"
 	"sort"
+	"strconv"
 	"strings"
 	"testing"
 	"unicode"
@@ -31,11 +32,23 @@ var apart = map[string]string{
 
 	// Sent as text in a spelling the blocks do not keep.
 	"mrk-nested":          "bold inside italic and italic inside bold parse alike",
-	"mrk-pre-inline":      "a code block typed mid-line parses onto its own line",
-	"mrk-code-specials":   "a code block typed mid-line parses onto its own line",
-	"mrk-pre-newlines":    "line breaks typed inside the fence are not kept",
 	"mrk-quote-multi":     "a quote opened with three marks parses like any quote",
 	"mrk-link-label-same": "a label that repeats the address is dropped from the blocks",
+	"mrk-fence-indent":    "a tab typed in a code block is kept as spaces",
+}
+
+// respaced lists the captured messages sent as text whose blocks hold the
+// same writing with another line break right at a code fence, typed on a
+// line of its own or in the middle of one. They are shown once, from their
+// blocks.
+var respaced = map[string]bool{
+	"mrk-pre-inline":    true,
+	"mrk-code-specials": true,
+	"mrk-pre-newlines":  true,
+	"mrk-fence-lines":   true,
+	"mrk-fence-blank":   true,
+	"mrk-fence-first":   true,
+	"mrk-fence-two":     true,
 }
 
 type capturedMessage struct {
@@ -339,6 +352,14 @@ func TestCapturedTextIsWrittenFromBlocks(t *testing.T) {
 			// A name typed beside a mention is kept in the text alone.
 			text = mentionPattern.ReplaceAllString(text, "<@$1>")
 		}
+		if respaced[c.Case] {
+			// Sent as text with spacing the blocks lay out anew: the same
+			// writing, and not character for character the same.
+			if !ok || form == text || !writes(m, text) {
+				t.Errorf("%s: listed as respaced, but blocks write\n  %q (%v), the text is\n  %q", where, form, ok, text)
+			}
+			continue
+		}
 		if !ok || form != text {
 			t.Errorf("%s: blocks write\n  %q (%v), the text is\n  %q", where, form, ok, text)
 		}
@@ -364,6 +385,13 @@ func TestCapturedMessagesReadAsExpected(t *testing.T) {
 		"section-fields":         "Deploy\n*Env*\nprod\nStatus ok",
 		"header-section-divider": "Release notes\nline one\nline two",
 		"attachment-legacy":      "with attachment\nTitle\nattachment *body*\nfallback words",
+		// Sent as text; the blocks parsed from it are shown, and only they.
+		"mrk-pre-newlines": "intro\n```x := 1```\noutro",
+		"mrk-pre-inline":   "before \n```code```\n after",
+		"mrk-fence-lines":  "code block\n```func main() {\n    fmt.Println(\"a &lt; b &amp;&amp; c &gt; d\")\n}```\n&gt; quoted line\nrepeat repeat\nrepeat repeat",
+		"mrk-fence-two":    "first:\n```a := 1```\nsecond:\n```b := 2```",
+		// An address keeps its one escaping, in a label and bare.
+		"mrk-link-query": "see <https://example.com/spec?a=1&amp;b=2|the spec> and <https://example.com/q?x=1&amp;y=2> now",
 		// Shown with its text: the word "button" is in the text alone.
 		"section-button": "Approve? Yes button\nApprove?\nYes",
 	}
@@ -382,6 +410,90 @@ func TestCapturedMessagesReadAsExpected(t *testing.T) {
 	for name := range want {
 		if found[name] != 2 {
 			t.Errorf("%s: captured %d times, want 2", name, found[name])
+		}
+	}
+}
+
+// A text repeats its blocks when it differs from what they write by one line
+// break right at a code fence the blocks hold, or by spacing at its ends.
+// Any other difference keeps the text beside the blocks: both are shown.
+func TestTextBesideCodeFenceIsKeptUnlessOnlyTheFenceLineBreakDiffers(t *testing.T) {
+	section := func(s string) string {
+		return `{"type":"rich_text_section","elements":[{"type":"text","text":` + strconv.Quote(s) + `}]}`
+	}
+	pre := func(s string) string {
+		return `{"type":"rich_text_preformatted","elements":[{"type":"text","text":` + strconv.Quote(s) + `}]}`
+	}
+	quotedPre := func(s string) string {
+		return `{"type":"rich_text_preformatted","border":1,"elements":[{"type":"text","text":` + strconv.Quote(s) + `}]}`
+	}
+	for _, tc := range []struct {
+		name     string
+		text     string
+		elements []string
+		once     bool
+	}{
+		{"as written", "intro\n```x := 1```\noutro", []string{section("intro"), pre("x := 1"), section("outro")}, true},
+		{"fence on its own lines", "intro\n```\nx := 1\n```\noutro", []string{section("intro"), pre("x := 1\n"), section("outro")}, true},
+		{"fence within a line", "before ```code``` after", []string{section("before "), pre("code"), section(" after")}, true},
+		{"fence against the words", "before```code```after", []string{section("before"), pre("code"), section("after")}, true},
+		{"blank lines around", "a\n\n```\nx\n```\n\nb", []string{section("a\n\n"), pre("x\n"), section("\n\nb")}, true},
+		{"spacing at the ends", "  ```\nx\n```\n", []string{pre("x\n")}, true},
+		{"two fences", "```\na\n``` ```b```", []string{pre("a\n"), section(" "), pre("b")}, true},
+
+		{"first line indented", "```  x```", []string{pre("x")}, false},
+		{"first line indented below the fence", "```\n  x\n```", []string{pre("x\n")}, false},
+		{"first line indented in the blocks", "```x```", []string{pre("  x")}, false},
+		{"spacing inside the code", "```\na  b\n```", []string{pre("a b\n")}, false},
+		{"line break inside the code", "```a\n\nb```", []string{pre("a\nb")}, false},
+		{"spacing before the closing fence", "```x ```", []string{pre("x")}, false},
+		{"line break before the closing fence", "```x\n```", []string{pre("x")}, false},
+		{"two line breaks past the opening fence", "```\n\nx```", []string{pre("x")}, false},
+		{"space past the opening fence", "``` \nx```", []string{pre("x")}, false},
+		{"space before a fence", "a ```x```", []string{section("a"), pre("x")}, false},
+		{"two line breaks before a fence", "a\n\n```x```", []string{section("a"), pre("x")}, false},
+		{"space after a fence", "```x``` b", []string{pre("x"), section("b")}, false},
+		{"two line breaks after a fence", "```x```\n\nb", []string{pre("x"), section("b")}, false},
+		{"backticks in plain text", "use ``` here", []string{section("use\n```\nhere")}, false},
+		{"backticks in plain text, spaced", "use  ```  here", []string{section("use ``` here")}, false},
+		{"backticks in plain text, closed up", "use```here", []string{section("use ``` here")}, false},
+		{"backticks in plain text beside a fence", "a ```\n```x```", []string{section("a ```"), pre("x")}, true},
+		{"backticks in plain text beside a fence, respaced", "a```\n```x```", []string{section("a ```"), pre("x")}, false},
+		{"backticks inside the code", "```a\n```\nb```", []string{pre("a ``` b")}, false},
+		{"quoted fence", "&gt; ```\n&gt; x```", []string{quotedPre("x")}, false},
+		{"other words", "```x```\nb", []string{pre("x"), section("c")}, false},
+	} {
+		m := msg(`{"text":` + strconv.Quote(tc.text) + `,"blocks":[{"type":"rich_text","elements":[` + strings.Join(tc.elements, ",") + `]}]}`)
+		form, ok := written(m, false)
+		if !ok {
+			t.Fatalf("%s: the blocks are not written", tc.name)
+		}
+		if got := writes(m, tc.text); got != tc.once {
+			t.Errorf("%s: writes(%q) against %q: %v, want %v", tc.name, tc.text, form, got, tc.once)
+		}
+		got, err := (Hooks{}).Text(context.Background(), m, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		alone, err := (Hooks{}).Text(context.Background(), msg(`{"blocks":[{"type":"rich_text","elements":[`+strings.Join(tc.elements, ",")+`]}]}`), nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if both := got != alone && strings.Contains(got, strings.TrimSpace(tc.text)); both == tc.once || tc.once && got != alone {
+			t.Errorf("%s: shown as\n  %q, the blocks alone as\n  %q; text kept beside them: %v, want %v", tc.name, got, alone, both, !tc.once)
+		}
+	}
+}
+
+// A gap in a second block lies past the first block and the space between.
+func TestFenceGapsAcrossBlocks(t *testing.T) {
+	m := msg(`{"blocks":[{"type":"header","text":{"type":"plain_text","text":"Title"}},{"type":"divider"},{"type":"rich_text","elements":[{"type":"rich_text_section","elements":[{"type":"text","text":"a"}]},{"type":"rich_text_preformatted","elements":[{"type":"text","text":"x\n"}]}]}]}`)
+	if form, _ := written(m, false); form != "Title a\n```x\n```" {
+		t.Fatalf("written %q", form)
+	}
+	for text, want := range map[string]bool{"Title a\n```\nx\n```": true, "Title a ```x\n```": false, "Title a```\nx\n```": true, "Title\na\n```x\n```": false} {
+		if got := writes(m, text); got != want {
+			t.Errorf("writes(%q): %v, want %v", text, got, want)
 		}
 	}
 }
