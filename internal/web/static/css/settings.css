@@ -1,1 +1,8 @@
-/* Styles for Settings. Shared styles stay in app.css. */
+.settings-page { max-width: 52rem; margin-inline: auto; }
+.settings-workspace > section { padding-block: 1.25rem; border-bottom: 1px solid var(--border, #8885); }
+.settings-workspace h3 { margin-top: 0; }
+.settings-workspace > details { margin-top: 1.25rem; }
+.folder-path { overflow-wrap: anywhere; }
+.folder-browser ul { list-style: none; padding: 0; max-height: 20rem; overflow: auto; }
+.folder-browser li a { display: block; padding: .65rem; }
+.folder-browser form, .settings-workspace details form { margin-block: 1rem; }

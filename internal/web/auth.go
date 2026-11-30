@@ -251,4 +251,4 @@ func validPasswordHash(hash string) bool {
 // showSignOut says whether a page offers Sign out: today whenever someone
 // is signed in. The layout asks nothing else, so where there are no
 // accounts to sign out of this is the one place that says so.
-func (a *App) showSignOut(p page) bool { return p.CSRF != "" }
+func (a *App) showSignOut(p page) bool { return a.opts.Mode == "server" && p.CSRF != "" }
