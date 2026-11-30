@@ -251,11 +251,11 @@ func TestAppSettingsURLShapes(t *testing.T) {
 	}
 }
 
-// The token step lists the six numbered actions and marks the two values that
+// The token step lists the five numbered actions and marks the two values that
 // render inline with copy buttons.
 func TestAppTokenInstructions(t *testing.T) {
 	app := step(t, "app_token")
-	for _, want := range []string{"1. Click Open Basic Information", "App-Level Tokens", "Generate Token and Scopes", "2. Token Name: `chatkeeper`", "3. Click Add Scope and choose `connections:write`", "4. Click Generate", "xapp-", "5. Click Open Socket Mode", "Enable Socket Mode", "6. Paste the token", "polls every two minutes"} {
+	for _, want := range []string{"1. Click Open Basic Information", "App-Level Tokens", "Generate Token and Scopes", "2. Token Name: `chatkeeper`", "3. Click Add Scope and choose `connections:write`", "4. Click Generate", "xapp-", "5. Paste it below", "checks every two minutes"} {
 		if !strings.Contains(app.Body, want) {
 			t.Fatal("instructions lack", want)
 		}

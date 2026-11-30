@@ -195,7 +195,7 @@ func TestSharedPartialsExistAndTakeTheirArguments(t *testing.T) {
 		"capabilities":    []pluginapi.Capability{{Key: "builder_steps", State: pluginapi.CapabilityUnavailable, Why: "Needs a paid plan."}},
 		"unavailable":     pluginapi.Capability{Key: "builder_steps", State: pluginapi.CapabilityUnavailable},
 		"notice":          pluginapi.RateState{},
-		"app-update":      pluginapi.AppUpdate{Lines: []string{"a line"}},
+		"app-update":      pluginapi.AppUpdate{},
 		"builder":         nil,
 	} {
 		var out bytes.Buffer

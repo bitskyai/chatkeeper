@@ -256,12 +256,17 @@ func validateConnect(ctx context.Context, st pluginapi.SetupState, input json.Ra
 		}
 	}
 	if env.Credentials["app_token"] != "" {
-		a, problem := connectApp(ctx, st, env)
-		if problem != "" {
-			out.OK = false
-			out.Messages = append([]string{problem}, out.Messages...)
+		// The command line gets Slack's own reason and the page that fixes it.
+		app, err := validateApp(ctx, st, nil, env)
+		if err != nil {
+			return app, err
+		}
+		out.Links = app.Links
+		out.OK = out.OK && app.OK
+		if app.OK {
+			out.Messages = append(out.Messages, "✓ "+labelApp+" · Instant")
 		} else {
-			out.Messages = append(out.Messages, "✓ "+labelApp+" · "+a.Identity)
+			out.Messages = append(app.Messages, out.Messages...)
 		}
 	}
 	return out, nil
