@@ -14,7 +14,7 @@ chatkeeper setup slack --workspace-name team --after-archive delete|keep --chann
 ```
 
 `--after-archive` is required; never pick it for the human. The browser asks
-once on Your workflow; its other two screens are Connect Slack and Try it. Defaults
+once on Your rule; its other two screens are Connect Slack and Try it. Defaults
 include a thread file and 📥 notification. Public channel selections join the
 bot automatically; private channels still need an invitation. The app-level
 token is optional and can be added later with Make it instant.
@@ -44,4 +44,4 @@ user's approval, so those stay human clicks. Results are JSON; on failure read
 - Tests use synthetic fixtures (`TFIXTURE`, `AFIXTURE`, `xoxb-synthetic`);
   never commit real ids or tokens.
 
-The browser setup is Connect Slack → Your workflow → Try it. The pages are Home, Workflow, Saved threads, Activity and Settings. Workflow shows the editable sentence, then the trigger and the steps; every step (thread file, 📥 notification, Delete) has its own switch. New browser setup enables saving, thread files, 📥 notification and deletion after one minute, with consent. The folder is changed on Settings, under Folder. Workflow Builder steps are the Slack Workflow Builder card on Settings: it is Ready only after a step has run once, and it always says why it is not (see [docs/slack-workflow-steps.md](docs/slack-workflow-steps.md)). Existing YAML schedules remain honoured; Workflow can stop a schedule. CLI agents must still ask the human to choose `--after-archive delete|keep`.
+The browser setup is Connect Slack → Your rule → Try it. The pages are Home, Workflow, Saved threads, Activity and Settings. Workflow shows the sentence, then what starts it and the four steps (Save the thread, Make a thread file, Mark it, Delete it); every step has its own switch. New browser setup enables saving, thread files, 📥 notification and deletion after one minute, with consent. The folder is changed on Settings, under Folder. Workflow Builder steps are the Slack Workflow Builder card on Settings: it is Ready only after a step has run once, and it always says why it is not (see [docs/slack-workflow-steps.md](docs/slack-workflow-steps.md)). Existing YAML schedules remain honoured; Workflow can stop a schedule. CLI agents must still ask the human to choose `--after-archive delete|keep`.

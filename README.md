@@ -62,9 +62,9 @@ Open `http://localhost:8787/login` and sign in with that password. More in
    **App-Level Token**. You can paste any token into any field; ChatKeeper moves it
    to the right one. As soon as the first token lands it shows your Slack plan and
    what will work.
-2. **Your workflow.** One sentence says what will happen: *"When you react with 🗄️
+2. **Your rule.** One sentence says what will happen: *"When you react with 🗄️
    in the channels ChatKeeper is in, ChatKeeper saves the whole thread and deletes
-   it from Slack after 1 minute."* Keep Delete on, or turn it off to only save.
+   it from Slack after 1 minute."* Keep that on, or choose **Save only**.
 3. **Try it.** Post a test thread, react, and watch it get saved.
 
 You type nothing. If you'd rather have a coding agent do it, see
@@ -75,7 +75,7 @@ You type nothing. If you'd rather have a coding agent do it, see
 | Page | What it is for |
 | --- | --- |
 | **Home** | Is it working? What just happened? Does anything need you? A thread waiting to be deleted has a **Keep in Slack** button. |
-| **Workflow** | Your sentence, and under it the trigger and the steps: Save (always), Save a file, Notify, Delete. **Every step has its own switch.** Pick the emoji from a Slack-like picker and choose who may trigger it, people or bots. |
+| **Workflow** | Your sentence, and under it what starts it (the emoji, who, which channels) and the four steps: Save the thread, Make a thread file, Mark it in Slack, Delete it from Slack. **Every step has its own switch**, and the sentence always says what is in effect. Pick emoji from a Slack-like picker; choose people or bots. |
 | **Saved threads** | Browse and search everything saved, shown the way Slack shows it: names, avatars, reactions, replies, files. |
 | **Activity** | What ChatKeeper did, in plain words, and why something was *not* done. The technical log is one click away. |
 | **Settings** | Your Slack connection and tokens, the folder your threads are kept in, Slack Workflow Builder, and Advanced. |
@@ -150,7 +150,7 @@ receives stable releases only; prereleases are download-only.
 
 Download the archive for your OS and CPU from
 [GitHub Releases](https://github.com/bitskyai/chatkeeper/releases), extract it and run
-the binary. Your browser opens the local setup: connect Slack, review your workflow, then try it.
+the binary. Your browser opens the local setup: connect Slack, review your rule, then try it.
 
 | OS | Archive | Run |
 | --- | --- | --- |
@@ -264,7 +264,7 @@ A coding agent can do the same from a terminal: see
 copyable prompt).
 
 1. **Connect Slack**: create the app from the manifest, install it once, and paste the User OAuth Token and the Bot User OAuth Token. Each token is checked as it lands, and the plan and what will work are shown before you continue. The App-Level Token is optional; add it later with **Make it instant**.
-2. **Your workflow**: read the sentence explaining who can react, which channels are watched, where the whole thread is saved, and when it is deleted. All steps start on: save, thread file, 📥 notification, and deletion after **one minute**. Read the deletion consent before saving; choose **Save only** to keep threads in Slack.
+2. **Your rule**: read the sentence explaining who can react, which channels are watched, where the whole thread is saved, and when it is deleted. All steps start on: save, thread file, 📥 mark, and deletion after **one minute**. Read the deletion consent before continuing; choose **Save only** to keep threads in Slack.
 3. **Try it**: post a test thread or react with 🗄️ to an existing one, then finish. Public channel selections join the bot automatically; invite it to private channels.
 
 Open **Workflow** to edit the sentence. Each step has its own switch; the editor also changes the reaction, the people and bots who may trigger it, the channels, the status emoji and the wait before deleting. Remove the reaction during the wait to keep a thread. Without the App-Level Token react on the first message; with it ChatKeeper sees reactions on replies too. Existing workspaces keep their settings, and bookmarks to the old page addresses redirect.
@@ -285,7 +285,7 @@ can be exported from setup and applied externally.
 
 ## Workflow: archive, save, notify, delete
 
-**Workflow** controls saving, thread files, notifications and deletion. New setup enables every step, with a one-minute wait before deleting. Turning Delete on never deletes threads already saved. Turning it off keeps new threads in Slack; thread files and notifications have their own switches. Steps cannot be reordered: delete always comes after a verified save.
+**Workflow** controls saving, thread files, marks and deletion. New setup enables every step, with a one-minute wait before deleting. Turning Delete on never deletes threads already saved. Turning it off keeps new threads in Slack; every step has its own switch, and the later steps need Save on because they work from the saved copy. Steps cannot be reordered: delete always comes after a verified save.
 
 **Folder** on Settings changes where saved threads are kept (a folder dialog on the Mac app, an in-page folder browser elsewhere). Moving pauses capture, copies and verifies every thread, switches configuration, and keeps the old folder. **Settings > Advanced** holds Pause, Remove, the settings file and, in server mode, the administrator password.
 

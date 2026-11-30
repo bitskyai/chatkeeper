@@ -2,7 +2,7 @@
 
 <!-- Generated from internal/plugins/slack/guide.go by TestSetupHelpDoc; do not edit. -->
 
-The three setup screens are **Connect Slack**, **Your workflow**, and **Try it**. Your workflow is a sentence describing who can react, the channels, where the thread is saved and deletion after **one minute**. Save, thread file, 📥 notification and Delete start on. Turn Delete off on Your workflow or on the Workflow page, where every step has its own switch. The folder is changed on Settings, under Folder; Workflow Builder steps are the Slack Workflow Builder card on Settings (see [slack-workflow-steps.md](slack-workflow-steps.md)). Existing YAML schedules remain supported and can be stopped from Workflow.
+The three setup screens are **Connect Slack**, **Your rule**, and **Try it**. Your rule is a sentence describing who can react, the channels, where the thread is saved and deletion after **one minute**. Save, thread file, 📥 mark and Delete start on. Choose Save only on Your rule, or turn Delete off later on the Workflow page, where every step has its own switch. The folder is changed on Settings, under Folder; Workflow Builder steps are the Slack Workflow Builder card on Settings (see [slack-workflow-steps.md](slack-workflow-steps.md)). Existing YAML schedules remain supported and can be stopped from Workflow.
 
 The setup wizard shows the same content: the permission summary on its first step and in Settings, and each topic below behind a **?** next to the matching button or field.
 
