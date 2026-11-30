@@ -290,6 +290,11 @@ func (h *harness) setup(member bool) (string, error) {
 	if regexp.MustCompile(`Step [0-9]+ of (?:[4-9]|[0-9]{2,})`).MatchString(h.text()) {
 		return h.unavailable("three-screen wizard; current flow has more than three steps")
 	}
+	// Continue waits for "what works here" to be read for the pasted tokens;
+	// a person waits for the button, and so does the task.
+	if e := h.waitEnabled("button", "Continue", 15*time.Second); e != nil {
+		return "", e
+	}
 	if e := h.click("button", "Continue"); e != nil {
 		return "", e
 	}

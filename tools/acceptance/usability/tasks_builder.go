@@ -307,8 +307,28 @@ func (h *harness) docShots(dir string) error {
 	if e = shot("setup-connect", ""); e != nil {
 		return e
 	}
+	if e = h.waitEnabled("button", "Continue", 15*time.Second); e != nil {
+		return e
+	}
 	if e = h.click("button", "Continue"); e != nil {
 		return e
 	}
 	return shot("setup-workflow", "")
+}
+
+// waitEnabled waits until exactly one such control is there and can be
+// clicked, as a person would before clicking it.
+func (h *harness) waitEnabled(role, label string, d time.Duration) error {
+	for deadline := time.Now().Add(d); ; {
+		var v string
+		if e := h.eval(fmt.Sprintf(`(()=>{%s const es=find(%q,%q);return String(es.length===1&&!es[0].disabled)})()`, semantics, role, label), &v); e == nil && v == "true" {
+			return nil
+		}
+		if time.Now().After(deadline) {
+			return fmt.Errorf("%s %s stayed unavailable", role, label)
+		}
+		if e := h.pause(100 * time.Millisecond); e != nil {
+			return e
+		}
+	}
 }
