@@ -71,9 +71,6 @@ func (h *harness) carryChannelSelected(want bool) error {
 	if !h.rules() || !h.has("button", "Channels") {
 		return h.uiMissing("workflow channel picker")
 	}
-	if e := h.click("button", "Channels"); e != nil {
-		return e
-	}
 	channels, e := h.api(h.bot, "conversations.list", map[string]string{"types": "public_channel", "limit": "100"})
 	if e != nil {
 		return e
@@ -84,9 +81,20 @@ func (h *harness) carryChannelSelected(want bool) error {
 			name = c.Name
 		}
 	}
-	if name == "" || !h.has("checkbox", name) {
+	if name == "" {
 		return h.uiMissing("additional channel entry")
 	}
+	// A preceding edit may have left the picker open. Toggle only when
+	// its entry is hidden, or the second edit would close the picker.
+	if !h.has("checkbox", name) {
+		if e := h.click("button", "Channels"); e != nil {
+			return e
+		}
+	}
+	if !h.has("checkbox", name) {
+		return h.uiMissing("additional channel entry")
+	}
+
 	var checked string
 	if e := h.eval(fmt.Sprintf(`(()=>{%s const es=find('checkbox',%q);return es.length===1&&es[0].checked?'yes':'no'})()`, semantics, name), &checked); e != nil {
 		return e
