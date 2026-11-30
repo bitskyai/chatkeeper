@@ -1,0 +1,9 @@
+# Default rules plus one allowlist: test fixtures mark fake credentials with
+# the word "synthetic" (any case). Squash merges give flagged lines new commit
+# fingerprints, so a per-commit .gitleaksignore cannot cover them.
+[extend]
+useDefault = true
+
+[allowlist]
+description = "Synthetic test credentials"
+regexes = ['''(?i)synthetic''']
