@@ -145,7 +145,7 @@ func TestWizardBackTestSkipPickerAndCheckNow(t *testing.T) {
 	c.expect("Your threads, kept safe", "Make it instant")
 	// Without the app token Home and Rules say what is off in one line,
 	// with a link to the same paste box; the workspace keeps working.
-	const need = "Workflow steps and instant capture need the app token (xapp-)."
+	const need = "Automation steps and instant capture need the app token (xapp-)."
 	fix := regexp.MustCompile(`<a class="button small" href="/settings/connect\?step=app_token(&amp;|&)workspace=fixture">Paste app token</a>`)
 	c.expect("Your threads, kept safe", need, "Working · checks every")
 	if !fix.MatchString(c.body) {

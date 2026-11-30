@@ -267,7 +267,7 @@ Recent
 | Private channel unreadable with user token | "ChatKeeper can't delete in #name: you're not in that channel." | Fix (shows "join #name") |
 | Brake tripped | "23 threads are queued for deletion." | Delete them · Keep them all |
 | Delete failing repeatedly | "Slack refused to delete 'title' (reason in words)." | Try again |
-| Polling only | one line, "Workflow steps and instant capture need the app token (xapp-)."; status stays Working unless the platform's own automation steps are on | "Paste app token" (the same paste box) |
+| Polling only | one line, "Automation steps and instant capture need the app token (xapp-)."; status stays Working unless the platform's own automation steps are on | "Paste app token" (the same paste box) |
 | App token saved but refused | the platform's reason in one line | "Paste app token" |
 | Archive folder unwritable or full | "ChatKeeper can't write to the archive folder." | Open Settings |
 | Old settings in effect | "This workspace uses older delete settings (separate 🗑️ reaction, 24-hour wait)." | Use recommended settings |

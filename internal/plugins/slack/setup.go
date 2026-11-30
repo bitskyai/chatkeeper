@@ -85,8 +85,9 @@ Slack has no API that creates this token, so it takes one minute by hand:
 
 const appTokenUpgrade = "Make it instant"
 
-// appTokenNeed is the one line shown while no app token is saved.
-const appTokenNeed = "Workflow steps and instant capture need the app token (xapp-)."
+// appTokenNeed is the one line shown while no app token is saved. Simple
+// screens never say "workflow", so the steps are called automation steps.
+const appTokenNeed = "Automation steps and instant capture need the app token (xapp-)."
 
 // appTokenFix labels the link to the paste box.
 const appTokenFix = "Paste app token"
