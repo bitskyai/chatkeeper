@@ -479,10 +479,9 @@ const (
 
 // factSteps is where the two facts are kept (Env.Facts). It is not read
 // from Slack, so the refresher never touches it.
-const (
-	factSteps    pluginapi.FactKind = "steps"
-	stepsVersion                    = 1
-)
+const factSteps pluginapi.FactKind = "steps"
+
+const stepsVersion = 1
 
 // stepsQuiet is how long "Almost ready" waits for a first run before it
 // says what to check.

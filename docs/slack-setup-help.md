@@ -65,7 +65,7 @@ Optional. The built-in workflow can add an emoji to an archived message. Include
 
 ### Workflow steps (Optional)
 
-Optional. Adds ChatKeeper steps to Slack Workflow Builder (paid plans). Turn it on in Settings > Integrations and replace the app manifest with the one shown there.
+Optional. Adds ChatKeeper steps to Slack Workflow Builder (paid plans). The Slack Workflow Builder card on Settings shows the lines to add to your app and says when the steps are ready.
 
 | Permission | Where | Why |
 | --- | --- | --- |
@@ -283,8 +283,8 @@ Common mistakes:
 ### Add the workflow steps to your Slack app
 
 1. Open **api.slack.com/apps** and choose your ChatKeeper app.
-2. Click **App Manifest** in the left menu, select everything in the editor and paste the manifest from this page (**App manifest with workflow steps (YAML)**).
-3. Click **Save Changes**. If a yellow banner asks, click **Reinstall to Workspace** and **Allow**.
+2. Click **App Manifest** in the left menu and add the lines ChatKeeper shows under **Update the app in Slack** (or paste its full App Manifest over everything).
+3. Click **Save Changes**, then **Install App** > **Reinstall to Workspace** > **Allow**. Back in ChatKeeper click **I saved the changes and reinstalled**.
 4. Check **Event Subscriptions**: **function_executed** is listed under bot events, and **Socket Mode** is on.
 
 Common mistakes:

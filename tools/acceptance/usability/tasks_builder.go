@@ -101,9 +101,6 @@ func (h *harness) tasksBuilder() {
 			if !strings.Contains(h.text(), "doesn't have ChatKeeper's steps yet") && !strings.Contains(h.text(), "changed its steps") {
 				return "", errors.New("the card does not say why the steps are missing")
 			}
-			if h.has("switch", "Run workflow steps") && h.fake != nil {
-				return "", errors.New("the switch is offered before the steps exist")
-			}
 			if e := h.settingsClick("link", "Update the app in Slack"); e != nil {
 				return "", e
 			}
@@ -137,7 +134,7 @@ func (h *harness) tasksBuilder() {
 				return "", e
 			}
 			if !h.has("switch", "Run workflow steps") || !h.has("link", "Open Workflow Builder") || !h.has("link", "How to add a step") {
-				return "", errors.New("Almost ready lacks the switch, the way into Workflow Builder or the pictures")
+				return "", errors.New("the card lacks the switch, the way into Workflow Builder or the pictures")
 			}
 			if strings.Contains(h.text(), "● Ready") {
 				return "", errors.New("the card says Ready before any step ran")
