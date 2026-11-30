@@ -915,7 +915,7 @@ func fileSize(n int64) string {
 	}
 }
 
-// dayLabel is a day the way the platform's divider names it: "Today",
+// viewerDayLabel is a day the way the platform's divider names it: "Today",
 // "Yesterday", or "Tuesday, September 22nd" (with the year when it is not
 // this year).
 func viewerDayLabel(t time.Time) string {

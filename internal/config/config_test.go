@@ -246,6 +246,23 @@ func TestBuiltinWorkflowConfig(t *testing.T) {
 	if c, e = load(t, valid+"    workflow_steps: false\n    workflow: {mode: builtin, steps_off: true}\n", true); e != nil || !c.Workspaces[0].Workspace.Workflow.StepsOff {
 		t.Fatal("steps_off", e)
 	}
+	// Save has its own switch, on unless turned off. The other steps work
+	// from the saved copy: none may be on, and nothing may delete, while
+	// Save is off.
+	if c, e = load(t, valid+"    workflow: {mode: builtin, save: {enabled: false}}\n", true); e != nil || !c.Workspaces[0].Workspace.Workflow.SaveOff {
+		t.Fatal("save off", e)
+	}
+	if c, e = load(t, valid+"    workflow: {mode: builtin, save: {enabled: true}, save_file: {enabled: true}}\n", true); e != nil || c.Workspaces[0].Workspace.Workflow.SaveOff {
+		t.Fatal("save on", e)
+	}
+	for _, step := range []string{"save_file: {enabled: true}", "notify: {enabled: true, reaction: inbox_tray}", "delete: {enabled: true}", "save: {enabled: 1}", "save: {on: true}"} {
+		if _, e = load(t, valid+"    workflow: {mode: builtin, save: {enabled: false}, "+step+"}\n", true); e == nil {
+			t.Fatalf("Save off with %s was accepted", step)
+		}
+	}
+	if _, e = load(t, valid+approval+"    workflow: {mode: builtin, save: {enabled: false}}\n", true); e == nil {
+		t.Fatal("Save off with deleting on was accepted")
+	}
 	full := valid + approval + "    workflow: {mode: builtin, save_file: {enabled: true, format: txt, folder: \"{channel}/{yyyy}\"}, notify: {enabled: true, reaction: inbox_tray}, delete: {enabled: true, undo_minutes: 2.5}}\n"
 	if c, e = load(t, full, true); e != nil {
 		t.Fatal(e)

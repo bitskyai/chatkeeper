@@ -195,7 +195,8 @@ func TestRulesYouIsTokenOwnerNotArchiveOwner(t *testing.T) {
 }
 
 // Owners the people list leaves out (a bot, a removed account) stay on the
-// page, ticked, and a save keeps them until someone unticks them.
+// page, chosen in the people picker, and a save keeps them until someone
+// removes them.
 func TestRulesKeepsOwnersMissingFromPeopleList(t *testing.T) {
 	f := newBuiltinFixtureWith(t, simpleWorkflow, func(f *builtinFixture) {
 		ownerToken(t, f)
@@ -207,9 +208,9 @@ func TestRulesKeepsOwnersMissingFromPeopleList(t *testing.T) {
 	f.a.probeMu.Unlock()
 	trigger := func() string { return strings.Join(f.workspace().Trigger.Owners, ",") }
 	deleters := func() string { return strings.Join(f.workspace().CleanupApproval().Owners, ",") }
-	ticked := regexp.MustCompile(`name="owners" value="([^"]+)" checked`)
+	ticked := regexp.MustCompile(`class="pp-chip" data-id="([^"]+)"><input type="hidden" name="owners" value="[^"]+">`)
 	page := f.session()("GET", "/workflow?workspace=fixture", nil).Body.String()
-	if !strings.Contains(page, `name="owners" value="UAPP" checked`) || !strings.Contains(visible(page), "UAPP (not a person; untick to remove)") {
+	if !strings.Contains(page, `data-id="UAPP"><input type="hidden" name="owners" value="UAPP">`) || len(ticked.FindAllString(page, -1)) != 2 {
 		t.Fatal("configured owner missing from the page", visible(page))
 	}
 	// Save what the page shows ticked, as the browser does.
@@ -262,7 +263,7 @@ func TestRulesSoleOwnerIsYouBeforeTokenOwnerIsKnown(t *testing.T) {
 	}
 	pending()
 	page := body(t, do("GET", "/workflow?workspace=fixture", nil))
-	if strings.Contains(page, `type="checkbox" name="owners" value="UOWNER"`) || strings.Contains(page, "Owner (@owner) can also delete") || !strings.Contains(page, `type="checkbox" name="owners" value="UANA"`) {
+	if strings.Contains(page, `data-id="UOWNER"`) || strings.Contains(page, "Owner (@owner) can also delete") || !strings.Contains(page, `data-people-picker data-name="owners"`) {
 		t.Fatal("owner offered as another person")
 	}
 	if !strings.Contains(page, `<input type="hidden" name="owners" value="UOWNER">`) {

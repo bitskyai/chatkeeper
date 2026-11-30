@@ -166,7 +166,7 @@ func TestOpenPagesNeverCallThePlatform(t *testing.T) {
 		for _, m := range pageMethods {
 			start[m] = f.fake.Calls(m)
 		}
-		var home, workflow string
+		var home, workflow, people string
 		for elapsed := time.Duration(0); elapsed <= 10*time.Minute; elapsed += 5 * time.Second {
 			for range tabs {
 				home = send("GET", "/", nil).Body.String()
@@ -175,6 +175,8 @@ func TestOpenPagesNeverCallThePlatform(t *testing.T) {
 					t.Fatal(w.Code)
 				}
 				workflow = w.Body.String()
+				// The Workflow page's people picker asks for its list.
+				people = send("GET", "/api/people?workspace=fixture", nil).Body.String()
 			}
 			f.settle(t)
 			clock.Advance(5 * time.Second)
@@ -184,7 +186,7 @@ func TestOpenPagesNeverCallThePlatform(t *testing.T) {
 			got[m] = f.fake.Calls(m) - start[m]
 		}
 		totals[tabs] = got
-		if !strings.Contains(home, "</strong> react with <strong>") || !strings.Contains(workflow, "person0449") || !strings.Contains(workflow, "channel-0249") {
+		if !strings.Contains(home, "</strong> react with <strong>") || !strings.Contains(people, "person0449") || !strings.Contains(workflow, "channel-0249") {
 			t.Fatalf("%d tabs: the pages lack the workspace's people and channels: %s", tabs, visible(home))
 		}
 		if got["users.list"] != 3 || got["emoji.list"] != 1 {

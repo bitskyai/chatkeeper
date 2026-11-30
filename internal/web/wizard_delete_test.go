@@ -69,7 +69,7 @@ func TestWizardDeleteConsentAndDefaults(t *testing.T) {
 				form.Set("cleanup_token", tc.user)
 			}
 			c.do("POST", "/setup/step", form)
-			c.expect("Your rule", "More options")
+			c.expect("Your rule", "Starts when")
 			if tc.user == "" && !strings.Contains(c.body, "can't delete them") {
 				t.Fatal("no notice that nothing can be deleted without the user's token")
 			}

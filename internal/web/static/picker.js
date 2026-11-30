@@ -610,4 +610,6 @@ document.addEventListener("click", async (event) => {
   document.addEventListener("DOMContentLoaded", init);
   // Pages that swap their editor in (htmx) get working pickers too.
   document.addEventListener("htmx:afterSettle", init);
+  // So do pages that swap it in themselves (the Workflow page after a save).
+  document.addEventListener("ck:swap", init);
 })();
