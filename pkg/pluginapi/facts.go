@@ -121,6 +121,11 @@ type WorkspaceFacts struct {
 	// FetchedAt is zero for a kind never read yet.
 	FetchedAt map[FactKind]time.Time
 	Problems  map[FactKind]string
+	// Self is every id by which the platform knows this app itself (for
+	// Slack: its bot user, its bot and its app), as the token answered, never
+	// by name. People never lists them, and a save refuses them: the app's
+	// own reactions would start the workflow.
+	Self []string
 }
 
 // FactReader is an optional Plugin extension and the only way the host reads

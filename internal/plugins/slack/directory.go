@@ -31,9 +31,10 @@ func (Plugin) CleanupSetup(ctx context.Context, w pluginapi.Workspace, env plugi
 	}
 	reactions, _ := reactionChoices(ctx, nil, env)
 	out.Reactions = reactions.Choices
+	me := whoAmI(ctx, c, app)
 	members, e := fetchMembers(ctx, c)
 	for _, u := range members {
-		if choice, ok := memberChoice(u); ok {
+		if choice, ok := memberChoice(u, me); ok {
 			out.Members = append(out.Members, choice)
 		}
 	}

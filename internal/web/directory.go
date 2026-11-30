@@ -47,11 +47,14 @@ func (a *App) directory(ctx context.Context, workspaceID string) pluginapi.Works
 	if running == nil {
 		return pluginapi.WorkspaceFacts{}
 	}
-	reader, ok := running.Entry.Plugin.(pluginapi.FactReader)
-	if !ok {
-		return pluginapi.WorkspaceFacts{}
-	}
-	return a.factsFrom(ctx, factSource{ws: running.Entry.Workspace, env: a.factEnv(running.Entry), reader: reader})
+	return a.factsFrom(ctx, factSource{ws: running.Entry.Workspace, env: a.factEnv(running.Entry), reader: factReaderOf(running.Entry)})
+}
+
+// factReaderOf is a saved workspace's FactReader, nil when its plugin keeps
+// no facts. Tests put a fake reader here.
+var factReaderOf = func(entry config.Entry) pluginapi.FactReader {
+	reader, _ := entry.Plugin.(pluginapi.FactReader)
+	return reader
 }
 
 // setupWorkspace is the workspace id a page gives, in place of a saved
@@ -71,6 +74,21 @@ type factSource struct {
 	// version changes when a token of a setup is pasted again; what was kept
 	// for another version is not used.
 	version uint64
+	// pending are a setup's tokens that are kept but not in use: real
+	// tokens whose app lacks permissions. Only the update panel reads them.
+	pending pluginapi.Credentials
+}
+
+// updateEnv is env with the pending tokens added, for the update panel:
+// what an app lacks is read from every token the person pasted.
+func (s factSource) updateEnv() pluginapi.Env {
+	if len(s.pending) == 0 {
+		return s.env
+	}
+	env := s.env
+	env.Credentials = maps.Clone(s.env.Credentials)
+	maps.Copy(env.Credentials, s.pending)
+	return env
 }
 
 // factsWorkspace is the id this setup's facts are kept under. It is not a
@@ -94,6 +112,7 @@ func (a *App) setupSource(z *wizard) (src factSource, ok bool) {
 	src.env = pluginapi.Env{Credentials: maps.Clone(z.Credentials), HTTP: a.opts.HTTP, Facts: a.facts}
 	src.reader, _ = p.(pluginapi.FactReader)
 	src.version = z.CredentialVersion
+	src.pending = maps.Clone(z.Pending)
 	return src, true
 }
 
@@ -106,8 +125,7 @@ func (a *App) factSourceOf(r *http.Request, workspaceID string) (factSource, boo
 		if running == nil {
 			return factSource{}, false
 		}
-		reader, _ := running.Entry.Plugin.(pluginapi.FactReader)
-		return factSource{ws: running.Entry.Workspace, env: a.factEnv(running.Entry), reader: reader}, true
+		return factSource{ws: running.Entry.Workspace, env: a.factEnv(running.Entry), reader: factReaderOf(running.Entry)}, true
 	}
 	id, _ := a.session(r)
 	a.mu.Lock()

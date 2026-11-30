@@ -144,6 +144,7 @@ type identityFact struct {
 	TeamID   string   `json:"team_id,omitempty"`
 	Team     string   `json:"team,omitempty"`
 	UserID   string   `json:"user_id,omitempty"`
+	BotID    string   `json:"bot_id,omitempty"`
 	AppID    string   `json:"app_id,omitempty"`
 	Scopes   []string `json:"scopes,omitempty"`
 	Rejected bool     `json:"rejected,omitempty"`
@@ -430,7 +431,7 @@ func (s snapshot) fetch(ctx context.Context, kind pluginapi.FactKind) (any, erro
 		if e != nil {
 			return nil, errors.New("could not reach Slack to check the connection")
 		}
-		out := identityFact{Team: str(me["team"])}
+		out := identityFact{Team: str(me["team"]), BotID: str(me["bot_id"])}
 		if id(me["team_id"], "team") {
 			out.TeamID = str(me["team_id"])
 		}
@@ -543,6 +544,7 @@ var built sync.Map
 
 type builtList struct {
 	at   time.Time
+	self string
 	list any
 }
 
@@ -554,12 +556,31 @@ func (s snapshot) list(kind pluginapi.FactKind, make func(json.RawMessage) any) 
 		return nil
 	}
 	key := s.listKey(kind)
-	if b, ok := built.Load(key); ok && b.(builtList).at.Equal(rec.FetchedAt) {
+	identity := ""
+	if kind == pluginapi.FactPeople {
+		identity = strings.Join(s.self().ids(), "\x00")
+	}
+	if b, ok := built.Load(key); ok && b.(builtList).at.Equal(rec.FetchedAt) && b.(builtList).self == identity {
 		return b.(builtList).list
 	}
 	list := make(v)
-	built.Store(key, builtList{rec.FetchedAt, list})
+	built.Store(key, builtList{rec.FetchedAt, identity, list})
 	return list
+}
+
+// self answers only from saved identity and workspace settings, never the network.
+func (s snapshot) self() self {
+	var fact identityFact
+	s.load(pluginapi.FactIdentity, &fact)
+	var raw map[string]any
+	_ = json.Unmarshal(s.ws.Settings, &raw)
+	out := self{}
+	for _, v := range []string{fact.UserID, fact.BotID, fact.AppID, str(raw["app_id"])} {
+		if v != "" {
+			out[v] = true
+		}
+	}
+	return out
 }
 
 func (s snapshot) people() []pluginapi.Person {
@@ -567,8 +588,9 @@ func (s snapshot) people() []pluginapi.Person {
 		var members []map[string]any
 		_ = json.Unmarshal(v, &members)
 		out := []pluginapi.Person{}
+		me := s.self()
 		for _, u := range members {
-			if choice, ok := memberChoice(u); ok {
+			if choice, ok := memberChoice(u, me); ok {
 				out = append(out, personOf(choice))
 			}
 		}
@@ -621,7 +643,7 @@ func facts(ctx context.Context, ws pluginapi.Workspace, env pluginapi.Env) plugi
 	// The lists a page shows are waited for once, the first time ever, for
 	// as long as the caller's context allows; everything else, and every
 	// later read, is answered at once.
-	s.awaitFirst(withPriority(ctx, prioUser), listKinds...)
+	s.awaitFirst(withPriority(ctx, prioUser), append([]pluginapi.FactKind{pluginapi.FactIdentity}, listKinds...)...)
 	for _, kind := range pluginapi.FactKinds {
 		if !s.wanted(kind) {
 			continue
@@ -638,6 +660,7 @@ func facts(ctx context.Context, ws pluginapi.Workspace, env pluginapi.Env) plugi
 			}
 		}
 	}
+	out.Self = s.self().ids()
 	out.People = s.people()
 	out.Channels = s.channels()
 	var message string

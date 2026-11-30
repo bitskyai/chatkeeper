@@ -86,6 +86,9 @@ func newWorkflowFixture(t *testing.T, steps bool, configure ...func(*workflowFix
 		f.mu.Unlock()
 		fmt.Fprint(w, `{"ok":true,"channel":"CFIXTURE","ts":"1000000000.000001"}`)
 	}
+	for _, setup := range configure {
+		setup(f)
+	}
 	t.Setenv("SLACK_BOT_TOKEN", "xoxb-synthetic")
 	t.Setenv("SLACK_APP_TOKEN", "xapp-synthetic")
 	t.Setenv("WORKFLOW_DELETE_TOKEN", "xoxb-synthetic")

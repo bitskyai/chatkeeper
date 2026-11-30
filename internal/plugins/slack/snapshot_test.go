@@ -127,3 +127,35 @@ func TestOpenGateAndDefaultPacerChangeNothing(t *testing.T) {
 		}
 	}
 }
+
+// Identity can arrive after the people record and can change independently.
+// Rebuild the filtered list without another users.list request in either case.
+func TestSnapshotPeopleFollowStoredIdentity(t *testing.T) {
+	s := snapshotOf(pluginapi.Workspace{ID: "identity-cache", Settings: pluginapi.Settings(`{"app_id":"AFIXTURE"}`)}, pluginapi.Env{Credentials: pluginapi.Credentials{"bot_token": "xoxb-synthetic"}, Facts: &memFacts{}})
+	put := func(kind pluginapi.FactKind, value any) {
+		t.Helper()
+		data, err := json.Marshal(value)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := s.store.Put(pluginapi.FactRecord{Workspace: s.id, Kind: kind, Version: factsVersion, FetchedAt: time.Now(), Data: seal(kindToken(kind, s.env), data)}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	put(pluginapi.FactPeople, []map[string]any{
+		{"id": "URENAMED", "name": "renamed", "is_bot": true, "profile": map[string]any{"bot_id": "BFIXTURE"}},
+		{"id": "UAPPSELF", "name": "appself", "is_bot": true, "profile": map[string]any{"api_app_id": "AFIXTURE"}},
+		{"id": "UOTHER", "name": "chatkeeper", "is_bot": true},
+	})
+	if got := s.people(); len(got) != 2 {
+		t.Fatalf("before identity: %+v", got)
+	}
+	put(pluginapi.FactIdentity, identityFact{UserID: "UBOT", BotID: "BFIXTURE"})
+	if got := s.people(); len(got) != 1 || got[0].ID != "UOTHER" {
+		t.Fatalf("after identity: %+v", got)
+	}
+	put(pluginapi.FactIdentity, identityFact{UserID: "UOTHER"})
+	if got := s.people(); len(got) != 1 || got[0].ID != "URENAMED" {
+		t.Fatalf("changed identity: %+v", got)
+	}
+}

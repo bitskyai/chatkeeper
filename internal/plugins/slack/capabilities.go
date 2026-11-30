@@ -44,9 +44,6 @@ func liveConnected(env pluginapi.Env) bool {
 	return connected
 }
 
-// planScope is the permission team.billing.info needs.
-const planScope = "team.billing:read"
-
 // asksForPlan reports whether ChatKeeper's app asks Slack for the plan.
 // While it does not, an app that cannot read the plan is not something the
 // person can fix, so nothing is said about it.

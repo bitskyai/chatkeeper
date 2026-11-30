@@ -167,7 +167,7 @@ func TestPagePollsNeverCallSlack(t *testing.T) {
 		}
 		got := callsOf(fake)
 		totals[tabs] = got
-		if len(last.People) != bigMembers-3 || len(last.Channels) != bigChannels || len(last.Emoji) < bigEmoji || last.Plan.State != pluginapi.PlanFree {
+		if len(last.People) != bigMembers || len(last.Channels) != bigChannels || len(last.Emoji) < bigEmoji || last.Plan.State != pluginapi.PlanFree {
 			t.Fatalf("%d tabs: people %d channels %d emoji %d plan %+v", tabs, len(last.People), len(last.Channels), len(last.Emoji), last.Plan)
 		}
 		// Full reads: members 3 calls, emoji 1, channels 2 calls per method.
@@ -214,7 +214,7 @@ func TestNoPageOpenMeansNoListCalls(t *testing.T) {
 	// The view after the quiet time still shows the old lists at once.
 	ended, cancel := context.WithDeadline(context.Background(), time.Unix(0, 0))
 	defer cancel()
-	if facts := (Plugin{}).Facts(ended, ws, env); len(facts.People) != bigMembers-3 || len(facts.Channels) != bigChannels {
+	if facts := (Plugin{}).Facts(ended, ws, env); len(facts.People) != bigMembers || len(facts.Channels) != bigChannels {
 		t.Fatalf("old values not served: %d people, %d channels", len(facts.People), len(facts.Channels))
 	}
 	refreshing.settle()
@@ -241,7 +241,7 @@ func TestColdStartReadsEachKindOnce(t *testing.T) {
 	wg.Wait()
 	refreshing.settle()
 	for i, facts := range results {
-		if len(facts.People) != bigMembers-3 || len(facts.Channels) != bigChannels || len(facts.Emoji) < bigEmoji {
+		if len(facts.People) != bigMembers || len(facts.Channels) != bigChannels || len(facts.Emoji) < bigEmoji {
 			t.Fatalf("load %d: people %d channels %d emoji %d", i, len(facts.People), len(facts.Channels), len(facts.Emoji))
 		}
 	}
@@ -530,7 +530,7 @@ func TestRecordsFollowTheTokenAndSurviveFailures(t *testing.T) {
 	if n := fake.Calls("users.list") - before; n != 1 {
 		t.Fatalf("a failing list was asked for %d times in 25 seconds", n)
 	}
-	if len(facts.People) != bigMembers-3 || facts.Problems[pluginapi.FactPeople] == "" || facts.FetchedAt[pluginapi.FactPeople].IsZero() {
+	if len(facts.People) != bigMembers || facts.Problems[pluginapi.FactPeople] == "" || facts.FetchedAt[pluginapi.FactPeople].IsZero() {
 		t.Fatalf("after a failure: %d people, problem %q", len(facts.People), facts.Problems[pluginapi.FactPeople])
 	}
 	if strings.Contains(facts.Problems[pluginapi.FactPeople], "xoxb-") {
