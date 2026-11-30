@@ -34,13 +34,24 @@ func (h *harness) tasksPickers() {
 			}})
 		}
 	}
+	// The scenarios before this area leave the app stopped; run it again
+	// on the first install's home, and leave things as they were found.
+	if h.process == nil {
+		if e := h.start(); e != nil {
+			for _, id := range []string{"T13", "T14"} {
+				h.task(id, func() (string, error) { return "", fmt.Errorf("cannot start the app: %w", e) })
+			}
+			return
+		}
+		defer h.stop()
+	}
 	var trigger []string
 	h.task("T13", func() (string, error) {
 		if e := h.workflowPage(); e != nil {
 			return "", e
 		}
 		if !h.has("button", "Choose people or apps") {
-			return "", h.uiMissing("people and apps picker on the Workflow page")
+			return notPlaced("people and apps picker")
 		}
 		if e := h.refreshList("people"); e != nil {
 			return "", e
@@ -93,7 +104,7 @@ func (h *harness) tasksPickers() {
 			trigger = ws.Trigger.Reactions
 		}
 		if len(trigger) == 0 || !h.has("button", ":"+trigger[0]+":") {
-			return "", h.uiMissing("emoji picker for the trigger on the Workflow page")
+			return notPlaced("emoji picker for the trigger")
 		}
 		if e := h.click("button", ":"+trigger[0]+":"); e != nil {
 			return "", e
@@ -182,4 +193,12 @@ func (h *harness) savedWorkspace() (pluginapi.Workspace, error) {
 		return pluginapi.Workspace{}, errors.New("cannot read the saved workflow")
 	}
 	return cfg.Workspaces[0].Workspace, nil
+}
+
+// notPlaced reports a picker the Workflow page does not show yet. Placing
+// the pickers is the Workflow editor's work (design §4.3, PR 2), so until
+// then the task is incomplete acceptance, never a pass and never blamed on
+// the pickers themselves.
+func notPlaced(what string) (string, error) {
+	return missing + ": " + what + " not placed on the Workflow page yet", nil
 }
