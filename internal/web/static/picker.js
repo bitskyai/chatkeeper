@@ -405,6 +405,8 @@ document.addEventListener("click", async (event) => {
     const name = root.querySelector("[data-ep-name]");
     const problem = root.querySelector("[data-ep-problem]");
     const ws = root.dataset.workspace || "";
+    // What the field is for ("Waiting emoji: "), kept in its name when the emoji changes.
+    const what = /^([^:]+: )/.exec(button.getAttribute("aria-label") || "")?.[1] || "";
     const fixed = new Set((root.dataset.exclude || "").split(/\s+/).filter(Boolean));
     // An excluded name that is another emoji field's value follows that
     // field when it changes, so the rule "the emoji must differ" stays true.
@@ -424,7 +426,7 @@ document.addEventListener("click", async (event) => {
         input.value = e.name;
         glyph.replaceChildren(face(e));
         name.textContent = e.name;
-        button.setAttribute("aria-label", ":" + e.name + ":, change");
+        button.setAttribute("aria-label", what + ":" + e.name + ":, change");
         problem.hidden = true;
         pick(root, input.name, e.name, e.glyph || ":" + e.name + ":");
       },

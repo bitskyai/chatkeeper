@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"fmt"
 
-	"maps"
 	"net/http"
 
 	"strings"
@@ -56,19 +55,19 @@ func (a *App) simpleTry(w http.ResponseWriter, r *http.Request, csrf string, z *
 		}
 		channels := ws.Channels
 		if ws.AutoChannels {
-			state := pluginapi.SetupState{}
-			for k, v := range z.Data {
-				state[k] = append(json.RawMessage(nil), v...)
-			}
-			env := pluginapi.Env{Credentials: maps.Clone(z.Credentials), HTTP: a.opts.HTTP}
-			res, e := core.Call(r.Context(), 10*time.Second, func(c context.Context) (pluginapi.StepResult, error) {
-				return p.(pluginapi.SimpleSetup).SetupRule(c, state, nil, env)
-			})
-			if e == nil {
-				for _, ch := range res.Choices {
-					if ch.Group == "member" {
-						channels = append(channels, ch.ID)
-					}
+			// This screen polls every few seconds, so it reads the stored
+			// channel list and never asks the platform: asking on each poll
+			// used up the calls that saving and deleting the test thread need.
+			channels = append(channels, memberChannels(a.directory(r.Context(), ws.ID))...)
+			if len(channels) == 0 && r.Method == "POST" && r.URL.Path == "/setup/post-test" {
+				// The person asked for a test thread and no channel is known:
+				// they may have just invited ChatKeeper, so read the list again.
+				if reader := factReaderOf(running.Entry); reader != nil {
+					ctx, cancel := context.WithTimeout(r.Context(), 15*time.Second)
+					_ = reader.Refresh(ctx, ws, a.factEnv(running.Entry), pluginapi.FactChannels)
+					cancel()
+					a.forgetFacts(ws.ID)
+					channels = memberChannels(a.directory(r.Context(), ws.ID))
 				}
 			}
 		}
@@ -122,4 +121,15 @@ func (a *App) simpleTry(w http.ResponseWriter, r *http.Request, csrf string, z *
 		}
 	}
 	a.render(w, pg)
+}
+
+// memberChannels lists the channels ChatKeeper is in, from a workspace's facts.
+func memberChannels(facts pluginapi.WorkspaceFacts) []string {
+	var out []string
+	for _, ch := range facts.Channels {
+		if ch.Group == "member" {
+			out = append(out, ch.ID)
+		}
+	}
+	return out
 }

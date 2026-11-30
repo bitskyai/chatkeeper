@@ -51,8 +51,11 @@ const (
 	statusHeld = "held"
 )
 
-// builtinTick is how often due deletes and retries are checked.
-var builtinTick = 30 * time.Second
+// builtinTick is how often due deletes and retries are checked: how late a
+// deletion may start after its countdown reaches zero. At 30 seconds a
+// thread set to be deleted "after 1 minute" stayed up to half a minute
+// longer whenever no capture of it happened to come in between.
+var builtinTick = 5 * time.Second
 
 // builtinBackoff is the wait before each retry; after the last, a failed
 // step waits for the trigger to be removed and added again.
