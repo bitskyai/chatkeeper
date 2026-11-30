@@ -102,15 +102,97 @@ func (c *Client) cooldown() time.Duration {
 	if !ok {
 		return 0
 	}
-	return time.Until(v.(time.Time))
+	return v.(time.Time).Sub(factsNow())
 }
 func (c *Client) coolUntil(wait time.Duration) {
-	until := time.Now().Add(wait)
+	until := factsNow().Add(wait)
 	key := cooldownKey(c.token)
 	if v, ok := cooldowns.Load(key); ok && v.(time.Time).After(until) {
 		return
 	}
 	cooldowns.Store(key, until)
+}
+
+// slowdowns remembers, per token, which method Slack last slowed down and
+// when each slow-down began, for the line Home shows.
+var slowdowns sync.Map
+
+type slowLog struct {
+	mu     sync.Mutex
+	method string
+	at     []time.Time
+}
+
+// slowWindow and slowOften: more than slowOften slow-downs within
+// slowWindow means the workspace is read too hard, not that Slack hiccuped.
+const (
+	slowWindow = 10 * time.Minute
+	slowOften  = 3
+)
+
+// slowed records one 429 for method.
+func (c *Client) slowed(method string) {
+	v, _ := slowdowns.LoadOrStore(cooldownKey(c.token), &slowLog{})
+	l := v.(*slowLog)
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	now := factsNow()
+	l.method = method
+	keep := l.at[:0]
+	for _, t := range l.at {
+		if now.Sub(t) < slowWindow {
+			keep = append(keep, t)
+		}
+	}
+	l.at = append(keep, now)
+}
+
+// rateOf is the slow-down state of a token: until when Slack asked us to
+// wait and for which method. It is zero when nothing is waiting.
+func rateOf(token string) pluginapi.RateState {
+	if token == "" {
+		return pluginapi.RateState{}
+	}
+	v, ok := cooldowns.Load(cooldownKey(token))
+	if !ok || !v.(time.Time).After(factsNow()) {
+		return pluginapi.RateState{}
+	}
+	out := pluginapi.RateState{Until: v.(time.Time)}
+	if l, ok := slowdowns.Load(cooldownKey(token)); ok {
+		l := l.(*slowLog)
+		l.mu.Lock()
+		out.Method = l.method
+		l.mu.Unlock()
+	}
+	return out
+}
+
+// slowedOften reports whether Slack slowed this token down more than
+// slowOften times within slowWindow.
+func slowedOften(token string) bool {
+	l, ok := slowdowns.Load(cooldownKey(token))
+	if !ok || token == "" {
+		return false
+	}
+	log := l.(*slowLog)
+	log.mu.Lock()
+	defer log.mu.Unlock()
+	n, now := 0, factsNow()
+	for _, t := range log.at {
+		if now.Sub(t) < slowWindow {
+			n++
+		}
+	}
+	return n > slowOften
+}
+
+type noWaitKey struct{}
+
+// withoutWaiting marks calls that give up at once while Slack asks us to
+// wait, instead of sleeping through it: the snapshot's refreshes, which
+// keep the last good value and try again later.
+func withoutWaiting(ctx context.Context) context.Context {
+	return context.WithValue(ctx, noWaitKey{}, true)
 }
 
 // waitCooldown sleeps through an active cooldown when the context allows it,
@@ -119,6 +201,9 @@ func (c *Client) waitCooldown(ctx context.Context) error {
 	wait := c.cooldown()
 	if wait <= 0 {
 		return nil
+	}
+	if ctx.Value(noWaitKey{}) != nil {
+		return errRateLimited
 	}
 	if deadline, ok := ctx.Deadline(); ok && time.Until(deadline)-time.Second < wait {
 		return errRateLimited
@@ -190,6 +275,7 @@ func (c *Client) get(ctx context.Context, method, rawURL, token string, limit in
 				}
 			}
 			c.coolUntil(wait)
+			c.slowed(gated)
 			gate.Observe(gated, wait)
 			logger := c.log
 			if logger == nil {
@@ -319,12 +405,30 @@ func (c *Client) callRaw(ctx context.Context, method string, params url.Values, 
 	var api apiError
 	if errors.As(e, &api) {
 		api.method = method
+		if rejectedCodes[api.code] {
+			tokenRefused(c.token)
+		}
 		return nil, api
 	}
 	if e != nil {
 		return nil, fmt.Errorf("%s: %w", method, e)
 	}
 	return doc, nil
+}
+
+// billingPlan asks team.billing.info for the workspace's plan. It is not
+// one of the archive's read methods: a token whose app does not ask for the
+// plan gets Slack's refusal, which the caller reads as "plan unknown".
+func (c *Client) billingPlan(ctx context.Context) (string, error) {
+	b, e := c.get(ctx, "GET", "https://slack.com/api/team.billing.info", c.token, maxJSON, false)
+	if e != nil {
+		return "", e
+	}
+	doc, e := parse(b)
+	if e != nil {
+		return "", e
+	}
+	return str(doc["plan"]), nil
 }
 func (c *Client) Download(ctx context.Context, rawURL string) ([]byte, error) {
 	return c.get(ctx, "GET", rawURL, c.token, maxFile, true)

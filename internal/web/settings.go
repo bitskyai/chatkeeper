@@ -2,6 +2,9 @@ package web
 
 import (
 	"encoding/json"
+	"github.com/bitskyai/chatkeeper/pkg/pluginapi"
+	"net/url"
+	"sort"
 
 	"github.com/bitskyai/chatkeeper/internal/config"
 
@@ -40,8 +43,20 @@ func (a *App) settings(w http.ResponseWriter, r *http.Request, csrf string) {
 		a.upgrade(w, r, csrf)
 		return
 	}
+	if r.URL.Path == "/settings/password" && a.opts.Mode == "desktop" {
+		http.NotFound(w, r)
+		return
+	}
+	if r.URL.Path == "/settings/folder/open" {
+		a.openSettingsFolder(w, r)
+		return
+	}
+	if r.URL.Path == "/settings/folder/create" {
+		a.createFolder(w, r)
+		return
+	}
 	if r.Method == "GET" {
-		a.dashboard(w, r, csrf, true)
+		a.settingsPage(w, r, csrf)
 		return
 	}
 	if r.Method != "POST" {
@@ -141,4 +156,74 @@ func (a *App) settings(w http.ResponseWriter, r *http.Request, csrf string) {
 		return
 	}
 	http.Redirect(w, r, "/settings/", http.StatusSeeOther)
+}
+
+// Settings owns its view rather than asking Home to read credential schemas.
+type settingsWorkspace struct {
+	ID, Platform, Storage, Connection, ConnectURL string
+	Paused, Managed, Native                       bool
+	Capabilities                                  []pluginapi.Capability
+	Update                                        pluginapi.AppUpdate
+}
+type settingsView struct {
+	page
+	Workspaces []settingsWorkspace
+	Server     bool
+	Browser    *folderBrowser
+}
+
+func (a *App) settingsPage(w http.ResponseWriter, r *http.Request, csrf string) {
+	pg := settingsView{page: page{Title: "Settings", Kind: "settings", CSRF: csrf, ConfigPath: a.opts.Config, Managed: !config.Writable(a.opts.Config)}, Server: a.opts.Mode == "server"}
+	pg.SignOut = a.showSignOut(pg.page)
+	for _, running := range a.Manager.List() {
+		ws := running.Entry.Workspace
+		facts := a.directory(r.Context(), ws.ID)
+		connection := running.Runtime.Health().State
+		if running.Paused {
+			connection = "Paused"
+		} else if running.Suspended {
+			connection = "Paused while another task finishes"
+		}
+		if facts.Plan.Name != "" {
+			connection += " · " + facts.Plan.Name
+		}
+		row := settingsWorkspace{ID: ws.ID, Platform: running.Entry.Plugin.Manifest().Name, Storage: ws.Storage, Connection: connection, ConnectURL: "/settings/connect?" + url.Values{"workspace": {ws.ID}}.Encode(), Paused: running.Paused, Managed: pg.Managed, Native: a.opts.Mode == "desktop" && nativeFolderDialog != nil, Capabilities: facts.Capabilities}
+		if updater, ok := running.Entry.Plugin.(pluginapi.AppUpdater); ok {
+			row.Update = updater.AppUpdate(r.Context(), ws, a.factEnv(running.Entry), []string{"plan"})
+		}
+		pg.Workspaces = append(pg.Workspaces, row)
+	}
+	sort.Slice(pg.Workspaces, func(i, j int) bool { return pg.Workspaces[i].ID < pg.Workspaces[j].ID })
+	for _, p := range pluginapi.Plugins() {
+		if len(p.SetupFlow()) > 0 {
+			pg.Cards = append(pg.Cards, card{Name: p.Manifest().Name, Ready: true})
+		}
+	}
+	if r.FormValue("folder") == "1" {
+		pg.Browser = a.folderBrowser(r)
+	}
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	_ = adminPages.ExecuteTemplate(w, "admin", pg)
+}
+
+func (a *App) openSettingsFolder(w http.ResponseWriter, r *http.Request) {
+	if a.opts.Mode != "desktop" || nativeFolderOpen == nil {
+		http.NotFound(w, r)
+		return
+	}
+	if r.Method != "POST" {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	for _, running := range a.Manager.List() {
+		if running.Entry.Workspace.ID == r.FormValue("workspace") {
+			if e := nativeFolderOpen(r.Context(), running.Entry.Workspace.Storage); e != nil {
+				http.Error(w, "The folder could not be opened. You can find it at the path shown in Settings.", 400)
+				return
+			}
+			http.Redirect(w, r, "/settings/", http.StatusSeeOther)
+			return
+		}
+	}
+	http.NotFound(w, r)
 }

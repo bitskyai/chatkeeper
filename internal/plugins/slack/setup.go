@@ -14,27 +14,25 @@ import (
 	"strings"
 )
 
-const createBody = `Create the ChatKeeper app in Slack, then paste its two tokens here.
-In Slack: pick your workspace → Next → Create → Install to Workspace → Allow.`
+const createBody = `Create the ChatKeeper app in Slack, then paste the tokens Slack gives you.`
 
 // createTrouble is shown collapsed under "Having trouble?" on the connect screen.
-const createTrouble = `Where are the tokens? In Slack, open OAuth & Permissions and copy the Bot User OAuth Token and the User OAuth Token. Paste them together or one at a time, in any order. Without the User OAuth Token ChatKeeper saves threads but can't delete them.
+const createTrouble = `Where are the tokens? In Slack, open OAuth & Permissions. Under OAuth Tokens, click Copy next to each token and paste it here, in any field and in any order.
 Slack shows Request to install? Your workspace needs an admin to approve new apps. This page keeps your place; come back when it is approved.
-Slack shows a different screen? Choose Paste a manifest, Continue, switch to YAML and paste the app manifest below.`
+Slack shows a different screen? Choose From a manifest, pick your workspace, switch to YAML and paste the text below.`
 
 // Slack has no API that creates app-level tokens (apps.manifest.create returns
 // only the app id and OAuth credentials), so this step guides the user through
 // the one manual page and then verifies the result. Backticked values that match
 // a Copy entry render inline with a copy button.
-const appTokenBody = `Optional, recommended: with an app-level token ChatKeeper archives a thread the moment someone reacts, on any message; without it ChatKeeper polls every two minutes and only sees reactions on the first message of a thread.
+const appTokenBody = `Optional, recommended: with an App-Level Token ChatKeeper saves a thread the moment someone reacts, on any message. Without it ChatKeeper checks every two minutes and only sees reactions on the first message of a thread.
 
-Slack has no API that creates this token, so it takes one minute by hand:
+Slack has no way to make this token for you, so it takes one minute by hand:
 1. Click Open Basic Information below, scroll down to App-Level Tokens and click Generate Token and Scopes.
 2. Token Name: ` + "`chatkeeper`" + `
-3. Click Add Scope and choose ` + "`connections:write`" + ` (the only scope it needs).
+3. Click Add Scope and choose ` + "`connections:write`" + ` (the only one it needs).
 4. Click Generate, then Copy the token (it starts with xapp-) and click Done.
-5. Click Open Socket Mode below and make sure Enable Socket Mode is switched on.
-6. Paste the token below and save it (Test connection checks it first).`
+5. Paste it below. It is checked as soon as you paste.`
 
 const appTokenUpgrade = "Make it instant"
 
@@ -48,11 +46,11 @@ const appTokenFix = "Paste app token"
 func (Plugin) SetupFlow() []pluginapi.SetupStep {
 	return []pluginapi.SetupStep{
 		{ID: "connect", Title: "Connect Slack", Kind: "form", Body: createBody, Trouble: createTrouble,
-			Links:           []pluginapi.Link{{Label: "Create ChatKeeper in Slack", URL: CreateAppURL(), Help: HelpCreateApp}},
+			Links:           []pluginapi.Link{{Label: "Create Slack app", URL: CreateAppURL(), Help: HelpCreateApp}},
 			Copy:            []pluginapi.CopyText{{Label: "App manifest (YAML)", Value: AppManifest}},
-			Help:            []string{HelpInstallApp, HelpCopyBotToken, HelpCopyUserToken, HelpBotScopes},
-			CredentialSlots: []pluginapi.CredentialSlot{{Key: "bot_token", Label: "ChatKeeper's token", Prefix: "xoxb-", Required: true}, {Key: "cleanup_token", Label: "Your token", Prefix: "xoxp-"}, {Key: "app_token", Label: "Instant mode · optional, add later", Prefix: "xapp-"}},
-			Schema:          json.RawMessage(`{"type":"object","properties":{"bot_token":{"type":"string","title":"ChatKeeper's token","x-secret":true},"cleanup_token":{"type":"string","title":"Your token","x-secret":true}},"required":["bot_token"]}`),
+			Help:            []string{slotHelp("cleanup_token"), slotHelp("bot_token"), slotHelp("app_token")},
+			CredentialSlots: connectSlots(),
+			Schema:          json.RawMessage(`{"type":"object","properties":{"bot_token":{"type":"string","title":"Bot User OAuth Token","x-secret":true},"cleanup_token":{"type":"string","title":"User OAuth Token","x-secret":true}},"required":["bot_token"]}`),
 			Run:             validateConnect, Test: validateConnect},
 		{ID: "app_token", Deferred: true, Title: "Add the app-level token", Kind: "form", Body: appTokenBody, Copy: []pluginapi.CopyText{{Label: "Token Name", Value: AppTokenName}, {Label: "Scope", Value: AppTokenScope}}, Schema: json.RawMessage(`{"type":"object","properties":{"app_token":{"type":"string","title":"App-Level Token (xapp-)","x-secret":true,"x-help":"app_token"}}}`), Help: []string{HelpAppToken, HelpSocketMode}, Prepare: appTokenLinks, Run: validateApp, Test: validateApp, Skip: "Continue with polling only", SkipNote: "Polling only: ChatKeeper checks for reactions on the first message of each thread every two minutes; reactions on replies need live events. Use Make it instant on the dashboard to add an app-level token later.", Upgrade: appTokenUpgrade, UpgradeNeed: appTokenNeed, UpgradeFix: appTokenFix},
 		{ID: "channels", Title: "Choose channels", Kind: "choose", Body: "Choose All invited channels, or a channel below. Private channels appear after inviting the bot. If a channel says invite the bot, open that channel and type /invite @ChatKeeper, then refresh this page.", Schema: json.RawMessage(`{"type":"object","properties":{"channels":{"type":"array","title":"Channels","items":{"type":"string"},"x-widget":"channel-picker","x-help":"invite_bot"}}}`), Help: []string{HelpInviteBot}, Run: setupChannels, Prepare: func(ctx context.Context, st pluginapi.SetupState, env pluginapi.Env) (pluginapi.StepResult, error) {
@@ -88,43 +86,75 @@ func authTest(ctx context.Context, c *Client, token string) (map[string]any, map
 	return doc, granted, nil
 }
 
-// validateBot is both the Test connection action and the Continue check.
-func validateBot(ctx context.Context, _ pluginapi.SetupState, _ json.RawMessage, env pluginapi.Env) (pluginapi.StepResult, error) {
+// botInfo is what the bot token says about itself. fail is "" when Slack
+// accepted it: "format", "refused" (with Slack's code), "network" or
+// "identity" otherwise. missing lists required scopes it was not granted.
+type botInfo struct {
+	team, teamID, user, userID, appID string
+	granted                           map[string]bool
+	missing                           []string
+	fail, code                        string
+}
+
+// inspectBot asks Slack who the bot token is: auth.test, then bots.info for
+// the app. It remembers what it learned for the update panel.
+func inspectBot(ctx context.Context, env pluginapi.Env) botInfo {
 	token := env.Credentials["bot_token"]
 	if !validToken(token, "xoxb-") {
-		return pluginapi.StepResult{FieldErrors: map[string]string{"bot_token": "Paste the Bot User OAuth Token starting with xoxb-"}}, nil
+		return botInfo{fail: "format"}
 	}
 	c := NewClient(token, env.HTTP)
 	doc, granted, e := authTest(ctx, c, token)
 	if e != nil {
 		var api apiError
 		if errors.As(e, &api) {
-			return pluginapi.StepResult{Messages: []string{"Bot token is invalid (" + api.code + "). Copy the Bot User OAuth Token from Install App or OAuth & Permissions."}, Checks: []pluginapi.Check{{Label: "Bot token", Detail: "rejected by Slack: " + api.code}}}, nil
+			forgetScopes(token)
+			return botInfo{fail: "refused", code: api.code}
 		}
-		return pluginapi.StepResult{Messages: []string{"Could not connect to Slack. Check your network and try again."}, Checks: []pluginapi.Check{{Label: "Slack API", Detail: "unreachable"}}}, nil
+		return botInfo{fail: "network"}
 	}
 	if !id(doc["team_id"], "team") || !id(doc["user_id"], "user") {
-		return pluginapi.StepResult{Messages: []string{"Bot token is invalid. Copy the Bot User OAuth Token from Install App or OAuth & Permissions."}}, nil
+		return botInfo{fail: "identity"}
 	}
-	checks := []pluginapi.Check{
-		{Label: "Workspace", Detail: strings.TrimSpace(str(doc["team"]) + " (" + str(doc["team_id"]) + ")"), OK: true},
-		{Label: "Bot user", Detail: strings.TrimSpace("@" + str(doc["user"]) + " (" + str(doc["user_id"]) + ")"), OK: true},
-	}
-	appID := ""
+	b := botInfo{team: str(doc["team"]), teamID: str(doc["team_id"]), user: str(doc["user"]), userID: str(doc["user_id"]), granted: granted}
 	if bot := str(doc["bot_id"]); bot != "" {
 		if info, e := c.Call(ctx, "bots.info", url.Values{"bot": {bot}}); e == nil {
-			if b, ok := info["bot"].(map[string]any); ok && appPattern.MatchString(str(b["app_id"])) {
-				appID = str(b["app_id"])
-				checks = append(checks, pluginapi.Check{Label: "Slack app", Detail: appID, OK: true})
+			if v, ok := info["bot"].(map[string]any); ok && appPattern.MatchString(str(v["app_id"])) {
+				b.appID = str(v["app_id"])
 			}
 		}
 	}
-	missing := []string{}
 	for _, s := range requiredScopes {
 		if !granted[s] {
-			missing = append(missing, s)
+			b.missing = append(b.missing, s)
 		}
-		checks = append(checks, pluginapi.Check{Label: "Scope " + s, Detail: grantedText(granted[s]), OK: granted[s]})
+	}
+	rememberScopes(token, tokenFacts{scopes: granted, team: b.teamID, app: b.appID})
+	return b
+}
+
+// validateBot is both the Test connection action and the Continue check.
+func validateBot(ctx context.Context, _ pluginapi.SetupState, _ json.RawMessage, env pluginapi.Env) (pluginapi.StepResult, error) {
+	b := inspectBot(ctx, env)
+	switch b.fail {
+	case "format":
+		return pluginapi.StepResult{FieldErrors: map[string]string{"bot_token": "Paste the Bot User OAuth Token starting with xoxb-"}}, nil
+	case "refused":
+		return pluginapi.StepResult{Messages: []string{"Bot token is invalid (" + b.code + "). Copy the Bot User OAuth Token from Install App or OAuth & Permissions."}, Checks: []pluginapi.Check{{Label: "Bot token", Detail: "rejected by Slack: " + b.code}}}, nil
+	case "network":
+		return pluginapi.StepResult{Messages: []string{"Could not connect to Slack. Check your network and try again."}, Checks: []pluginapi.Check{{Label: "Slack API", Detail: "unreachable"}}}, nil
+	case "identity":
+		return pluginapi.StepResult{Messages: []string{"Bot token is invalid. Copy the Bot User OAuth Token from Install App or OAuth & Permissions."}}, nil
+	}
+	checks := []pluginapi.Check{
+		{Label: "Workspace", Detail: strings.TrimSpace(b.team + " (" + b.teamID + ")"), OK: true},
+		{Label: "Bot user", Detail: strings.TrimSpace("@" + b.user + " (" + b.userID + ")"), OK: true},
+	}
+	if b.appID != "" {
+		checks = append(checks, pluginapi.Check{Label: "Slack app", Detail: b.appID, OK: true})
+	}
+	for _, s := range requiredScopes {
+		checks = append(checks, pluginapi.Check{Label: "Scope " + s, Detail: grantedText(b.granted[s]), OK: b.granted[s]})
 	}
 	optional := []string{}
 	for s := range optionalScopes {
@@ -132,19 +162,18 @@ func validateBot(ctx context.Context, _ pluginapi.SetupState, _ json.RawMessage,
 	}
 	sort.Strings(optional)
 	for _, s := range optional {
-		detail := grantedText(granted[s]) + " (optional: " + optionalScopes[s] + ")"
-		checks = append(checks, pluginapi.Check{Label: "Scope " + s, Detail: detail, OK: granted[s], Optional: true})
+		detail := grantedText(b.granted[s]) + " (optional: " + optionalScopes[s] + ")"
+		checks = append(checks, pluginapi.Check{Label: "Scope " + s, Detail: detail, OK: b.granted[s], Optional: true})
 	}
-	if len(missing) > 0 {
-		return pluginapi.StepResult{Checks: checks, Messages: []string{"Missing scopes: " + strings.Join(missing, ", ") + ". Add these bot permissions in OAuth & Permissions, then reinstall the app."}}, nil
+	if len(b.missing) > 0 {
+		return pluginapi.StepResult{Checks: checks, Messages: []string{"Missing scopes: " + strings.Join(b.missing, ", ") + ". Add these bot permissions in OAuth & Permissions, then reinstall the app."}}, nil
 	}
-	data := map[string]any{"team_id": doc["team_id"], "team_name": doc["team"]}
-	if appID != "" {
-		data["app_id"] = appID
+	data := map[string]any{"team_id": b.teamID, "team_name": b.team}
+	if b.appID != "" {
+		data["app_id"] = b.appID
 	}
-	b, _ := json.Marshal(data)
-	msg := "✓ ChatKeeper's token · " + str(doc["team"])
-	return pluginapi.StepResult{OK: true, Data: b, Checks: checks, Messages: []string{msg}}, nil
+	raw, _ := json.Marshal(data)
+	return pluginapi.StepResult{OK: true, Data: raw, Checks: checks, Messages: []string{"✓ Bot User OAuth Token · " + botIdentity(b)}}, nil
 }
 
 func grantedText(ok bool) string {

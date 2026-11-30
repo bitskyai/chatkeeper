@@ -62,8 +62,32 @@ func testCleanupCredential(ctx context.Context, w pluginapi.Workspace, env plugi
 	return err
 }
 
-// DeleteAccess reuses the deletion credential checks without enabling deletion.
+// DeleteAccess says what the User OAuth Token may delete, without enabling
+// deletion. For the saved token and with a fact store (the dashboard) it
+// answers from the snapshot and never calls Slack itself; the first answer
+// waits for the first read. Otherwise it checks now.
 func (Plugin) DeleteAccess(ctx context.Context, w pluginapi.Workspace, env pluginapi.Env, token string) pluginapi.DeleteAccess {
+	if token == "" || env.Facts == nil || w.ID == "" || token != env.Credentials["cleanup_token"] {
+		return liveDeleteAccess(ctx, w, env, token)
+	}
+	s := snapshotOf(w, env)
+	if !s.usable() || !s.wanted(pluginapi.FactAdmin) {
+		return liveDeleteAccess(ctx, w, env, token)
+	}
+	s.awaitFirst(ctx, pluginapi.FactAdmin, pluginapi.FactHealth)
+	var health healthFact
+	if s.load(pluginapi.FactHealth, &health); health.UserRejected {
+		return pluginapi.DeleteAccess{Level: "none", Note: "Your token could not be verified.", Fix: "Reinstall the app in this workspace and copy a fresh User OAuth Token."}
+	}
+	var fact adminFact
+	if !s.load(pluginapi.FactAdmin, &fact) {
+		return pluginapi.DeleteAccess{}
+	}
+	return pluginapi.DeleteAccess{Level: fact.Level, Name: fact.Name, Who: pluginapi.Identity{TeamID: fact.TeamID, UserID: fact.UserID}, Note: fact.Note, Fix: fact.Fix}
+}
+
+// liveDeleteAccess asks Slack now.
+func liveDeleteAccess(ctx context.Context, w pluginapi.Workspace, env pluginapi.Env, token string) pluginapi.DeleteAccess {
 	if token == "" {
 		return pluginapi.DeleteAccess{Level: "none", Note: "ChatKeeper can save threads but can't delete them.", Fix: "Paste your User OAuth Token from OAuth & Permissions."}
 	}
@@ -95,7 +119,7 @@ func inspectCleanupCredential(ctx context.Context, w pluginapi.Workspace, env pl
 	me, scopes, e := authTest(ctx, c, token)
 	if e != nil {
 		var api apiError
-		if errors.As(e, &api) {
+		if errors.As(e, &api) && rejectedCodes[api.code] {
 			return pluginapi.DeleteAccess{}, fmt.Errorf("slack rejected the credential (%s). Reinstall the app in this workspace and copy a fresh OAuth token", api.code)
 		}
 		return pluginapi.DeleteAccess{}, errors.New("cannot reach Slack to test the credential. Check your connection and retry")
@@ -121,6 +145,10 @@ func inspectCleanupCredential(ctx context.Context, w pluginapi.Workspace, env pl
 	}
 	doc, e := c.Call(ctx, "users.info", url.Values{"user": {str(me["user_id"])}})
 	if e != nil {
+		var api apiError
+		if !errors.As(e, &api) || api.code == "internal_error" || api.code == "fatal_error" || api.code == "service_unavailable" || api.code == "request_timeout" || api.code == "ratelimited" {
+			return pluginapi.DeleteAccess{}, errors.New("cannot reach Slack to verify the credential owner. Try again shortly")
+		}
 		return pluginapi.DeleteAccess{}, errors.New("cannot verify credential owner. Add users:read, reinstall, and retry")
 	}
 	u, _ := doc["user"].(map[string]any)

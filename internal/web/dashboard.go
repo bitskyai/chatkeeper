@@ -58,16 +58,17 @@ func (a *App) dashboard(w http.ResponseWriter, r *http.Request, csrf string, set
 			}
 			continue
 		}
+		// Home reads only what is stored here: the probe and the facts ask
+		// the plugin's snapshot, never the platform, and nothing waits.
 		probe := a.probe(running)
-		dir := a.cachedDirectory(r.Context(), running.Entry, -1)
-		if dir.at.IsZero() {
-			// Names for the sentence: fetched once, in the background.
-			entry := running.Entry
-			go a.cachedDirectory(a.ctx, entry, directoryAge)
+		var facts pluginapi.WorkspaceFacts
+		if reader, ok := running.Entry.Plugin.(pluginapi.FactReader); ok {
+			facts = a.factsNow(r.Context(), factSource{ws: ws, env: a.factEnv(running.Entry), reader: reader})
 		}
+		dir := a.cachedDirectory(r.Context(), running.Entry, -1)
 		wr.Sentence = a.sentence(running, dir, probe.access)
-		wr.Problems = a.problems(running, probe, csrf)
-		wr.Status = a.status(running, probe, wr.Problems)
+		wr.Problems = a.problems(running, probe, csrf, facts.Capabilities)
+		wr.Status = a.status(running, probe, wr.Problems, facts)
 		wr.Recent = a.recentRows(r.Context(), running, 10)
 		wr.RulesURL = "/workflow?" + url.Values{"workspace": {ws.ID}}.Encode()
 		pg.Workspaces = append(pg.Workspaces, wr)

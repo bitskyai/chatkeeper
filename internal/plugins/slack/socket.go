@@ -53,6 +53,9 @@ func (s *Session) listen(ctx context.Context, sink pluginapi.EventSink) error {
 	}
 	defer conn.CloseNow()
 	s.live.set(true, "")
+	key := runtimeKey(s.client.token, s.appToken)
+	liveConnections.Store(key, s)
+	defer liveConnections.CompareAndDelete(key, s)
 	defer s.live.set(false, "The Socket Mode connection closed; reconnecting.")
 	conn.SetReadLimit(maxJSON)
 	sink(pluginapi.Event{Kind: "backfill"})
@@ -97,6 +100,7 @@ func (s *Session) listen(ctx context.Context, sink pluginapi.EventSink) error {
 			continue
 		}
 		if str(payload.Event["type"]) == "function_executed" {
+			executedSteps.Store(key, true)
 			s.spawnStep(ctx, payload.Event)
 			continue
 		}

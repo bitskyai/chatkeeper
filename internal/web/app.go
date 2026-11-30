@@ -98,12 +98,15 @@ type wizard struct {
 	Data              pluginapi.SetupState
 	Inputs            map[string]json.RawMessage
 	Credentials       pluginapi.Credentials
-	References        map[string]string
-	Workspace         string
-	Messages          []string
-	Checks            []pluginapi.Check
-	Report            *core.CheckReport
-	Started           time.Time
+	// Pending holds real tokens whose app lacks permissions: kept so the
+	// update panel can list what is missing, never used or saved.
+	Pending    pluginapi.Credentials
+	References map[string]string
+	Workspace  string
+	Messages   []string
+	Checks     []pluginapi.Check
+	Report     *core.CheckReport
+	Started    time.Time
 }
 type field struct {
 	Name, Title, Type, Value, Description, Widget string
@@ -477,11 +480,6 @@ var pageAPI = map[string]func(*App, http.ResponseWriter, *http.Request){
 	"/api/desktop/pick-folder": (*App).pickFolder,
 	"/api/facts/refresh":       (*App).factsRefresh,
 	"/api/app-update/check":    (*App).appUpdateCheck,
-}
-
-// notBuilt answers an endpoint whose route exists before its handler does.
-func notBuilt(w http.ResponseWriter) {
-	jsonReply(w, http.StatusNotImplemented, map[string]string{"error": "not available yet"})
 }
 
 // factsRefresh is POST /api/facts/refresh?workspace=&kind=: a person asked

@@ -72,7 +72,7 @@ func (h *harness) paste(label, value string) error {
 	h.current.Pastes++
 	ctx, cancel := context.WithTimeout(h.ctx, 3*time.Second)
 	defer cancel()
-	if e = chromedp.Do(ctx, chromedp.Poll[chromedp.Void](fmt.Sprintf(`(()=>{const s=[...document.querySelectorAll('[aria-live]')].map(e=>e.innerText).join(' ' );return s.includes(%q)&&!s.includes('Checking ')&&!/could not|pending|invalid|failed/i.test(s)})()`, map[bool]string{true: "✓ Your token", false: "✓ ChatKeeper's token"}[strings.HasPrefix(value, "xoxp-")]))); e != nil {
+	if e = chromedp.Do(ctx, chromedp.Poll[chromedp.Void](fmt.Sprintf(`(()=>{const s=[...document.querySelectorAll('[aria-live]')].map(e=>e.innerText).join(' ' );return s.includes(%q)&&!s.includes('Checking ')&&!/could not|pending|invalid|failed/i.test(s)})()`, map[bool]string{true: "✓ You", false: "✓ ChatKeeper"}[strings.HasPrefix(value, "xoxp-")]))); e != nil {
 		return errors.New("token feedback did not arrive within 3 seconds")
 	}
 	return h.snapshot("paste")

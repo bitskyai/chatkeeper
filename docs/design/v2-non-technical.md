@@ -795,7 +795,7 @@ All PRs: `go test ./...`, `internal/architecture` green (no platform word outsid
 | G3 | 5 | `app-settings/<team>/<app>/{oauth, app-manifest, install-on-team}` open the right pages. | That link opens the generic app list and the words name the page to click. |
 | G4 | 3 | A reaction added by a bot arrives with the bot's user id. | The Apps & bots tab is not shipped; #91 is answered with the reason. |
 | G5 | 9 | Paid workspace: update panel → Save Changes → Reinstall → the ChatKeeper steps appear in Workflow Builder → first `function_executed` arrives → card says Ready. Also recorded: whether Slack demanded a reinstall, whether the token strings changed, and what a Free workspace does with the steps manifest. | The card's wording and the docs follow what was seen; if no event arrives the card stays "Almost ready" and the release is not tagged with T21 failing. |
-| G6 | 8 | The Mac folder dialog comes to the front; cancel; a path with spaces and non-ASCII. | The `chatkeeper://pick-folder` fallback in 1.3. |
+| G6 | 8 | foreground: verified in the owner's Mac test of the next release candidate; cancel and spaces/non-ASCII paths: unit tested. | The `chatkeeper://pick-folder` fallback in 1.3. |
 
 - **Existing installs and the new scope:** they see plan "unknown" until they finish the update panel (add the line, save, reinstall, and re-paste tokens if Slack issues new ones). Nothing is blocked meanwhile.
 - **Parallel UI drift:** wording is fixed by this file; PR 9 does a single pass over all pages against section 2.

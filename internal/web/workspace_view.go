@@ -13,9 +13,10 @@ import (
 	"github.com/bitskyai/chatkeeper/pkg/pluginapi"
 )
 
-// Logs lists recent runs with each step's technical state, one row per
-// triggered thread, and the raw event stream under a collapsed technical
-// log. The dashboard's sentence rows are in recent.go.
+// Shared views of a workspace's history: relative times, readable thread
+// and channel labels, the technical run table and the Check now report.
+// Activity's plain-language feed is built in logs.go; the dashboard's
+// sentence rows are in recent.go.
 
 // runChip is one step's status in a recent run: done, waiting, skipped or
 // failed, with the reason shown as a tooltip.
@@ -40,21 +41,52 @@ type runRow struct {
 // a tooltip and a machine-readable datetime for the browser to localize.
 type when struct {
 	Ago, Local, ISO string
+	// Clock is the local time of day ("3:02 PM"), for rows already
+	// grouped under a day.
+	Clock string
 }
 
 func (w when) IsZero() bool { return w.ISO == "" }
 
-// activityRow is one technical-log entry.
+// activityRow is one entry of a workspace's history. A technical-log entry
+// (Tech) has a Kind badge and the runtime's own Text. Activity's feed
+// (logs.go) uses the other fields: a day heading (Kind "day"), a thread run
+// with its steps as plain lines, or a system event in words.
 type activityRow struct {
 	When       when
 	Kind, Text string
+	Tech       bool
+	// Thread runs: the first words of the thread, its channel, the saved
+	// copy, one chip per step and at most six plain lines.
+	Title, Channel, URL string
+	Chips               []recentChip
+	Lines               []activityLine
+	// Problem rows need a person: Why says the cause in words and Fix
+	// offers the one way to fix it.
+	Problem bool
+	Why     string
+	Fix     []fixAction
+	// Check offers Check now as the fix (a capture or connection error).
+	Check bool
+	// Icon marks a system event: ● connected, ⚠ trouble, ✓ check finished.
+	Icon string
+	// Open shows the thread's lines without a click.
+	Open bool
+}
+
+// activityLine is one plain step of a thread run: "Saved 5 messages".
+type activityLine struct {
+	When when
+	Text string
+	// Tip is a tooltip with safe detail, such as a due time.
+	Tip string
 }
 
 func at(t, now time.Time) when {
 	if t.IsZero() {
 		return when{}
 	}
-	return when{Ago: ago(t, now), Local: t.Local().Format("Mon 2 Jan 2006, 15:04:05 MST"), ISO: t.UTC().Format(time.RFC3339)}
+	return when{Ago: ago(t, now), Local: t.Local().Format("Mon 2 Jan 2006, 15:04:05 MST"), ISO: t.UTC().Format(time.RFC3339), Clock: t.Local().Format("3:04 PM")}
 }
 
 // ago renders t relative to now for people: "just now", "2 min ago",
@@ -129,24 +161,34 @@ type labelCache struct {
 type cachedLabel struct {
 	text string
 	at   time.Time
+	// messages and files are what the saved copy holds; zero when it
+	// could not be read.
+	messages, files int
 }
 
 const labelTTL = 5 * time.Minute
 
 // rootTitle is the first ~60 characters of the thread's first message.
 func (a *App) rootTitle(ctx context.Context, running *app.Running, k pluginapi.Key) string {
+	return a.rootInfo(ctx, running, k).text
+}
+
+// rootInfo reads the saved copy once per labelTTL: its title and how many
+// messages and files it holds.
+func (a *App) rootInfo(ctx context.Context, running *app.Running, k pluginapi.Key) cachedLabel {
 	key := running.Entry.Workspace.ID + "\x00" + k.Channel + "\x00" + k.RootTS
 	a.labels.mu.Lock()
 	if c, ok := a.labels.m[key]; ok && time.Since(c.at) < labelTTL {
 		a.labels.mu.Unlock()
-		return c.text
+		return c
 	}
 	a.labels.mu.Unlock()
-	title := ""
+	info := cachedLabel{at: time.Now()}
 	if running.Store != nil {
 		if snap, e := running.Store.Read(ctx, k); e == nil && snap != nil && len(snap.Messages) > 0 {
+			info.messages, info.files = len(snap.Messages), len(snap.Manifest.Files)
 			if text, e := running.Entry.Plugin.Content().Text(ctx, snap.Messages[0], snap.Users); e == nil {
-				title = shortTitle(export.Title(text), 60)
+				info.text = shortTitle(export.Title(text), 60)
 			}
 		}
 	}
@@ -154,9 +196,9 @@ func (a *App) rootTitle(ctx context.Context, running *app.Running, k pluginapi.K
 	if a.labels.m == nil || len(a.labels.m) > 2000 {
 		a.labels.m = map[string]cachedLabel{}
 	}
-	a.labels.m[key] = cachedLabel{text: title, at: time.Now()}
+	a.labels.m[key] = info
 	a.labels.mu.Unlock()
-	return title
+	return info
 }
 
 func shortTitle(s string, n int) string {
@@ -259,7 +301,7 @@ func (a *App) recentRuns(ctx context.Context, running *app.Running, limit int) [
 				row.CanDeleteNow = d.Status == statusScheduled || d.Status == statusHeld
 			}
 		} else {
-			row.Steps = append(row.Steps, runChip{Step: "Workflow steps", Status: statusSkipped, Reason: "Run by " + platform + " workflows; see Logs"})
+			row.Steps = append(row.Steps, runChip{Step: "Workflow steps", Status: statusSkipped, Reason: "Run by " + platform + " workflows; see Activity"})
 		}
 		out = append(out, row)
 	}
@@ -269,7 +311,7 @@ func (a *App) recentRuns(ctx context.Context, running *app.Running, limit int) [
 func activityRows(list []core.Activity, now time.Time) []activityRow {
 	out := make([]activityRow, 0, len(list))
 	for _, a := range list {
-		out = append(out, activityRow{When: at(a.At, now), Kind: a.Kind, Text: a.Text})
+		out = append(out, activityRow{When: at(a.At, now), Kind: a.Kind, Text: a.Text, Tech: true})
 	}
 	return out
 }

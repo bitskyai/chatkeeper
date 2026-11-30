@@ -73,8 +73,8 @@ func (v *CleanupView) Read(ctx context.Context, k pluginapi.Key) (*pluginapi.Sna
 			return nil, ce
 		}
 	}
-	if len(snap.Blobs) > 0 {
-		if e = v.s.syncDir(target + "/files"); e != nil {
+	for _, dir := range blobDirs(*snap) {
+		if e = v.s.syncDir(target + "/" + dir); e != nil {
 			return nil, e
 		}
 	}
