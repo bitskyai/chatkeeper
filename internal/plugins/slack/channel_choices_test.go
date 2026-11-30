@@ -45,7 +45,9 @@ func TestCleanupSetupListsChannelsByName(t *testing.T) {
 	}
 }
 
-func TestPeopleListLeavesOutBotsAndDeletedUsers(t *testing.T) {
+// People and, since #91, apps and bots; never deleted accounts, Slackbot or
+// Workflow Builder's bots.
+func TestPeopleListLeavesOutDeletedUsersAndSlackbot(t *testing.T) {
 	fake := slacktest.New(t)
 	fake.Overrides["users.list"] = func(w http.ResponseWriter, r *http.Request) {
 		fmt.Fprint(w, `{"ok":true,"members":[
@@ -61,7 +63,8 @@ func TestPeopleListLeavesOutBotsAndDeletedUsers(t *testing.T) {
 	if e != nil {
 		t.Fatal(e)
 	}
-	if len(people) != 2 || people[0] != (pluginapi.Choice{ID: "UMEMBER", Label: "@member"}) || people[1] != (pluginapi.Choice{ID: "UOWNER", Label: "Fixture owner (@owner)"}) {
+	if len(people) != 4 || people[0] != (pluginapi.Choice{ID: "UMEMBER", Label: "@member"}) || people[1] != (pluginapi.Choice{ID: "UOWNER", Label: "Fixture owner (@owner)"}) ||
+		people[2] != (pluginapi.Choice{ID: "UAPP", Label: "fixture_app", Group: pluginapi.KindBot}) || people[3] != (pluginapi.Choice{ID: "UBOT", Label: "fixture_bot", Group: pluginapi.KindBot}) {
 		t.Fatalf("%+v", people)
 	}
 }

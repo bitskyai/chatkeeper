@@ -92,7 +92,7 @@ func TestPageEndpointsAreRoutedBehindTheSession(t *testing.T) {
 			t.Errorf("%s without a session: %d", path, w.Code)
 		}
 	}
-	for _, path := range []string{"/api/emoji?workspace=fixture", "/api/people?workspace=fixture&kind=bot", "/api/folders"} {
+	for _, path := range []string{"/api/folders"} {
 		if w := send("GET", path, nil); w.Code != 501 || !strings.Contains(w.Body.String(), "not available yet") {
 			t.Errorf("%s: %d %s", path, w.Code, w.Body.String())
 		}
@@ -203,7 +203,8 @@ func TestSharedPartialsExistAndTakeTheirArguments(t *testing.T) {
 			t.Errorf("no partial named %q", name)
 			continue
 		}
-		if e := pages.ExecuteTemplate(&out, name, arg); e != nil || out.Len() != 0 {
+		built := name == "emoji-picker" || name == "people-picker"
+		if e := pages.ExecuteTemplate(&out, name, arg); e != nil || (out.Len() != 0) != built {
 			t.Errorf("%s: %v, %q (empty until its owner builds it)", name, e, out.String())
 		}
 	}
