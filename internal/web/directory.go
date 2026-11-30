@@ -137,6 +137,13 @@ func (a *App) factsRead(ctx context.Context, src factSource, wait bool) pluginap
 	if src.reader == nil {
 		return pluginapi.WorkspaceFacts{}
 	}
+	if !wait {
+		// Read the live snapshot, bypassing page answers cached before a
+		// background refresh finished. An ended context prevents waiting.
+		ended, cancel := context.WithDeadline(ctx, time.Unix(0, 0))
+		defer cancel()
+		return src.reader.Facts(ended, src.ws, src.env)
+	}
 	key := factsKey{a, src.ws.ID}
 	if v, ok := factsCache.Load(key); ok {
 		kept := v.(factsAt)
@@ -146,12 +153,6 @@ func (a *App) factsRead(ctx context.Context, src factSource, wait bool) pluginap
 		} else if age := hostNow().Sub(kept.at); age >= 0 && age < factsAge {
 			return kept.facts
 		}
-	}
-	if !wait {
-		// An ended context tells the plugin not to wait for anything.
-		ended, cancel := context.WithDeadline(ctx, time.Unix(0, 0))
-		defer cancel()
-		return src.reader.Facts(ended, src.ws, src.env)
 	}
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()

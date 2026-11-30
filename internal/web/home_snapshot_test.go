@@ -362,11 +362,20 @@ func TestCapabilityPartials(t *testing.T) {
 // under "What works": the sentence from the plugin and where to go instead.
 func TestHomeSaysWhatWorksOnAFreePlan(t *testing.T) {
 	f, do, fake := newHomeFixture(t)
+	// Finish the initial reads before changing the fake and forgetting records;
+	// an in-flight read could otherwise restore the previous admin answer.
+	f.settle(t)
 	fake.plan.Store(`{"ok":true,"plan":"free"}`)
 	fake.admin.Store(true)
 	f.a.forgetDirectory("fixture")
 	body(t, do("GET", "/workflow?workspace=fixture", nil))
 	f.settle(t)
+	// Workflow may have cached its lists before the background identity,
+	// admin and plan reads finished. Home must read the completed snapshot,
+	// even while that earlier page answer is still within factsAge.
+	factsCache.Store(factsKey{f.a, "fixture"}, factsAt{
+		at: hostNow(), facts: pluginapi.WorkspaceFacts{},
+	})
 	page := body(t, do("GET", "/", nil))
 	for _, want := range []string{
 		`<details class="works" id="works-fixture" hx-preserve><summary>What works here</summary><div id="works-list-fixture" hx-get="/" hx-trigger="every 5s" hx-select="#works-list-fixture" hx-swap="outerHTML">`,
