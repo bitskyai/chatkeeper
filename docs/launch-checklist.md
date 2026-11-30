@@ -66,6 +66,41 @@ unchecked gates before public launch.
   and image digests and exercise `cosign verify-blob`/`cosign verify` in tag CI with
   the exact repository workflow identity and GitHub OIDC issuer.
 
+## v2 release gate (design `docs/design/v2-non-technical.md`, 4.4 and 4.5)
+
+A `v*` tag is not created until every line here is checked. The `release` job
+refuses to publish a tag whose commit has no passing synthetic gate; the live
+lines need real workspaces and are confirmed by the maintainer who approves
+the `release` environment.
+
+- [ ] Synthetic: **Actions → Release → Run workflow** on the commit to be
+  tagged (`go run ./tools/acceptance/usability -fake -strict`) passes every
+  task, T1–T22, with no `COPY-` finding.
+- [ ] Live, **Free** workspace: `-live -strict` passes T1–T20 and T22. T21
+  reports that the workspace is on Free and the card says so.
+- [ ] Live, **paid** workspace: `-live -strict` passes T1–T20 and T22, and
+  **T21 passes**: from the card, through the update panel, to a first step
+  run and the card showing Ready. Set `CK_APP_TOKEN`; publish a workflow in
+  `CK_CHANNEL` that starts on an emoji reaction and has a ChatKeeper step, and
+  name its emoji in `CK_WORKFLOW_REACTION`. The release is not tagged with T21
+  failing or incomplete.
+- [ ] Live gate G5 (paid): update panel → Save Changes → Reinstall → the
+  ChatKeeper steps appear in Workflow Builder → the first run arrives → the
+  card says Ready. Record: whether Slack demanded a reinstall, whether the
+  token strings changed, whether **Open Workflow Builder** opened Workflow
+  Builder, and what a Free workspace does with the steps lines. If the wording
+  on the card or in `docs/slack-workflow-steps.md` differs from what was seen,
+  change the wording first.
+- [ ] Stage C: 30-minute live soak, Home and Workflow open in two tabs, no
+  App-Level Token, and no "slow down" answer from Slack in Activity's
+  technical log.
+- [ ] Message-link failure: run a step without its message link; Slack and the
+  card show the same sentence.
+- [ ] README, AGENTS.md and `docs/screenshots/` use the page names in the
+  product (Home, Workflow, Saved threads, Activity, Settings). Screenshots come
+  from the synthetic harness (`CK_DOCS_SCREENSHOTS=docs/screenshots`) and show
+  no real id or name.
+
 ## Migration and publication gates
 
 - [ ] `migrate-from-threadkeep` automation from issue #4/design section 15 remains

@@ -3,6 +3,8 @@ package slack
 import (
 	"context"
 	"encoding/json"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -291,4 +293,78 @@ type dispatcher func(pluginapi.ActionRequest, pluginapi.ActionComplete)
 
 func (d dispatcher) Dispatch(req pluginapi.ActionRequest, complete pluginapi.ActionComplete) {
 	d(req, complete)
+}
+
+// docs/slack-workflow-steps.md is generated from the step list and the
+// card's own sentences, so it cannot drift from them; run with
+// CHATKEEPER_UPDATE_DOCS=1 to rewrite it.
+func TestWorkflowStepsDoc(t *testing.T) {
+	path := filepath.Join("..", "..", "..", "docs", "slack-workflow-steps.md")
+	got := workflowStepsMarkdown()
+	if os.Getenv("CHATKEEPER_UPDATE_DOCS") == "1" {
+		if e := os.WriteFile(path, []byte(got), 0644); e != nil {
+			t.Fatal(e)
+		}
+	}
+	b, e := os.ReadFile(path)
+	if e != nil || string(b) != got {
+		t.Fatalf("%s is out of date; run CHATKEEPER_UPDATE_DOCS=1 go test ./internal/plugins/slack -run TestWorkflowStepsDoc", path)
+	}
+}
+
+func workflowStepsMarkdown() string {
+	var b strings.Builder
+	cell := func(s string) string { return strings.ReplaceAll(s, "|", "\\|") }
+	b.WriteString("# Slack Workflow Builder steps\n\n")
+	b.WriteString("<!-- Generated from internal/plugins/slack/workflow.go by TestWorkflowStepsDoc; do not edit. -->\n\n")
+	b.WriteString("ChatKeeper's built-in workflow (the **Workflow** page) works on every Slack plan and needs none of this. This page is for people who build their own workflows in Slack's Workflow Builder and want ChatKeeper to be steps inside them. Slack allows that on **paid plans** only.\n\n")
+	b.WriteString("Everything starts on **Settings** in ChatKeeper, at the **Slack Workflow Builder** card. It is one card, and it always says where you stand, why, and the one thing to do next.\n\n")
+	b.WriteString("## What the card says\n\n| The card says | Why | What to do |\n| --- | --- | --- |\n")
+	for _, row := range [][3]string{
+		{"Not available", "Workflow Builder steps need a paid Slack plan. Your workspace is on Free. The built-in workflow does the same job.", "**Open Workflow**. Nothing else is needed."},
+		{"Needs the App-Level Token", "Workflow Builder steps need the App-Level Token.", "**Add it**. In Slack: your app → Basic Information → App-Level Tokens → Generate, with `connections:write`."},
+		{"Not connected", "Workflow Builder steps arrive over the live connection to Slack, and it is not open right now. ChatKeeper keeps trying.", "Usually nothing. If it stays, **Check the App-Level Token**."},
+		{"Add the steps", "Your Slack app doesn't have ChatKeeper's steps yet.", "**Update the app in Slack** (below)."},
+		{"Almost ready", "Almost ready. Add a ChatKeeper step to a workflow in Slack and run it once; ChatKeeper will confirm here.", "**Open Workflow Builder** and run a workflow that has a ChatKeeper step."},
+		{"● Ready", "Use ChatKeeper as steps inside your own Slack workflows.", "Use it. **Run workflow steps** turns the steps off and on."},
+		{"Off", "You turned **Run workflow steps** off. A Slack workflow that uses a ChatKeeper step stops with a message saying so.", "Turn it on again on the card."},
+	} {
+		b.WriteString("| **" + row[0] + "** | " + cell(row[1]) + " | " + cell(row[2]) + " |\n")
+	}
+	b.WriteString("\n**Why a paid plan and a token are not \"Ready\".** Slack has no way to ask \"does this app have these steps, and can they run?\". The only proof Slack gives is the step actually running: it tells ChatKeeper about a run only when one of ChatKeeper's steps is used in a workflow. So the card says Ready after the first run and not before. A new version of ChatKeeper that changes the steps returns the card to **Add the steps** and shows only the lines that changed. A downgrade to Free, a removed token or a lost connection moves the card back to the matching state and says why.\n\n")
+	b.WriteString("## Set it up\n\n")
+	b.WriteString(workflowInstructions + "\n\n")
+	b.WriteString("| Start a workflow | Add a ChatKeeper step | Publish and run it once |\n| --- | --- | --- |\n| ![Start a workflow from an emoji reaction](../internal/plugins/slack/help/workflow_new.png) | ![Add a ChatKeeper step and set its message link](../internal/plugins/slack/help/workflow_add_step.png) | ![Publish and test](../internal/plugins/slack/help/workflow_publish.png) |\n\n")
+	b.WriteString("The pictures are illustrations, not screenshots of a real workspace.\n\n")
+	b.WriteString("### If a run fails\n\n")
+	b.WriteString("The commonest first mistake is a step without its message link. Slack then shows, and the card repeats:\n\n> " + noMessageLink + "\n\n")
+	b.WriteString("If nothing arrives ten minutes after you updated the app, the card adds: \"Nothing arrived yet. In Slack, check that the step is from ChatKeeper and the workflow is published.\" **Check the app again** reopens the update panel.\n\n")
+	b.WriteString("If Slack shows different tokens after you reinstall the app, paste them into ChatKeeper (**Replace tokens** on the panel). ChatKeeper never assumes they stayed the same.\n\n")
+	b.WriteString("## The steps\n\n")
+	for _, a := range pluginapi.Actions() {
+		b.WriteString("### " + stepTitle(a) + "\n\n" + a.Description + "\n\n| | Name | What it is |\n| --- | --- | --- |\n")
+		for _, p := range a.Inputs {
+			kind := "Input"
+			if p.Required {
+				kind = "Input (required)"
+			}
+			b.WriteString("| " + kind + " | " + cell(p.Title) + " | " + cell(p.Description) + " |\n")
+		}
+		for _, p := range a.Outputs {
+			b.WriteString("| Output | " + cell(p.Title) + " | " + cell(p.Description) + " |\n")
+		}
+		b.WriteString("\n")
+	}
+	b.WriteString("## Limits and safety\n\n")
+	for _, para := range strings.Split(workflowRequirements, "\n") {
+		b.WriteString(para + "\n\n")
+	}
+	b.WriteString("The built-in workflow and Workflow Builder steps can both be on. A thread already handled by one is not handled twice.\n\n")
+	b.WriteString("## The lines ChatKeeper asks you to add\n\n")
+	b.WriteString("The update panel shows these as the lines to add to your app's App Manifest (and, on a later version, only the ones that changed). They are listed here for reference.\n\n```yaml\n")
+	for _, l := range stepsNow() {
+		b.WriteString(l + "\n")
+	}
+	b.WriteString("```\n")
+	return b.String()
 }

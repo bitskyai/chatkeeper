@@ -94,7 +94,7 @@ func WorkflowManifest(actions []pluginapi.ActionSpec) string {
 	return b.String()
 }
 
-const workflowInstructions = `1. In ChatKeeper open Settings > Slack Workflow Builder. It says what is still missing: a paid Slack plan, the App-Level Token, or the steps in your Slack app.
+const workflowInstructions = `1. In ChatKeeper open Settings and find the Slack Workflow Builder card. It says what is still missing: a paid Slack plan, the App-Level Token, or the steps in your Slack app.
 2. Click Update the app in Slack. Open App Manifest, add the lines ChatKeeper shows (or replace everything with its version) and click Save Changes. Then Install App > Reinstall to your workspace > Allow.
 3. Back in ChatKeeper click "I saved the changes and reinstalled". The card says Almost ready and ChatKeeper starts running steps.
 4. In Slack open Tools > Workflows > New > Build Workflow. Choose a start event, for example "When an emoji reaction is used", and pick the emoji and channel.

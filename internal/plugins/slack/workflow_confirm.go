@@ -570,7 +570,7 @@ func (s *Session) askConfirmation(ctx context.Context, req pluginapi.ActionReque
 	doc, e := postJSON(c, s.client, "chat.postMessage", map[string]any{"channel": req.Actor, "text": "ChatKeeper: confirm a workflow step", "blocks": blocks, "unfurl_links": false})
 	if e != nil {
 		takePending(nonce, nil)
-		return errors.New("could not send the confirmation message to the step's person; check that the app has chat:write and Interactivity is on (see Settings > Integrations)")
+		return errors.New("could not send the confirmation message to the step's person; check that the app has chat:write and Interactivity is on (in ChatKeeper: Settings, then Update the app in Slack)")
 	}
 	pending.Lock()
 	if pending.m[nonce] == p {

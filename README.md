@@ -1,25 +1,143 @@
 # ChatKeeper
 
-Keep chat threads that matter. Mark a thread with a reaction and ChatKeeper saves
-its messages and attachments in a verified, portable archive. Search in your
-browser or give an agent read-only access through REST or MCP.
+**React to a Slack thread, and ChatKeeper saves it — and, if you want, deletes it
+from Slack a minute later.** Your saved threads are ordinary files in a folder on
+your own computer. Nothing is sent to a ChatKeeper server; there isn't one.
 
-One static Go binary runs on your desktop or server. Slack capture is available;
-Discord and Telegram are planned. Capture never deletes source messages. MIT licensed.
+It works on every Slack plan, including Free. It is the "save this thread, then
+clean it up" workflow that Slack's own Workflow Builder cannot do on Free.
 
-![Desktop setup](docs/screenshots/desktop-platforms.png)
-![Archived thread viewer](docs/screenshots/desktop-viewer.png)
+![Home: what ChatKeeper is doing and what just happened](docs/screenshots/home.png)
 
-## Install
+| Your workflow | A saved thread, shown the way Slack shows it |
+| --- | --- |
+| ![The Workflow page](docs/screenshots/workflow.png) | ![A saved thread](docs/screenshots/saved-thread.png) |
 
-### Homebrew (macOS and Linux)
+Slack is supported today; Discord and Telegram are planned. Free and open source (MIT).
+
+## Get ChatKeeper
+
+Pick one. All three run the same program and keep your threads in the same kind of folder.
+
+### 1. The Mac app (easiest)
+
+1. Download `ChatKeeper-VERSION.dmg` from the
+   [latest release](https://github.com/bitskyai/chatkeeper/releases/latest) and drag
+   ChatKeeper to Applications.
+2. The first time, right-click ChatKeeper → **Open** → **Open**. (On macOS 15 or
+   newer: System Settings → Privacy & Security → **Open Anyway**.) The app is not
+   signed with an Apple Developer ID yet, so macOS asks once.
+3. ChatKeeper appears in the menu bar and opens setup in your browser.
+
+There is no account and no password on the Mac app: it only listens on your own computer.
+
+### 2. Homebrew (Mac and Linux)
 
 ```sh
-brew install bitskyai/tap/chatkeeper            # CLI + local server (formula)
-brew install --cask bitskyai/tap/chatkeeper-app # macOS menu-bar app (bundles the server)
+brew install --cask bitskyai/tap/chatkeeper-app   # the Mac app, already approved to open
+brew install bitskyai/tap/chatkeeper              # or: the command-line program
 ```
 
-Run `chatkeeper` to open the local setup wizard, or keep it running in the
+With the command-line program, run `chatkeeper` and your browser opens setup.
+`brew services start chatkeeper` keeps it running in the background.
+
+### 3. Docker (for a server that is always on)
+
+```sh
+git clone https://github.com/bitskyai/chatkeeper && cd chatkeeper/deploy/compose
+cp .env.example .env      # then open .env and set CHATKEEPER_ADMIN_PASSWORD (12+ characters)
+docker compose up -d
+```
+
+Open `http://localhost:8787/login` and sign in with that password. More in
+[Server: Docker Compose or Helm](#server-docker-compose-or-helm).
+
+## Set it up: three screens, about three minutes
+
+![Connect Slack: three token fields, in Slack's order](docs/screenshots/setup-connect.png)
+
+1. **Connect Slack.** Click **Create Slack app**, let Slack install it, then copy
+   the tokens Slack shows and paste them. The fields have Slack's own names, in
+   Slack's order: **User OAuth Token**, **Bot User OAuth Token** and, optionally,
+   **App-Level Token**. You can paste any token into any field; ChatKeeper moves it
+   to the right one. As soon as the first token lands it shows your Slack plan and
+   what will work.
+2. **Your workflow.** One sentence says what will happen: *"When you react with 🗄️
+   in the channels ChatKeeper is in, ChatKeeper saves the whole thread and deletes
+   it from Slack after 1 minute."* Keep Delete on, or turn it off to only save.
+3. **Try it.** Post a test thread, react, and watch it get saved.
+
+You type nothing. If you'd rather have a coding agent do it, see
+[Set up with a coding agent](docs/agent-setup.md).
+
+## Using it
+
+| Page | What it is for |
+| --- | --- |
+| **Home** | Is it working? What just happened? Does anything need you? A thread waiting to be deleted has a **Keep in Slack** button. |
+| **Workflow** | Your sentence, and under it the trigger and the steps: Save (always), Save a file, Notify, Delete. **Every step has its own switch.** Pick the emoji from a Slack-like picker and choose who may trigger it, people or bots. |
+| **Saved threads** | Browse and search everything saved, shown the way Slack shows it: names, avatars, reactions, replies, files. |
+| **Activity** | What ChatKeeper did, in plain words, and why something was *not* done. The technical log is one click away. |
+| **Settings** | Your Slack connection and tokens, the folder your threads are kept in, Slack Workflow Builder, and Advanced. |
+
+**ChatKeeper always says why.** If something is unavailable, the screen says so in
+one sentence and offers one fix, for example: *"You're not a Slack admin, so Slack
+only lets ChatKeeper delete your own messages."* Nothing fails silently.
+
+### What works on which Slack plan
+
+| | Free | Paid (Pro, Business+, Enterprise) |
+| --- | --- | --- |
+| Save a thread when you react | ✓ | ✓ |
+| Delete it from Slack afterwards | ✓ (an admin's or owner's token deletes everyone's messages; a member's only their own) | ✓ (same) |
+| Instant (with the App-Level Token; otherwise ChatKeeper checks every 2 minutes) | ✓ | ✓ |
+| Messages older than 90 days | Slack hides them, so ChatKeeper can't save them | ✓ |
+| ChatKeeper steps inside your own Slack Workflow Builder workflows | Not available: Slack allows custom steps on paid plans only. The built-in workflow does the same job. | ✓ |
+
+### Slack Workflow Builder (paid plans)
+
+![The Workflow Builder card on Settings](docs/screenshots/builder-ready.png)
+
+If you build your own workflows in Slack, ChatKeeper can be steps inside them
+(Archive thread, Save thread file, Delete thread, and more). On **Settings**, the
+**Slack Workflow Builder** card always says where you stand and what to do next:
+
+| The card says | What it means | What to do |
+| --- | --- | --- |
+| **Not available** | Your workspace is on Slack's Free plan. | Nothing; the built-in workflow does the same job. |
+| **Needs the App-Level Token** | Steps arrive over the live connection. | **Add it** |
+| **Add the steps** | Your Slack app doesn't carry ChatKeeper's steps yet. | **Update the app in Slack**: copy the lines shown into App Manifest, Save Changes, Reinstall, then tell ChatKeeper you did. |
+| **Almost ready** | The app is updated; Slack hasn't run a step yet. | Add a ChatKeeper step to a workflow in Slack and run it once. |
+| **● Ready** | A step has run. This is the only proof Slack gives, so it is the only thing ChatKeeper calls Ready. | Use it. **Run workflow steps** turns them off and on. |
+
+A paid plan and a token are never shown as "Ready" on their own. Full walk-through
+with pictures: [Workflow Builder steps](docs/slack-workflow-steps.md).
+
+### Good to know
+
+- **Deleting is opt-in and careful.** ChatKeeper deletes a thread only after the saved
+  copy is complete and checked, only while your reaction is still on it, and only
+  after the wait you chose (one minute by default). Remove the reaction, or click
+  **Keep in Slack**, and it stays. Turning Delete on never touches threads saved before.
+- **Private channels:** invite the app with `/invite @ChatKeeper`. Public channels you
+  pick are joined for you.
+- **Slack asks apps to slow down sometimes.** Home then says so, says when ChatKeeper
+  continues, and nothing is lost.
+- **Your data:** saved threads are plain files in `~/ChatKeeper/<workspace>` (change it
+  on Settings, under Folder). Use disk encryption and back the folder up like any
+  other documents.
+
+---
+
+# Reference
+
+Everything below is for administrators, people running a server, and developers.
+
+## Install details
+
+### Homebrew
+
+Run `chatkeeper` to open the local setup, or keep it running in the
 background with `brew services start chatkeeper` and run `chatkeeper` again to
 open the browser UI of the running instance. Install one or the other for
 day-to-day use: both share the same data folder and instance lock, so the app
@@ -32,7 +150,7 @@ receives stable releases only; prereleases are download-only.
 
 Download the archive for your OS and CPU from
 [GitHub Releases](https://github.com/bitskyai/chatkeeper/releases), extract it and run
-the binary. Your browser opens the local setup wizard: connect Slack, review your rule, then test it.
+the binary. Your browser opens the local setup: connect Slack, review your workflow, then try it.
 
 | OS | Archive | Run |
 | --- | --- | --- |
@@ -139,42 +257,46 @@ To build a container: `docker build -t chatkeeper:local .` (BuildKit required).
 
 ## Slack app setup
 
-The wizard guides these steps and checks credentials before saving a workspace.
+Setup guides these steps and checks credentials before saving a workspace.
 A coding agent can do the same from a terminal: see
 [Set up with a coding agent](docs/agent-setup.md) (`chatkeeper setup slack
---print-manifest`, `--dry-run`, then save; the wizard's first page has a
+--print-manifest`, `--dry-run`, then save; the first setup screen has a
 copyable prompt).
 
-1. **Connect Slack**: create the app from the manifest, install it once, and paste the bot and user tokens. Each token is checked automatically. An app-level token is optional; add it later with **Make it instant**.
-2. **Your rule**: read the sentence explaining who can react, which channels are watched, where the whole thread is saved, and when it is deleted. All features start on: archive, thread file, 📥 notification, and deletion after **one minute**. Read the deletion consent before saving; turn Delete off here to keep threads in Slack.
+1. **Connect Slack**: create the app from the manifest, install it once, and paste the User OAuth Token and the Bot User OAuth Token. Each token is checked as it lands, and the plan and what will work are shown before you continue. The App-Level Token is optional; add it later with **Make it instant**.
+2. **Your workflow**: read the sentence explaining who can react, which channels are watched, where the whole thread is saved, and when it is deleted. All steps start on: save, thread file, 📥 notification, and deletion after **one minute**. Read the deletion consent before saving; choose **Save only** to keep threads in Slack.
 3. **Try it**: post a test thread or react with 🗄️ to an existing one, then finish. Public channel selections join the bot automatically; invite it to private channels.
 
-Open **Rules** from Home to edit the sentence. **More options** lets you turn off thread files or notifications, change the reaction, people, channels and undo window. Remove the reaction during the window to keep a thread. In polling mode react on the first message; instant mode sees replies too. Existing workspaces keep their settings.
+Open **Workflow** to edit the sentence. Each step has its own switch; the editor also changes the reaction, the people and bots who may trigger it, the channels, the status emoji and the wait before deleting. Remove the reaction during the wait to keep a thread. Without the App-Level Token react on the first message; with it ChatKeeper sees reactions on replies too. Existing workspaces keep their settings, and bookmarks to the old page addresses redirect.
 
 Polling also runs with Socket Mode and repairs missed events. Each poll rescans
 thread roots posted in the last 24 hours, because a reaction can land on an
 older root at any time; a full history scan runs hourly and on **Check now**.
+What ChatKeeper knows about a workspace (people, channels, emoji, plan) is kept
+locally and refreshed in the background within a budget of half of Slack's
+published limits, so open pages never call Slack themselves.
 When Slack answers HTTP 429, its `Retry-After` is honored across polls and
 reconnects: reads pause until the cooldown ends instead of retrying early.
 
 For managed YAML, copy [examples/config.yaml](examples/config.yaml) and replace
 synthetic IDs and credential environment names. Storage paths resolve relative to
 that YAML. Server paths are confined to `<app home>/data`. Read-only managed YAML
-can be exported from the wizard and applied externally.
+can be exported from setup and applied externally.
 
 ## Workflow: archive, save, notify, delete
 
-**Rules** controls archiving, thread files, notifications and deletion. New setup enables every feature, with a one-minute undo window. Turning Delete on never deletes threads already archived. Turning it off keeps new threads in Slack; thread files and notifications have their own switches under More options.
+**Workflow** controls saving, thread files, notifications and deletion. New setup enables every step, with a one-minute wait before deleting. Turning Delete on never deletes threads already saved. Turning it off keeps new threads in Slack; thread files and notifications have their own switches. Steps cannot be reordered: delete always comes after a verified save.
 
-**Settings > Advanced** holds the export folder and **Move archive**. Moving pauses capture, copies and verifies every thread, switches configuration, and keeps the old folder.
+**Folder** on Settings changes where saved threads are kept (a folder dialog on the Mac app, an in-page folder browser elsewhere). Moving pauses capture, copies and verifies every thread, switches configuration, and keeps the old folder. **Settings > Advanced** holds Pause, Remove, the settings file and, in server mode, the administrator password.
 
-**Settings > Integrations** holds **Run workflow steps** and instructions for Slack Workflow Builder (paid plans). It is on for new installs and turns on when you save an app token, unless you switched it off; your rule keeps running beside it on every plan. YAML remains supported; omitted workflow/delete keys retain their existing off defaults. See [the design](docs/design/static-workflow.md). The Workflow Builder **Delete thread** step deletes only while **Delete** is on in Rules: Integrations says which it is and links there, the switch asks for the same consent, and turning it on keeps your steps.
+The **Slack Workflow Builder** card on Settings is described [above](#slack-workflow-builder-paid-plans); details are in [Workflow Builder steps](docs/slack-workflow-steps.md). **Run workflow steps** turns on when you finish the card's update panel; your workflow keeps running beside the steps on every plan, and a thread handled by one is not handled twice. YAML remains supported; omitted workflow/delete keys retain their existing off defaults. See [the design](docs/design/static-workflow.md). The Workflow Builder **Delete thread** step deletes only while **Delete** is on in Workflow.
 
-## Search and agents
+## Saved threads, search and agents
 
-Browser search supports SQLite FTS5 phrases, prefixes, boolean operators and
+**Saved threads** search supports SQLite FTS5 phrases, prefixes, boolean operators and
 `NEAR`; literal CJK text uses substring matching. Prior edits and messages deleted
-at source remain searchable. The archive viewer shows those annotations.
+at source remain searchable. The viewer shows those annotations, with avatars
+served from your disk (no request leaves the machine).
 
 Claude Code stdio MCP configuration (`.mcp.json`, use an absolute binary path):
 
@@ -246,11 +368,11 @@ Workspace removal keeps archives. See [CONTRIBUTING](CONTRIBUTING.md),
 
 ### Opt-in source cleanup
 
-The browser's new rule enables deletion after one minute, with consent. Use **Rules > Delete** to turn it off. The `chatkeeper cleanup` CLI and YAML policies remain available independently; omitted YAML cleanup settings still mean off.
+The browser's new workflow enables deletion after one minute, with consent. Use the **Delete** switch on **Workflow** to turn it off. The `chatkeeper cleanup` CLI and YAML policies remain available independently; omitted YAML cleanup settings still mean off.
 
 Deletion verifies the durable archive, live identity, owner reaction and unchanged content. Bot credentials can delete only the bot's messages; deleting other people's posts needs an admin/owner user credential and `allow_others: true`. The manifest includes both token scopes in one install. Credentials stay in the secret store.
 
-Advanced YAML policies remain visible under Rules > More options. Use recommended settings asks for consent before replacing them. Example of an explicitly configured older policy:
+Advanced YAML policies remain visible on Workflow. Use recommended settings asks for consent before replacing them. Example of an explicitly configured older policy:
 
 ```yaml
 cleanup:
@@ -280,13 +402,13 @@ chatkeeper cleanup --workspace example
 chatkeeper cleanup --workspace example --apply
 ```
 
-Existing YAML `every_hours` schedules still run with the same safety checks. Turning **Delete** off in Rules stops a schedule, and **Use recommended settings** removes it; enabling a schedule requires editing YAML. What each scheduled run did shows in **Recent** on the dashboard and Rules (`Deleted ✓ (3 messages) · by schedule`, kept or not deleted with the reason); a run that fails raises a dashboard problem with one fix, and **Logs > Scheduled deletes** lists every run with its reasons. The old Cleanup page and settings URLs redirect to Rules. CLI preview remains offline; use `--apply` explicitly for live deletion.
+Existing YAML `every_hours` schedules still run with the same safety checks. Turning **Delete** off in Workflow stops a schedule, and **Use recommended settings** removes it; enabling a schedule requires editing YAML. What each scheduled run did shows in **Recent** on Home and Workflow (`Deleted ✓ (3 messages) · by schedule`, kept or not deleted with the reason); a run that fails raises a problem on Home with one fix, and **Activity** lists every run with its reasons. The old Cleanup page and settings URLs redirect to Workflow. CLI preview remains offline; use `--apply` explicitly for live deletion.
 
 Keep the `cleanup/` journals with your archive. Deletion timestamps are stored
 there as `source_deleted_at` metadata so original snapshot bytes and hashes stay
 unchanged until refresh folds confirmed markers into the next snapshot.
 Refresh/backfill never shrink an archive and archive new replies after cleanup.
-The viewer and dashboard show cleaned, partial, stale or unknown/pending status.
+The viewer and Home show cleaned, partial, stale or unknown/pending status.
 A stale journal is reconciled against the folded markers on the next cleanup.
 Folder storage on systems with durable directory sync is
 supported; Windows apply and unsupported storage types fail closed.
@@ -309,7 +431,9 @@ With Go from `go.mod` and Chrome/Chromium installed, run the real first-time UI 
 go run ./tools/acceptance/usability -fake -out /tmp/chatkeeper-acceptance
 ```
 
-The synthetic mode uses the existing `slacktest` API. It writes `report.md`, `report.json`, and masked PNG screenshots for every step, recording wall seconds, clicks, token pastes, typed characters, screens and guesses for T1–T9. It checks visible copy outside Logs and the permission card. Missing three-screen wizard/Rules UI reports **NOT YET IMPLEMENTED**, never a pass. Observed failures exit 1; `-strict` also rejects incomplete acceptance. CI is advisory while PRs 3–5 land. **Actions → Release → Run workflow** runs the strict synthetic gate and uploads its evidence, without publishing a release.
+The synthetic mode uses the existing `slacktest` API. It writes `report.md`, `report.json`, and masked PNG screenshots for every step, recording wall seconds, clicks, token pastes, typed characters, screens and guesses for tasks T1–T22. It checks the visible copy of every page except Activity's technical view. A control that does not exist yet reports **NOT YET IMPLEMENTED**, never a pass. Observed failures exit 1; `-strict` also rejects incomplete acceptance. **Actions → Release → Run workflow** runs the strict synthetic gate and uploads its evidence, without publishing a release; a tag is published only if that gate has passed for the tagged commit.
+
+**Release gate.** A release is tagged only when T1–T20 and T22 pass `-live -strict` on a Free **and** on a paid workspace, and T21 ("Use ChatKeeper inside a Slack workflow") passes on the paid one. T21 needs `CK_APP_TOKEN` and, because only a published Slack workflow can run a step, a workflow in `CK_CHANNEL` that starts on an emoji reaction and has a ChatKeeper step; name its emoji in `CK_WORKFLOW_REACTION`. The steps are in [the launch checklist](docs/launch-checklist.md).
 
 For live verification, use a **disposable workspace/channel**, an admin installer A, regular member B, and a separate observer with permission to read the channel. Export credentials in your shell without putting their values in commands, files committed to Git, or reports:
 
@@ -323,4 +447,4 @@ Set CK_SECOND_CHANNEL to the ID of an unjoined disposable public channel to exer
 
 The two user test credentials need `chat:write` and `reactions:write` for fixture messages/reactions; the independent reader needs channel history and `reactions:read`. These are test-fixture capabilities beyond the normal install.
 
-Live mode posts uniquely named four-message test threads and lets the real app delete them. The observer token must differ from all writer tokens; its paginated `conversations.replies` and `conversations.history` reads verify each timestamp. Archive checks use ChatKeeper's integrity-verifying storage read, then open the saved copy in the UI. Reaction removal, non-owner reactions, pre-install reactions, polling, process kill/restart, save-only and non-admin scenarios are reported separately. T7 injects revoked-token and lost-membership API responses, then follows the dashboard repair action; it does not revoke your credentials. Allow up to 40 minutes for real polling/undo windows; no window is shortened. Inputs and token-shaped text are masked before screenshots; app logs and API response bodies are never printed. The temporary home and credentials are removed after the run. Artifacts can contain test message text and workspace names; treat live output as private.
+Live mode posts uniquely named four-message test threads and lets the real app delete them. The observer token must differ from all writer tokens; its paginated `conversations.replies` and `conversations.history` reads verify each timestamp. Archive checks use ChatKeeper's integrity-verifying storage read, then open the saved copy in the UI. Reaction removal, non-owner reactions, pre-install reactions, polling, process kill/restart, save-only and non-admin scenarios are reported separately. T7 injects revoked-token and lost-membership API responses, then follows the repair action on Home; it does not revoke your credentials. Allow up to 40 minutes for real polling/undo windows; no window is shortened. Inputs and token-shaped text are masked before screenshots; app logs and API response bodies are never printed. The temporary home and credentials are removed after the run. Artifacts can contain test message text and workspace names; treat live output as private.
