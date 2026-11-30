@@ -34,7 +34,14 @@ var apart = map[string]string{
 	"mrk-nested":          "bold inside italic and italic inside bold parse alike",
 	"mrk-quote-multi":     "a quote opened with three marks parses like any quote",
 	"mrk-link-label-same": "a label that repeats the address is dropped from the blocks",
-	"mrk-fence-indent":    "a tab typed in a code block is kept as spaces",
+}
+
+// retabbed lists the captured messages sent as text with tabs, whose blocks
+// hold four spaces for each. They are shown once, from their blocks.
+var retabbed = map[string]bool{
+	"mrk-fence-indent": true,
+	"mrk-tab-code":     true,
+	"mrk-tab-plain":    true,
 }
 
 // respaced lists the captured messages sent as text whose blocks hold the
@@ -352,7 +359,7 @@ func TestCapturedTextIsWrittenFromBlocks(t *testing.T) {
 			// A name typed beside a mention is kept in the text alone.
 			text = mentionPattern.ReplaceAllString(text, "<@$1>")
 		}
-		if respaced[c.Case] {
+		if respaced[c.Case] || retabbed[c.Case] {
 			// Sent as text with spacing the blocks lay out anew: the same
 			// writing, and not character for character the same.
 			if !ok || form == text || !writes(m, text) {
@@ -390,6 +397,10 @@ func TestCapturedMessagesReadAsExpected(t *testing.T) {
 		"mrk-pre-inline":   "before \n```code```\n after",
 		"mrk-fence-lines":  "code block\n```func main() {\n    fmt.Println(\"a &lt; b &amp;&amp; c &gt; d\")\n}```\n&gt; quoted line\nrepeat repeat\nrepeat repeat",
 		"mrk-fence-two":    "first:\n```a := 1```\nsecond:\n```b := 2```",
+		// A tab typed in a text is shown as the blocks hold it: four spaces.
+		"mrk-fence-indent": "steps\n```  indented\n    by tab```\nend",
+		"mrk-tab-code":     "tabs\n```    one tab\n        two tabs\na    mid tab\nabc    mid three```\nend",
+		"mrk-tab-plain":    "tab outside code a    b",
 		// An address keeps its one escaping, in a label and bare.
 		"mrk-link-query": "see <https://example.com/spec?a=1&amp;b=2|the spec> and <https://example.com/q?x=1&amp;y=2> now",
 		// Shown with its text: the word "button" is in the text alone.
@@ -440,6 +451,14 @@ func TestTextBesideCodeFenceIsKeptUnlessOnlyTheFenceLineBreakDiffers(t *testing.
 		{"blank lines around", "a\n\n```\nx\n```\n\nb", []string{section("a\n\n"), pre("x\n"), section("\n\nb")}, true},
 		{"spacing at the ends", "  ```\nx\n```\n", []string{pre("x\n")}, true},
 		{"two fences", "```\na\n``` ```b```", []string{pre("a\n"), section(" "), pre("b")}, true},
+
+		{"tab in the code", "```\n\tx\n\t\ty\na\tb\n```", []string{pre("    x\n        y\na    b\n")}, true},
+		{"tab outside the code", "a\tb\n```x```", []string{section("a    b"), pre("x")}, true},
+		{"tab kept by the blocks", "a\tb", []string{section("a\tb")}, true},
+		{"tab as three spaces", "```\tx```", []string{pre("   x")}, false},
+		{"tab as five spaces", "```\tx```", []string{pre("     x")}, false},
+		{"four spaces where the blocks hold a tab", "```    x```", []string{pre("\tx")}, false},
+		{"some tabs kept by the blocks", "```\tx\n\ty```", []string{pre("\tx\n    y")}, false},
 
 		{"first line indented", "```  x```", []string{pre("x")}, false},
 		{"first line indented below the fence", "```\n  x\n```", []string{pre("x\n")}, false},

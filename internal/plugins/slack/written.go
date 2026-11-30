@@ -19,15 +19,31 @@ import (
 // address without the label, so that form is tried as well. A text sent as
 // text also keeps its own line breaks at a code fence, where the blocks
 // parsed from it start the code right at the fence and stand on lines of
-// their own; those line breaks alone may differ, see matches.
+// their own; those line breaks alone may differ, see matches. And the blocks
+// parsed from a text hold four spaces for each tab typed in it, in code and
+// out of it, so the text is tried with its tabs spelled that way too.
 func writes(m pluginapi.Message, text string) bool {
+	texts := []string{text}
+	if strings.Contains(text, "\t") {
+		texts = append(texts, strings.ReplaceAll(text, "\t", tabWritten))
+	}
 	for _, bare := range []bool{false, true} {
-		if form, gaps, ok := laidOut(m, bare); ok && matches(form, gaps, text) {
-			return true
+		form, gaps, ok := laidOut(m, bare)
+		if !ok {
+			continue
+		}
+		for _, text := range texts {
+			if matches(form, gaps, text) {
+				return true
+			}
 		}
 	}
 	return false
 }
+
+// tabWritten is what the blocks parsed from a text hold for a tab: four
+// spaces wherever it stands, not spacing up to a column.
+const tabWritten = "    "
 
 // A gap is a place in a written form, right at a code fence the form itself
 // wrote for a preformatted element, where a text sent as text may differ by
