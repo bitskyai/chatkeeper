@@ -230,8 +230,8 @@ func TestCarrySecondChangeCannotPromoteNewActor(t *testing.T) {
 	}
 	f.change("owners: [UOWNER, UDEPLOY],", "owners: [UDEPLOY],")
 	f.process()
-	if s := f.deleteState(); s.Status != statusSkipped || s.Error != keptApprovalGone || s.Marked {
-		t.Fatalf("want kept with %q, got %+v", keptApprovalGone, s)
+	if s := f.deleteState(); s.Status != statusSkipped || s.Error != keptApprovalEarly || s.Marked {
+		t.Fatalf("want kept with %q, got %+v", keptApprovalEarly, s)
 	}
 	if f.carried() != nil {
 		t.Fatal("carry record left on a kept thread")
