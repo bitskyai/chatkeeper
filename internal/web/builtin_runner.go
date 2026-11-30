@@ -15,6 +15,7 @@ import (
 	"github.com/bitskyai/chatkeeper/pkg/pluginapi"
 	"log/slog"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"sync"
 	"time"
@@ -120,14 +121,18 @@ type stepState struct {
 	Marked bool `json:"marked,omitempty"`
 	// Released: a person let this delete through the brake.
 	Released bool `json:"released,omitempty"`
-	// Epoch is the delete epoch the delete was scheduled under; it only
-	// runs in that epoch.
+	// Epoch is the delete epoch the delete was scheduled under, or carried
+	// into when the rule changed (delete_carry.go); it only runs in that
+	// epoch.
 	Epoch string `json:"epoch,omitempty"`
 }
 
 type runState struct {
 	Steps       map[string]*stepState `json:"steps"`
 	TriggerGone bool                  `json:"trigger_gone,omitempty"`
+	// loaded is the stored state this was read from ("" for a new run);
+	// saveRunTx compares it with what is stored then.
+	loaded string
 }
 
 func (r *runState) step(name string) *stepState {
@@ -164,6 +169,7 @@ func (a *App) loadRun(ws string, k pluginapi.Key) (*runState, error) {
 	if r.Steps == nil {
 		r.Steps = map[string]*stepState{}
 	}
+	r.loaded = raw
 	return r, nil
 }
 
@@ -175,25 +181,59 @@ func (a *App) saveRun(ws string, k pluginapi.Key, r *runState, now time.Time) er
 // at that generation in the same transaction: the baseline is only
 // forgotten once the run state that acts on it (a kept delete above all) is
 // stored, and only if no newer archive refreshed it meanwhile.
+//
+// The save is a compare-and-set. A new delete epoch may start on another
+// goroutine while r is held in memory, and rewrite the stored delete step
+// (carried into the new epoch, or kept). When the stored state is no longer
+// the one r was loaded from, the delete step is merged (mergeDelete) inside
+// the same transaction instead of overwritten, so a stale copy never undoes
+// a carry or a keep. A delete that is done or kept needs no carry record
+// any more; it goes with the same transaction.
 func (a *App) saveRunTx(ws string, k pluginapi.Key, r *runState, now time.Time, dropBaseline *int64) error {
-	b, e := json.Marshal(r)
-	if e != nil {
-		return e
-	}
 	tx, e := a.db.Begin()
 	if e != nil {
 		return e
 	}
 	defer func() { _ = tx.Rollback() }()
+	var stored string
+	switch e = tx.QueryRow("SELECT state FROM builtin_workflow_runs WHERE workspace=? AND channel=? AND root=?", ws, k.Channel, k.RootTS).Scan(&stored); {
+	case errors.Is(e, sql.ErrNoRows):
+	case e != nil:
+		return e
+	case stored != r.loaded:
+		cur, old := runState{}, runState{}
+		if json.Unmarshal([]byte(stored), &cur) != nil {
+			break
+		}
+		_ = json.Unmarshal([]byte(r.loaded), &old)
+		mine := r.Steps[stepDelete]
+		if m := mergeDelete(mine, old.Steps[stepDelete], cur.Steps[stepDelete]); m != mine {
+			// In place: callers hold the pointer.
+			*mine = *m
+		}
+	}
+	b, e := json.Marshal(r)
+	if e != nil {
+		return e
+	}
 	if _, e = tx.Exec("INSERT INTO builtin_workflow_runs(workspace,channel,root,state,due,created,updated) VALUES(?,?,?,?,?,?,?) ON CONFLICT(workspace,channel,root) DO UPDATE SET state=excluded.state,due=excluded.due,updated=excluded.updated", ws, k.Channel, k.RootTS, string(b), r.due(), now.Unix(), now.Unix()); e != nil {
 		return e
+	}
+	if d := r.Steps[stepDelete]; d == nil || d.Status == statusDone || d.Status == statusSkipped {
+		if _, e = tx.Exec("DELETE FROM delete_carried WHERE workspace=? AND channel=? AND root=?", ws, k.Channel, k.RootTS); e != nil {
+			return e
+		}
 	}
 	if dropBaseline != nil {
 		if e = consumeBaselineTx(tx, ws, k, *dropBaseline); e != nil {
 			return e
 		}
 	}
-	return tx.Commit()
+	if e = tx.Commit(); e != nil {
+		return e
+	}
+	r.loaded = string(b)
+	return nil
 }
 
 // stepEnabled reports which optional steps run for ws.
@@ -520,11 +560,36 @@ func (a *App) deleteStep(ctx context.Context, entry config.Entry, k pluginapi.Ke
 		a.setMarker(ctx, entry, k, s, false)
 		s.Status, s.Due, s.Error, s.Released = status, 0, reason, false
 	}
-	switch {
-	case s.Status == statusSkipped || s.Status == statusDone:
+	if s.Status == statusSkipped || s.Status == statusDone {
 		return
+	}
+	// A delete carried across a rule change is held to its carry
+	// authorization for as long as its record exists: the reactions that
+	// approved it, under the rule it was scheduled under and the current
+	// one. Without it the thread is kept, whatever else is on it.
+	rec, e := a.carryFor(ws.ID, k, s.Epoch)
+	if e != nil {
+		fail(s, e, now)
+		return
+	}
+	carryGone := func(msgs []pluginapi.Message) bool {
+		if rec == nil || carryApproved(ws, rec, msgs) {
+			return false
+		}
+		reason, e := a.carryLost(ws, k, rec, msgs)
+		if e != nil {
+			fail(s, e, now)
+			return true
+		}
+		off(statusSkipped, reason)
+		s.At = now.Unix()
+		return true
+	}
+	switch {
 	case !clear:
 		off(statusWaiting, "waiting for the earlier steps to succeed")
+		return
+	case carryGone(snap.Messages):
 		return
 	case !approved(ws, snap.Messages):
 		off(statusWaiting, "waiting for a cleanup owner's delete-approval reaction")
@@ -576,6 +641,9 @@ func (a *App) deleteStep(ctx context.Context, entry config.Entry, k pluginapi.Ke
 		a.deleteFailed(ctx, entry, k, s, errors.New("the archived thread could not be read"), now)
 		return
 	}
+	if threadMatches(entry, fresh.Messages) && carryGone(fresh.Messages) {
+		return
+	}
 	if !threadMatches(entry, fresh.Messages) || !approved(ws, fresh.Messages) {
 		off(statusWaiting, errDeleteCancelled.Error())
 		return
@@ -598,6 +666,19 @@ func (a *App) deleteStep(ctx context.Context, entry config.Entry, k pluginapi.Ke
 		if e := a.deleteAllowedNow(cur.Workspace, k, s.Epoch); e != nil {
 			return e
 		}
+		// The carry authorization, on the archive the deletion is bound
+		// to: the current rule alone never deletes a carried thread.
+		held, e := a.carryFor(ws.ID, k, s.Epoch)
+		if e != nil {
+			return e
+		}
+		if held != nil && !carryApproved(cur.Workspace, held, locked.Messages) {
+			reason, e := a.carryLost(cur.Workspace, k, held, locked.Messages)
+			if e != nil {
+				return e
+			}
+			return &errKept{reason: reason}
+		}
 		if !stepEnabled(cur.Workspace, stepSave) {
 			return nil
 		}
@@ -606,6 +687,19 @@ func (a *App) deleteStep(ctx context.Context, entry config.Entry, k pluginapi.Ke
 	out, e := a.deleteArchivedThread(ctx, entry, k, "Built-in workflow", guard)
 	var kept *errKept
 	switch {
+	case errors.Is(e, errWorkflowChanged) && a.ruleMovedOn(ws, s):
+		// The settings changed while this job ran: the delete stays
+		// scheduled from the same moment (under a changed undo window, the
+		// new one), and the next run checks it under the new settings (a
+		// new epoch has by then carried it, or kept it with the reason).
+		s.Status, s.Error = statusScheduled, ""
+		if cur, ok := a.Manager.Entry(ws.ID); ok {
+			s.Due += int64((cur.Workspace.Workflow.Delete.Undo - ws.Workflow.Delete.Undo) / time.Second)
+			if s.Due > now.Unix() && cur.Workspace.Workflow.Delete.Undo > 0 {
+				a.setMarker(ctx, cur, k, s, true)
+			}
+		}
+		return
 	case errors.Is(e, errDeleteCancelled) || errors.Is(e, errWorkflowChanged):
 		off(statusWaiting, e.Error())
 		return
@@ -630,6 +724,21 @@ func (a *App) deleteStep(ctx context.Context, entry config.Entry, k pluginapi.Ke
 	}
 	n, _ := out["deleted_count"].(int)
 	*s = stepState{Status: statusDone, Deleted: n, At: now.Unix()}
+}
+
+// ruleMovedOn reports whether ws, the settings a delete job started with,
+// are no longer current, or the delete epoch moved past s's: the next run
+// checks the delete again under the current settings.
+func (a *App) ruleMovedOn(ws pluginapi.Workspace, s *stepState) bool {
+	cur, ok := a.Manager.Entry(ws.ID)
+	if !ok || !stepEnabled(cur.Workspace, stepDelete) {
+		return false
+	}
+	if !reflect.DeepEqual(deletionPolicyOf(cur.Workspace), deletionPolicyOf(ws)) {
+		return true
+	}
+	ep, on, e := a.syncEpoch(cur.Workspace)
+	return e == nil && on && ep.id != s.Epoch
 }
 
 // deleteFailed records a failed delete; after the last retry the marker

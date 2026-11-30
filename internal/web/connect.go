@@ -110,6 +110,7 @@ func (a *App) connectCheck(w http.ResponseWriter, r *http.Request, entry config.
 	defer cancel()
 	reply := map[string]pasteReply{}
 	saved := false
+	savedKeys := []string{}
 	// The connection token first, so the others are checked against it.
 	keys := []string{}
 	for _, slot := range step.CredentialSlots {
@@ -141,6 +142,7 @@ func (a *App) connectCheck(w http.ResponseWriter, r *http.Request, entry config.
 				res = pasteReply{Messages: []string{"This token works but could not be saved. Environment credentials must be changed on the host."}}
 			} else {
 				saved = true
+				savedKeys = append(savedKeys, key)
 				if key == "cleanup_token" && ws.Cleanup.TokenEnv == "" {
 					cl, _ := raw["cleanup"].(map[string]any)
 					if cl == nil {
@@ -155,6 +157,7 @@ func (a *App) connectCheck(w http.ResponseWriter, r *http.Request, entry config.
 		reply[key] = res
 	}
 	if saved {
+		a.stepsOnWithLiveToken(entry, savedKeys)
 		_ = a.Manager.Reload()
 		a.reconcileBuiltin()
 		a.forgetProbe(ws.ID)

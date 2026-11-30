@@ -91,7 +91,7 @@ func (a *App) advancedSettings(w http.ResponseWriter, r *http.Request, csrf stri
 	if n := r.FormValue("moved"); n != "" {
 		pg.Notice = "Archive moved: " + n + " threads copied and verified. The old folder " + r.FormValue("old") + " was kept; delete it after you check the archive."
 	}
-	if ws.Workflow.Mode == pluginapi.WorkflowBuilder {
+	if ws.WorkflowSteps {
 		pg.Problems = a.workflowProblems(*entry)
 	}
 	render(http.StatusOK)

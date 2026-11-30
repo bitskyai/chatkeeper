@@ -24,6 +24,9 @@ type Health struct {
 	LastCapture       time.Time
 	Realtime          bool
 	RealtimeConnected bool
+	// RealtimeFailure is why the live connection cannot open, if the
+	// session says; zero while it is open or only reconnecting.
+	RealtimeFailure pluginapi.LiveFailure
 }
 type Runtime struct {
 	OnCapture func(pluginapi.Key)
@@ -61,7 +64,7 @@ type Runtime struct {
 	checks                            chan checkRequest
 	archives                          chan archiveRequest
 	activity                          []Activity
-	realtimeUp                        bool
+	realtimeUp, warnedNoLive          bool
 	// failures remembers the last reported cause per thread so a persistent
 	// failure is logged and shown once per change, not on every poll.
 	failures map[pluginapi.Key]string
@@ -851,7 +854,14 @@ func (r *Runtime) runOnce(ctx context.Context) error {
 	}
 	r.mu.Lock()
 	r.health.Realtime = caps.Realtime
+	// A new session opens its own connection: report it again.
+	r.realtimeUp, r.health.RealtimeConnected, r.health.RealtimeFailure = false, false, pluginapi.LiveFailure{}
+	warn := !caps.Realtime && r.Plugin.Manifest().Capabilities.Realtime && !r.warnedNoLive
+	r.warnedNoLive = r.warnedNoLive || warn
 	r.mu.Unlock()
+	if warn {
+		r.logger().Warn("no app token: workflow steps and instant capture are off", "workspace", r.Workspace.ID)
+	}
 	r.noteView(caps)
 	r.state("running", "")
 	realtime := make(chan error, 1)

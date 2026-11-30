@@ -24,18 +24,16 @@ func (a *App) builtinReconcile(ctx context.Context, entry config.Entry) error {
 	if e != nil {
 		return e
 	}
-	// Deletes still pending from an older epoch, or with Delete off, are
-	// called off: they were approved under another rule.
-	switch {
-	case !on:
-		if e := a.cancelPendingDeletes(ctx, entry, "", false, keptOff); e != nil {
-			return e
-		}
-	case a.sweptEpoch[ws.ID] != ep.id:
-		if e := a.cancelPendingDeletes(ctx, entry, ep.id, true, keptRule); e != nil {
-			return e
-		}
-		a.sweptEpoch[ws.ID] = ep.id
+	// With Delete off, every pending delete is called off. A new epoch
+	// already carried or kept each delete pending under the one before it
+	// (startEpochLocked); here the markers of the kept ones come off, and a
+	// pending delete of any other epoch, which nothing vouches for, is kept.
+	reason := keptRule
+	if !on {
+		reason = keptOff
+	}
+	if e := a.cancelPendingDeletes(ctx, entry, ep.id, on, reason); e != nil {
+		return e
 	}
 	newly := []string{}
 	for _, step := range builtinSteps {

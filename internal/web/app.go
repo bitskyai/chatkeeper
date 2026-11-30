@@ -59,9 +59,6 @@ type App struct {
 	builtin          *builtinRunner
 	// epochMu serialises the delete baseline (delete_safety.go).
 	epochMu sync.Mutex
-	// sweptEpoch is the delete epoch whose older pending deletes were
-	// last called off, per workspace (builtin.mu).
-	sweptEpoch map[string]string
 	// schedCache keeps the parsed scheduled runs per workspace (scheduled.go).
 	schedMu        sync.Mutex
 	schedCache     map[string]*scheduledCache
@@ -212,7 +209,7 @@ func NewApp(o Options) (*App, error) {
 		return nil, e
 	}
 	ctx, cancel := context.WithCancel(context.Background())
-	a := &App{opts: o, db: db, ctx: ctx, cancel: cancel, launchToken: o.LaunchToken, attempts: map[string]attempts{}, wizards: map[string]*wizard{}, checks: map[string]*checkState{}, actionSlots: make(chan struct{}, maxActionJobs), builtin: newBuiltinRunner(), sweptEpoch: map[string]string{}}
+	a := &App{opts: o, db: db, ctx: ctx, cancel: cancel, launchToken: o.LaunchToken, attempts: map[string]attempts{}, wizards: map[string]*wizard{}, checks: map[string]*checkState{}, actionSlots: make(chan struct{}, maxActionJobs), builtin: newBuiltinRunner()}
 	if o.Mode == "desktop" {
 		_, _ = db.Exec("DELETE FROM sessions; DELETE FROM setup_sessions")
 	}

@@ -41,6 +41,14 @@ type Server struct {
 	posts          []Completion
 	gates          map[string]chan struct{}
 	rejected       map[string]string
+	refuseSocket   string
+}
+
+// RefuseSocket makes apps.connections.open fail with code; "" accepts again.
+func (s *Server) RefuseSocket(code string) {
+	s.mu.Lock()
+	s.refuseSocket = code
+	s.mu.Unlock()
 }
 
 // RejectToken makes step completions with token fail with code (recorded).
@@ -352,6 +360,13 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request) {
 	case "apps.connections.open":
 		if r.Method != "POST" {
 			http.Error(w, "POST required", http.StatusMethodNotAllowed)
+			return
+		}
+		s.mu.Lock()
+		refused := s.refuseSocket
+		s.mu.Unlock()
+		if refused != "" {
+			_ = json.NewEncoder(w).Encode(map[string]any{"ok": false, "error": refused})
 			return
 		}
 		doc["url"] = "wss://socket.slack.com/socket"

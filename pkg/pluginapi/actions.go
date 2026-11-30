@@ -234,7 +234,10 @@ const (
 // thread file, notify, delete from the source. Every optional step is off by
 // default.
 type BuiltinWorkflow struct {
-	Mode     string
+	Mode string
+	// StepsOff records that the user turned the platform's automation
+	// steps off, so saving a live-connection token never turns them on.
+	StepsOff bool
 	SaveFile SaveFileStep
 	Notify   NotifyStep
 	Delete   DeleteStep

@@ -238,6 +238,14 @@ func TestBuiltinWorkflowConfig(t *testing.T) {
 	if c, e = load(t, valid+"    workflow_steps: true\n", true); e != nil || c.Workspaces[0].Workspace.Builtin() {
 		t.Fatal("legacy workflow_steps must keep builder mode", e)
 	}
+	// The automation steps run beside the rule; steps_off remembers a
+	// user's choice.
+	if c, e = load(t, valid+"    workflow_steps: true\n    workflow: {mode: builtin}\n", true); e != nil || !c.Workspaces[0].Workspace.Builtin() || !c.Workspaces[0].Workspace.WorkflowSteps {
+		t.Fatal("steps beside the rule", e)
+	}
+	if c, e = load(t, valid+"    workflow_steps: false\n    workflow: {mode: builtin, steps_off: true}\n", true); e != nil || !c.Workspaces[0].Workspace.Workflow.StepsOff {
+		t.Fatal("steps_off", e)
+	}
 	full := valid + approval + "    workflow: {mode: builtin, save_file: {enabled: true, format: txt, folder: \"{channel}/{yyyy}\"}, notify: {enabled: true, reaction: inbox_tray}, delete: {enabled: true, undo_minutes: 2.5}}\n"
 	if c, e = load(t, full, true); e != nil {
 		t.Fatal(e)
@@ -252,7 +260,7 @@ func TestBuiltinWorkflowConfig(t *testing.T) {
 	}
 	for name, s := range map[string]string{
 		"bad mode":           valid + "    workflow: {mode: zapier}\n",
-		"mode contradicts":   valid + "    workflow_steps: true\n    workflow: {mode: builtin}\n",
+		"mode contradicts":   valid + "    workflow_steps: false\n    workflow: {mode: builder}\n",
 		"unknown key":        valid + "    workflow: {archive: {}}\n",
 		"bad format":         valid + "    workflow: {save_file: {format: pdf}}\n",
 		"absolute folder":    valid + "    workflow: {save_file: {folder: /etc}}\n",

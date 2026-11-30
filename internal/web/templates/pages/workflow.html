@@ -1,6 +1,7 @@
 {{define "rules"}}{{$v := .}}<section id="rules" class="rules">
 {{if .Others}}<p class="muted">Workspace <strong>{{.Workspace}}</strong> · {{range .Others}}<a href="/workflow?workspace={{.}}">{{.}}</a> {{end}}</p>{{else}}<p class="muted">Workspace <strong>{{.Workspace}}</strong></p>{{end}}
 {{with .Join}}<div class="problem" role="alert">{{if .Private}}<p>ChatKeeper isn't in {{.Label}}. Invite it from that channel:</p><code id="invite-fix">/invite @ChatKeeper</code> <button class="secondary small" type="button" data-copy="invite-fix">Copy</button>{{else}}<p>ChatKeeper isn't in {{.Label}}.</p><form method="post" action="/workflow/join"><input type="hidden" name="csrf" value="{{$v.CSRF}}"><input type="hidden" name="workspace" value="{{$v.Workspace}}"><input type="hidden" name="channel" value="{{.ID}}"><button>Join {{.Label}}</button></form>{{end}}</div>{{end}}
+{{template "problems" .Problems}}
 <form class="panel rule-form" method="post" action="/workflow?workspace={{.Workspace}}" data-rules>
 <input type="hidden" name="csrf" value="{{.CSRF}}"><input type="hidden" name="workspace" value="{{.Workspace}}"><input type="hidden" name="delete" value="{{if .Delete}}on{{else}}off{{end}}">
 <div aria-live="polite" class="rules-status">{{if .Error}}<p class="notice error" role="alert">{{.Error}}</p>{{else if .Notice}}<p class="notice success">{{.Notice}}</p>{{end}}</div>

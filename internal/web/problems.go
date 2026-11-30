@@ -43,7 +43,12 @@ type probeState struct {
 // problemCard is one dashboard problem with its fix.
 type problemCard struct {
 	Text string
+	// Code is the platform's error code, shown in small print.
+	Code string
 	Fix  []fixAction
+	// Soft problems say what is off without changing the status word:
+	// the workspace still does what its rule says.
+	Soft bool
 }
 
 // fixAction is a link, a form post, or text to copy.
@@ -54,6 +59,8 @@ type fixAction struct {
 	Copy, CopyID    string
 	Secondary       bool
 	Workspace, CSRF string
+	// External links open the platform's own pages in a new tab.
+	External bool
 }
 
 // savedCredentials resolves the workspace's saved credentials, including the
@@ -178,6 +185,13 @@ func (a *App) problems(running *app.Running, p probeState, csrf string) []proble
 	if p.done && p.hasAccess && deleteOn(ws) && p.access.Level == "own" && ws.Cleanup.AllowOthers {
 		add("You're no longer a "+platform+" admin, so only your own messages can be deleted.", fixAction{Label: "Ask an admin", Copy: "Please make me a " + platform + " admin again, or run ChatKeeper setup as an admin, so ChatKeeper can delete whole threads that I mark.", CopyID: "ask-admin-" + ws.ID})
 	}
+	live := a.liveProblems(running)
+	for _, c := range live {
+		if !c.Soft {
+			add(c.Text, c.Fix...)
+			cards[len(cards)-1].Code = c.Code
+		}
+	}
 	if p.done {
 		if len(p.health.Missing) > 0 {
 			// One card for the first channel; joining fixes the rest the same way.
@@ -219,10 +233,67 @@ func (a *App) problems(running *app.Running, p probeState, csrf string) []proble
 	if legacy := legacySettings(ws); len(legacy) > 0 && ws.Cleanup.Enabled {
 		add("This workspace uses older delete settings ("+legacySummary(ws)+").", fixAction{Label: "Use recommended settings", URL: "/workflow?" + url.Values{"workspace": {ws.ID}, "open": {"more"}}.Encode()})
 	}
+	for _, c := range live {
+		if c.Soft {
+			cards = append(cards, c)
+		}
+	}
 	if len(cards) > 2 {
 		cards = cards[:2]
 	}
 	return cards
+}
+
+// liveProblems says, in one line each, that the live connection is off:
+// its token was never pasted, or the platform does not accept it. Each
+// links to the paste box. Home and Rules both show them.
+func (a *App) liveProblems(running *app.Running) []problemCard {
+	ws := running.Entry.Workspace
+	if running.Paused || running.Suspended {
+		return nil
+	}
+	cards := []problemCard{}
+	fix := func(step pluginapi.SetupStep) []fixAction {
+		if step.UpgradeFix == "" || !config.Writable(a.opts.Config) {
+			return nil
+		}
+		return []fixAction{{Label: step.UpgradeFix, URL: "/settings/connect?" + url.Values{"workspace": {ws.ID}, "step": {step.ID}}.Encode(), Workspace: ws.ID}}
+	}
+	missing := a.missingUpgrades(running)
+	for _, step := range missing {
+		if step.UpgradeNeed != "" {
+			// The rule still runs, only slower; steps instead of the rule
+			// do not run at all.
+			cards = append(cards, problemCard{Text: step.UpgradeNeed, Fix: fix(step), Soft: ws.Builtin()})
+		}
+	}
+	if failure := running.Runtime.Health().RealtimeFailure; failure.Text != "" && len(missing) == 0 {
+		card := problemCard{Text: failure.Text, Code: failure.Code}
+		for _, l := range failure.Links {
+			card.Fix = append(card.Fix, fixAction{Label: l.Label, URL: l.URL, External: true, Secondary: failure.Paste})
+		}
+		// The paste box only when a new token is the fix.
+		if failure.Paste {
+			for _, step := range running.Entry.Plugin.SetupFlow() {
+				if step.Upgrade != "" && step.UpgradeFix != "" {
+					card.Fix = append(card.Fix, fix(step)...)
+					break
+				}
+			}
+		}
+		cards = append(cards, card)
+	}
+	return cards
+}
+
+// hard reports whether any card is more than a note.
+func hard(cards []problemCard) bool {
+	for _, c := range cards {
+		if !c.Soft {
+			return true
+		}
+	}
+	return false
 }
 
 // failingDelete finds a thread whose delete failed for good.
@@ -247,7 +318,7 @@ func (a *App) status(running *app.Running, p probeState, cards []problemCard) st
 		return status{Word: "Paused", Kind: "paused"}
 	case p.done && p.health.Rejected || health.State == "failed" || health.State == "quarantined" || health.State == "stopped":
 		return status{Word: "Not connected", Kind: "off"}
-	case len(cards) > 0:
+	case hard(cards):
 		return status{Word: "Needs attention", Kind: "attention"}
 	case health.Realtime:
 		return status{Word: "Working · instant", Kind: "ok"}

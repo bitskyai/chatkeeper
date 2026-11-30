@@ -103,12 +103,50 @@ func TestPlatformBoundaries(t *testing.T) {
 // Error text, pages, help and docs may only send people to pages that exist.
 // Settings has two sub-pages, Integrations and Advanced, written
 // "Settings > Name"; everything else is on Workflow, the page that was
-// called Rules. The old Cleanup and "Delete from ..." settings pages and the
-// "Stop automatic cleanup" button are gone.
+// called Rules. The old Workflow, Workflow steps, Cleanup and "Delete from
+// ..." settings pages and the "Stop automatic cleanup" button are gone:
+// "Settings > Workflow" still names a removed page, "the Workflow page" names
+// today's.
+var (
+	settingsPage = regexp.MustCompile(`Settings\s*(?:>|&gt;)\s*\**([A-Za-z]+)`)
+	gonePage     = regexp.MustCompile(`(?i)stop automatic cleanup|\bthe (?:Cleanup|Workflow steps|Workflow settings) (?:page|tab)\b|\bthe Workflow tab\b`)
+)
+
+// removedPages returns what in line names a page or button that is gone.
+func removedPages(line string) []string {
+	var out []string
+	for _, m := range settingsPage.FindAllStringSubmatch(line, -1) {
+		if m[1] != "Integrations" && m[1] != "Advanced" {
+			out = append(out, m[0])
+		}
+	}
+	if m := gonePage.FindString(line); m != "" {
+		out = append(out, m)
+	}
+	return out
+}
+
+func TestRemovedPageList(t *testing.T) {
+	for _, line := range []string{
+		"Open the Workflow page.", "Change it on Workflow.", "Settings > Integrations", "Settings > Advanced",
+	} {
+		if m := removedPages(line); len(m) != 0 {
+			t.Errorf("%q is a page that exists, got %q", line, m)
+		}
+	}
+	for _, line := range []string{
+		"Settings > Workflow", "Settings &gt; Workflow steps", "Settings > Cleanup", "Settings > **Delete from the platform**",
+		"the Cleanup page", "the cleanup tab", "the Workflow steps page", "the Workflow settings page", "the Workflow tab",
+		"Click Stop automatic cleanup",
+	} {
+		if len(removedPages(line)) == 0 {
+			t.Errorf("%q names a removed page and was allowed", line)
+		}
+	}
+}
+
 func TestNoReferenceToRemovedPages(t *testing.T) {
 	root := "../.."
-	settings := regexp.MustCompile(`Settings\s*(?:>|&gt;)\s*\**([A-Za-z]+)`)
-	gone := regexp.MustCompile(`(?i)stop automatic cleanup|\bthe Cleanup (?:page|tab)\b`)
 	e := filepath.WalkDir(root, func(name string, d fs.DirEntry, e error) error {
 		if e != nil {
 			return e
@@ -136,12 +174,7 @@ func TestNoReferenceToRemovedPages(t *testing.T) {
 			return e
 		}
 		for i, line := range strings.Split(string(b), "\n") {
-			for _, m := range settings.FindAllStringSubmatch(line, -1) {
-				if m[1] != "Integrations" && m[1] != "Advanced" {
-					t.Errorf("%s:%d: %q names a Settings page that does not exist", rel, i+1, m[0])
-				}
-			}
-			if m := gone.FindString(line); m != "" {
+			for _, m := range removedPages(line) {
 				t.Errorf("%s:%d: %q names a removed page or button", rel, i+1, m)
 			}
 		}
