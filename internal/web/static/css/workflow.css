@@ -1,1 +1,55 @@
 /* Styles for the Workflow page and its editor. Shared styles stay in app.css. */
+
+/* The page: workspace and status, the sentence, then the editor. */
+.wf-top { display: flex; flex-wrap: wrap; gap: 8px 16px; align-items: center; justify-content: space-between; }
+.wf-top p { margin: 0; }
+.wf-run { display: flex; gap: 10px; align-items: center; margin: 0; }
+.wf-summary { border-left: 4px solid var(--accent); background: var(--panel); border-radius: 0 12px 12px 0; padding: 12px 16px; margin: 16px 0; }
+.wf-foot { margin: 14px 0 0; font-size: 14px; }
+.wf-builder { font-size: 14px; }
+
+/* The editor: one card that starts the workflow, then its steps, joined by a line. */
+.rule-form.wf, .wf-page .wf-summary, .wf-page .wf-top, .wf-page .wf-builder { max-width: 44rem; }
+.wf-flow { display: flex; flex-direction: column; }
+.wf-card { border: 1px solid var(--border); border-radius: 14px; background: var(--panel); padding: 14px 18px; box-shadow: 0 1px 2px #1623420d; }
+.wf-card.wf-start { border-color: var(--accent); }
+.wf-card p { margin: 8px 0; }
+.wf-card-head { display: flex; flex-wrap: wrap; gap: 8px 12px; align-items: center; justify-content: space-between; }
+.wf-card-head h2 { font-size: 1.05rem; margin: 0; display: flex; align-items: center; gap: 10px; }
+.wf-badge { display: inline-grid; place-items: center; flex-shrink: 0; width: 26px; height: 26px; border-radius: 8px; background: var(--soft); color: var(--accent); font-size: 14px; font-weight: 700; }
+.wf-start .wf-badge { background: var(--accent); color: #fff; }
+.wf-state { font-size: 13px; color: var(--muted); border: 1px solid var(--border); border-radius: 999px; padding: 1px 10px; }
+.wf-line { width: 2px; height: 22px; margin-left: 30px; background: var(--border); }
+.wf-off { background: transparent; }
+.wf-off > p, .wf-off > .wf-row { color: var(--muted); }
+.wf-row { display: flex; flex-wrap: wrap; gap: 6px 12px; align-items: center; margin: 10px 0; }
+.wf-row .choice, .wf-card-head .wf-toggle { margin: 0; }
+.wf-label { flex: 0 0 11rem; color: var(--muted); font-size: 15px; }
+.wf-card select { display: inline-block; width: auto; max-width: 100%; min-height: 0; margin: 0; padding: 2px 8px; font: inherit; font-weight: 650; color: var(--accent); background: var(--soft); border-color: var(--accent); field-sizing: content; }
+.wf-card code { background: var(--soft); border-radius: 6px; padding: 1px 6px; font-size: .9em; overflow-wrap: anywhere; }
+.rule-form.wf .wf-more { margin: 6px 0 0; font-size: 14px; }
+.wf-more label { margin: 10px 0; }
+
+/* A field's choices open in place, under the field. */
+.wf .pop { display: inline-block; position: relative; margin: 0; }
+.wf .pop > summary { display: inline-block; list-style: none; padding: 2px 12px; border: 1px solid var(--accent); border-radius: 8px; background: var(--soft); color: var(--accent); font-weight: 650; line-height: 1.6; cursor: pointer; overflow-wrap: anywhere; }
+.wf .pop > summary::-webkit-details-marker { display: none; }
+.wf .pop > summary:focus-visible { outline: 3px solid #8588ee; outline-offset: 2px; }
+.wf-emoji-name { font-weight: 400; font-size: 14px; }
+
+/* An on/off step: a checkbox drawn as the same switch the delete step uses. */
+.wf-toggle { display: inline-flex; align-items: center; gap: 8px; padding: 4px 12px; border-radius: 999px; background: var(--soft); color: var(--accent); font-size: 14px; font-weight: 650; cursor: pointer; }
+.wf-toggle input { position: absolute; opacity: 0; width: 1px; height: 1px; }
+.wf-toggle:has(input:checked) .switch-track { background: var(--accent); }
+.wf-toggle:has(input:checked) .switch-track::after { left: 16px; background: #fff; }
+.wf-toggle:has(input:focus-visible) { outline: 3px solid #8588ee; outline-offset: 2px; }
+.wf-toggle:has(input:disabled) { opacity: .6; cursor: default; }
+.wf-card-head .switch { margin-left: 0; border-radius: 999px; }
+.wf-card .consent { border: 1px solid var(--accent); border-radius: 12px; padding: 12px 16px; background: var(--soft); margin: 12px 0 4px; }
+.wf-setup > .consent { margin-top: 20px; }
+
+@media (max-width: 600px) {
+  .wf-label { flex-basis: 100%; }
+  .wf-card { padding: 12px 14px; }
+  .wf-line { margin-left: 26px; }
+}

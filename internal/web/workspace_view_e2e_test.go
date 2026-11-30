@@ -85,7 +85,11 @@ func TestBrowserRulesAndDashboard(t *testing.T) {
 			}
 			clean := func(where string) {
 				t.Helper()
-				if m := banned.FindString(offNav(text())); m != "" {
+				list := banned
+				if where == "rules" {
+					list = rebuiltBanned
+				}
+				if m := list.FindString(offNav(text())); m != "" {
 					t.Errorf("%s shows %q", where, m)
 				}
 			}
@@ -120,7 +124,7 @@ func TestBrowserRulesAndDashboard(t *testing.T) {
 			if edit != "/workflow?workspace=fixture" {
 				t.Fatalf("Edit rule goes to %q", edit)
 			}
-			run(chromedp.Navigate(server.URL+edit), chromedp.Poll[chromedp.Void](`document.querySelector('h1')?.innerText === 'Rules'`), has("More options"))
+			run(chromedp.Navigate(server.URL+edit), chromedp.Poll[chromedp.Void](`document.querySelector('h1')?.innerText === 'Workflow'`), has("Starts when"), has("Make a thread file"))
 			clean("rules")
 			noOverflow("rules")
 			capture("rules")
@@ -152,7 +156,7 @@ func TestBrowserRulesAndDashboard(t *testing.T) {
 			if ws := f.workspace(); !deleteOn(ws) {
 				t.Error("consent did not turn delete on")
 			}
-			run(chromedp.Click(chromedp.CSS(`#more-options > summary`)), has("Also save a thread file"))
+			run(chromedp.Click(chromedp.CSS(`details[data-pop=more] > summary`)), has("Subfolder for thread files"))
 			capture("rules-more")
 
 			// Logs holds the technical parts.

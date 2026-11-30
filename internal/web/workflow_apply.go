@@ -22,14 +22,37 @@ import (
 
 var reactionName = regexp.MustCompile(`^[a-z0-9_+'-]{1,100}$`)
 
-// applyRule saves one change of the sentence or More options. It returns a
-// short notice on success, what to fix, or the sentence a person confirms
-// before the people they chose can delete.
+// Fields the editor posts beside the ones in workflow_form.go: the two
+// status emoji (short names) and the thread file's format.
+const (
+	fieldNotifyReaction = "notify_reaction"
+	fieldMarkerReaction = "marker_reaction"
+	fieldSaveFormat     = "save_format"
+)
+
+// ruleSetup is what applyRule is given for a workspace that setup has just
+// written and that is not running yet: who the pasted token belongs to and
+// the people setup offered.
+type ruleSetup struct {
+	access pluginapi.DeleteAccess
+	people []pluginapi.Choice
+}
+
+// applyRule saves one change of the workflow editor, from the Workflow page
+// or from setup screen 2. It returns a short notice on success, what to
+// fix, or the sentence a person confirms before the people they chose can
+// delete.
 //
 // Who may delete changes only through the who control (who_changed), and
 // adding someone needs owners_consent; every other save keeps the delete
 // owners exactly as they are.
 func (a *App) applyRule(ctx context.Context, id string, f url.Values) (string, string, string) {
+	return a.applyRuleFor(ctx, id, f, nil)
+}
+
+// applyRuleFor is applyRule; setup passes what it already knows about a
+// workspace that is not running yet.
+func (a *App) applyRuleFor(ctx context.Context, id string, f url.Values, setup *ruleSetup) (string, string, string) {
 	if !config.Writable(a.opts.Config) {
 		return "", "This configuration is managed. Change it in the configuration file.", ""
 	}
@@ -53,7 +76,9 @@ func (a *App) applyRule(ctx context.Context, id string, f url.Values) (string, s
 	manifest := entry.Plugin.Manifest()
 	running := a.running(id)
 	var access pluginapi.DeleteAccess
-	if running != nil {
+	if setup != nil {
+		access = setup.access
+	} else if running != nil {
 		// The token owner is what "You" means, so wait for the first probe.
 		p := a.probe(running)
 		for i := 0; !p.done && i < 250 && ctx.Err() == nil; i++ {
@@ -72,6 +97,9 @@ func (a *App) applyRule(ctx context.Context, id string, f url.Values) (string, s
 	del := mapIn(wf, "delete")
 	recommended := f.Get("recommended") == "1" && f.Get("consent") == "1"
 	dir := a.cachedDirectory(ctx, *entry, -1)
+	if setup != nil {
+		dir.people = setup.people
+	}
 
 	// Emoji.
 	reactions := ws.Trigger.Reactions
@@ -79,7 +107,8 @@ func (a *App) applyRule(ctx context.Context, id string, f url.Values) (string, s
 		if !reactionName.MatchString(emoji) {
 			return "", "Choose an emoji from the list.", ""
 		}
-		if emoji == ws.Workflow.Notify.Reaction || emoji == ws.Workflow.Delete.Marker {
+		// A status emoji changed in the same save is judged below.
+		if emoji == firstNonEmpty(strings.Trim(f.Get(fieldNotifyReaction), ":"), ws.Workflow.Notify.Reaction) || emoji == firstNonEmpty(strings.Trim(f.Get(fieldMarkerReaction), ":"), ws.Workflow.Delete.Marker) {
 			return "", "ChatKeeper adds that emoji itself. Choose another one.", ""
 		}
 		reactions = []string{emoji}
@@ -97,6 +126,12 @@ func (a *App) applyRule(ctx context.Context, id string, f url.Values) (string, s
 		known := map[string]bool{}
 		for _, p := range dir.people {
 			known[p.ID] = true
+		}
+		// Everyone the pickers list, people and apps alike.
+		if setup == nil && running != nil {
+			for _, p := range a.directory(ctx, id).People {
+				known[p.ID] = true
+			}
 		}
 		for _, o := range ws.Trigger.Owners {
 			known[o] = true
@@ -208,10 +243,55 @@ func (a *App) applyRule(ctx context.Context, id string, f url.Values) (string, s
 		}
 	}
 
-	// More options.
+	// The status emoji (#94). Each must differ from the emoji that starts
+	// the workflow and from the other one.
+	notifyEmoji := ws.Workflow.Notify.Reaction
+	if nt, ok := wf["notify"].(map[string]any); ok {
+		notifyEmoji, _ = nt["reaction"].(string)
+	}
+	wasNotify := notifyEmoji
+	markerEmoji := ws.Workflow.Delete.Marker
+	for _, c := range []struct {
+		field string
+		value *string
+	}{{fieldNotifyReaction, &notifyEmoji}, {fieldMarkerReaction, &markerEmoji}} {
+		name := strings.Trim(f.Get(c.field), ":")
+		if name == "" || name == *c.value {
+			continue
+		}
+		if !reactionName.MatchString(name) {
+			return "", "Choose an emoji from the list.", ""
+		}
+		*c.value = name
+	}
+	if notifyEmoji != wasNotify || markerEmoji != ws.Workflow.Delete.Marker {
+		if slices.Contains(reactions, notifyEmoji) || slices.Contains(reactions, markerEmoji) {
+			return "", "Choose a different emoji; this one starts the workflow.", ""
+		}
+		if notifyEmoji != "" && notifyEmoji == markerEmoji {
+			return "", "Choose a different emoji; ChatKeeper already uses this one for the other mark.", ""
+		}
+		if notifyEmoji != wasNotify {
+			mapIn(wf, "notify")["reaction"] = notifyEmoji
+		}
+		if _, on := del["marker"]; on && markerEmoji != "" {
+			del["marker"] = markerEmoji
+		}
+	}
+
+	// The step switches and what they hold.
 	if f.Get("options") == "1" {
 		sf := mapIn(wf, "save_file")
 		sf["enabled"] = f.Get("save_file") == "on"
+		if format := f.Get(fieldSaveFormat); format != "" {
+			canonical, ok := config.WorkflowFormats[format]
+			if !ok {
+				return "", "Choose one of the listed file formats.", ""
+			}
+			if canonical != ws.Workflow.SaveFile.Format {
+				sf["format"] = canonical
+			}
+		}
 		if _, has := sf["format"]; !has {
 			sf["format"] = pluginapi.FormatMarkdown
 		}
@@ -225,15 +305,14 @@ func (a *App) applyRule(ctx context.Context, id string, f url.Values) (string, s
 			sf["folder"] = folder
 		}
 		nt := mapIn(wf, "notify")
-		reaction, _ := nt["reaction"].(string)
-		if reaction == "" && manifest.Defaults.Notify != "" && !slices.Contains(reactions, manifest.Defaults.Notify) {
-			reaction = manifest.Defaults.Notify
-			nt["reaction"] = reaction
+		if notifyEmoji == "" && manifest.Defaults.Notify != "" && !slices.Contains(reactions, manifest.Defaults.Notify) && manifest.Defaults.Notify != markerEmoji {
+			notifyEmoji = manifest.Defaults.Notify
+			nt["reaction"] = notifyEmoji
 		}
-		nt["enabled"] = f.Get("notify") == "on" && (reaction != "" || nt["reply"] == true)
+		nt["enabled"] = f.Get("notify") == "on" && (notifyEmoji != "" || nt["reply"] == true)
 		if f.Get("marker") == "on" {
-			marker := firstNonEmpty(ws.Workflow.Delete.Marker, manifest.Defaults.Marker)
-			if marker != "" && !slices.Contains(reactions, marker) && marker != reaction {
+			marker := firstNonEmpty(markerEmoji, manifest.Defaults.Marker)
+			if marker != "" && !slices.Contains(reactions, marker) && marker != notifyEmoji {
 				del["marker"] = marker
 			}
 		} else {
@@ -352,7 +431,7 @@ func (a *App) applyRule(ctx context.Context, id string, f url.Values) (string, s
 		return "", "That change was not saved: the settings did not pass the check. Try another choice.", ""
 	}
 	if e := a.Manager.Reload(); e != nil {
-		return "", "Saved, but ChatKeeper could not restart this workspace. Open Logs for details.", ""
+		return "", "Saved, but ChatKeeper could not restart this workspace. Open Activity for details.", ""
 	}
 	a.reconcileBuiltin()
 	a.forgetProbe(ws.ID)

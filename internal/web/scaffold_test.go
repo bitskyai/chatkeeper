@@ -118,6 +118,8 @@ func TestDirectoryReadsFactsAndRefreshDropsThem(t *testing.T) {
 	if _, ok := f.a.running("fixture").Entry.Plugin.(pluginapi.FactReader); !ok {
 		t.Fatal("the fixture's plugin has no FactReader")
 	}
+	// The Workflow page has read the directory already; start from nothing kept.
+	f.a.forgetFacts("fixture")
 	before := f.fake.Calls("users.list")
 	facts := f.a.directory(context.Background(), "fixture")
 	if len(facts.People) == 0 || len(facts.Channels) == 0 || len(facts.Emoji) == 0 || facts.Plan.State != pluginapi.PlanUnknown {
@@ -189,14 +191,13 @@ func TestSharedPartialsExistAndTakeTheirArguments(t *testing.T) {
 	}
 	people, _ := dict("Name", "owners", "Values", []string{"UOWNER"}, "Workspace", "fixture")
 	for name, arg := range map[string]any{
-		"emoji-picker":    picker,
-		"people-picker":   people,
-		"workflow-editor": workflowEditorView{Mode: editorSetup, Consent: true, Legacy: []string{"An older setting."}, rulesView: &rulesView{}},
-		"capabilities":    []pluginapi.Capability{{Key: "builder_steps", State: pluginapi.CapabilityUnavailable, Why: "Needs a paid plan."}},
-		"unavailable":     pluginapi.Capability{Key: "builder_steps", State: pluginapi.CapabilityUnavailable},
-		"notice":          pluginapi.RateState{},
-		"app-update":      pluginapi.AppUpdate{Lines: []string{"a line"}},
-		"builder":         nil,
+		"emoji-picker":  picker,
+		"people-picker": people,
+		"capabilities":  []pluginapi.Capability{{Key: "builder_steps", State: pluginapi.CapabilityUnavailable, Why: "Needs a paid plan."}},
+		"unavailable":   pluginapi.Capability{Key: "builder_steps", State: pluginapi.CapabilityUnavailable},
+		"notice":        pluginapi.RateState{},
+		"app-update":    pluginapi.AppUpdate{Lines: []string{"a line"}},
+		"builder":       nil,
 	} {
 		var out bytes.Buffer
 		if pages.Lookup(name) == nil {
@@ -205,6 +206,15 @@ func TestSharedPartialsExistAndTakeTheirArguments(t *testing.T) {
 		}
 		if e := pages.ExecuteTemplate(&out, name, arg); e != nil || out.Len() != 0 {
 			t.Errorf("%s: %v, %q (empty until its owner builds it)", name, e, out.String())
+		}
+	}
+	// The workflow editor is built: it renders in both modes, also from a
+	// view that holds nothing yet.
+	for _, mode := range []string{editorPage, editorSetup} {
+		var out bytes.Buffer
+		view := &rulesView{Mode: mode, Legacy: []string{"An older setting."}}
+		if e := pages.ExecuteTemplate(&out, "workflow-editor", view.Editor()); e != nil || !strings.Contains(out.String(), "Starts when") {
+			t.Errorf("workflow-editor in mode %s: %v, %q", mode, e, out.String())
 		}
 	}
 	// One file, one owner: every page and partial the plan names is there.
@@ -235,7 +245,7 @@ func TestWorkflowFieldNamesAreTheOnesTheWritePathReads(t *testing.T) {
 			t.Errorf("applyRule does not read %q", field)
 		}
 	}
-	page, e := templates.ReadFile("templates/pages/workflow.html")
+	page, e := templates.ReadFile("templates/partials/workflow_editor.html")
 	if e != nil {
 		t.Fatal(e)
 	}

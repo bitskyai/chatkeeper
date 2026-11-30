@@ -117,7 +117,7 @@ func TestWizardBackTestSkipPickerAndCheckNow(t *testing.T) {
 		t.Fatal("secret rendered")
 	}
 	c.do("POST", "/setup/step", url.Values{"action": {"continue"}})
-	c.expect("Your rule", "More options")
+	c.expect("Your rule", "Starts when")
 	c.do("POST", "/setup/back", nil)
 	c.expect("Connect Slack", `data-paste`)
 	c.do("POST", "/setup/step", url.Values{"action": {"continue"}})

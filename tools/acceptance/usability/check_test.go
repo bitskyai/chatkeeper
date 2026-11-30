@@ -27,6 +27,10 @@ func TestBannedCopy(t *testing.T) {
 func TestWorkflowIsAllowedOnlyAsThePageOrOnRebuiltPages(t *testing.T) {
 	const nav = "Home\nWorkflow\nSaved threads\nActivity\nSettings\nSign out\n"
 	for _, route := range []string{"/", "/workflow", "/workflow/", "/setup/step"} {
+		if rebuiltPage(route) {
+			// Rebuilt since: it is held to the redesign's list, below.
+			continue
+		}
 		if v := pageViolations(route, nav+"Rules\nWhen you react, ChatKeeper saves the whole thread."); len(v) != 0 {
 			t.Errorf("%s: the navigation alone gave %v", route, v)
 		}

@@ -2,14 +2,13 @@ package web
 
 import (
 	"context"
-
 	"net/http"
 	"net/url"
-
 	"slices"
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/bitskyai/chatkeeper/internal/app"
@@ -18,18 +17,24 @@ import (
 	"github.com/bitskyai/chatkeeper/pkg/pluginapi"
 )
 
-// The Rules page is the whole configuration of a workspace as one sentence
-// with inline controls (docs/design/simple-setup.md §2.2):
+// The Workflow page is the whole configuration of a workspace
+// (docs/design/v2-non-technical.md §2.3): one read-only sentence that says
+// what is saved now, and below it the editor, laid out as one card that
+// starts the workflow and the steps that follow it:
 //
-//	When [you ▾] react with [🗄️ ▾] in [all channels ChatKeeper is in ▾],
-//	ChatKeeper saves the whole thread to <folder> and deletes it from the
-//	platform after [1 minute ▾]. [Delete ● on]
+//	⚡ Starts when   someone reacts with [🗄️ ▾] · who [you ▾] · where [all channels ▾]
+//	1  Save the thread         always on
+//	2  Make a thread file      [on]  [Markdown ▾]
+//	3  Mark it                 when saved [📥 ▾] · while it waits [⏳ ▾]
+//	4  Delete it               [on]  after [1 minute ▾]
 //
+// The steps are fixed and in a fixed order: saving comes before deleting.
 // Every control saves as soon as it changes, through the validated config
-// writer. Turning delete on always shows the consent first. "Anyone" saves
-// only; deleting stays with the installer and the people they chose.
-// Configurations the sentence cannot express keep working and are listed
-// read-only under More options, with "Use recommended settings".
+// writer, so the sentence always says what is in effect. Turning delete on
+// always shows the consent first. "Anyone" saves only; deleting stays with
+// the installer and the people they chose. Configurations the editor cannot
+// express keep working and are listed read-only, with "Use recommended
+// settings".
 
 // ruleMinutes are the undo windows the sentence offers.
 var ruleMinutes = []int{0, 1, 10, 60, 1440}
@@ -40,6 +45,9 @@ type sentenceView struct {
 	// Delete is true while anything deletes; Older when only settings the
 	// sentence cannot say (a batch schedule, platform steps) do.
 	Delete, Older, Anyone bool
+	// Marks is the emoji a saved thread gets, when that step is on. Only
+	// the Workflow page says it.
+	Marks string
 }
 
 type ruleChoice struct {
@@ -81,6 +89,129 @@ type rulesView struct {
 	// Self is the archive owner shown as "you" while the token's owner is
 	// unknown; the form keeps them among the owners.
 	Self string
+
+	// Mode is editorPage or editorSetup.
+	Mode string
+	// Paused: the workspace is not watching for reactions now.
+	Paused bool
+	// The two status emoji by name, and what each may be changed to.
+	NotifyName, MarkerName       string
+	NotifyChoices, MarkerChoices []ruleChoice
+	// Format is the thread file's format; Formats are the ones offered.
+	Format  string
+	Formats []ruleChoice
+	// Pickers: the shared emoji and people pickers are built, so they are
+	// placed instead of the plain lists.
+	Pickers bool
+	// Owners are the chosen people, for the people picker.
+	Owners []string
+	// What each emoji must differ from, for the emoji picker.
+	TriggerOthers, NotifyOthers, MarkerOthers []string
+	// BuilderOff says why the platform's own automation steps cannot be
+	// used here; nil when they can, or when nothing is known yet.
+	BuilderOff *pluginapi.Capability
+	// Setup holds what only setup screen 2 asks.
+	Setup *setupEditor
+}
+
+// setupEditor is what setup screen 2 adds to the editor: the workspace is
+// not saved yet, so it also asks its name and folder, and the person
+// agrees to deleting on the way out.
+type setupEditor struct {
+	Name, Folder string
+	// Level is what the pasted token can delete: all, own or none.
+	Level string
+}
+
+// Editor is the view the workflow editor takes.
+func (v *rulesView) Editor() workflowEditorView {
+	return workflowEditorView{Mode: v.Mode, Consent: v.ConfirmOwners != "", Legacy: v.Legacy, Sentence: v.Sentence, rulesView: v}
+}
+
+// pickersBuilt reports whether the shared emoji and people pickers render
+// anything yet. Until they do, the editor offers its own plain lists, so
+// every emoji and person can be chosen either way.
+var pickersBuilt = sync.OnceValue(func() bool {
+	for _, name := range []string{"emoji-picker", "people-picker"} {
+		t := pages.Lookup(name)
+		if t == nil {
+			return false
+		}
+		var b strings.Builder
+		_ = t.Execute(&b, map[string]any{"Name": "reaction", "Value": "", "Values": []string{}, "Exclude": []string{}, "Workspace": ""})
+		if strings.TrimSpace(b.String()) == "" {
+			return false
+		}
+	}
+	return true
+})
+
+// commonEmoji are offered first in the plain emoji lists.
+var commonEmoji = []string{"file_cabinet", "inbox_tray", "hourglass_flowing_sand", "eyes", "white_check_mark", "bookmark", "pushpin", "star", "floppy_disk", "package", "label", "wastebasket"}
+
+// fileFormats are the thread file formats, in the words the editor uses.
+var fileFormats = []ruleChoice{{ID: pluginapi.FormatMarkdown, Label: "Markdown"}, {ID: pluginapi.FormatText, Label: "Plain text"}, {ID: pluginapi.FormatJSON, Label: "JSON"}}
+
+// emojiChoices lists what an emoji field may be changed to: its value, the
+// common ones, then the directory's, never one of taken.
+func emojiChoices(value string, taken []string, reactions []pluginapi.Choice, more ...string) []ruleChoice {
+	out, seen := []ruleChoice{}, map[string]bool{}
+	glyphs := map[string]string{}
+	for _, c := range reactions {
+		if c.Glyph != "" {
+			glyphs[c.ID] = c.Glyph
+		}
+	}
+	add := func(id string, known bool) {
+		if id == "" || seen[id] || slices.Contains(taken, id) || known && glyphs[id] == "" {
+			return
+		}
+		seen[id] = true
+		out = append(out, ruleChoice{ID: id, Label: ":" + id + ":", Glyph: emojiGlyph(id, reactions), Selected: id == value})
+	}
+	add(value, false)
+	for _, id := range more {
+		add(id, false)
+	}
+	for _, id := range commonEmoji {
+		add(id, true)
+	}
+	for _, c := range reactions {
+		if len(out) >= 48 {
+			break
+		}
+		add(c.ID, true)
+	}
+	return out
+}
+
+// fillEmoji sets the three emoji fields of the editor.
+func (v *rulesView) fillEmoji(trigger, notify, marker string, defaults pluginapi.InstallDefaults, reactions []pluginapi.Choice) {
+	v.Emoji = trigger
+	v.NotifyName, v.MarkerName = firstNonEmpty(notify, defaults.Notify), firstNonEmpty(marker, defaults.Marker)
+	v.NotifyEmoji, v.MarkerEmoji = emojiGlyph(v.NotifyName, reactions), emojiGlyph(v.MarkerName, reactions)
+	v.TriggerOthers = []string{v.NotifyName, v.MarkerName}
+	v.NotifyOthers = []string{trigger, v.MarkerName}
+	v.MarkerOthers = []string{trigger, v.NotifyName}
+	v.Reactions = emojiChoices(trigger, v.TriggerOthers, reactions, defaults.Trigger)
+	v.NotifyChoices = emojiChoices(v.NotifyName, v.NotifyOthers, reactions, defaults.Notify)
+	v.MarkerChoices = emojiChoices(v.MarkerName, v.MarkerOthers, reactions, defaults.Marker)
+	v.Pickers = pickersBuilt()
+}
+
+// fillFormats sets the thread file's format choices.
+func (v *rulesView) fillFormats(format string) {
+	v.Format = firstNonEmpty(format, pluginapi.FormatMarkdown)
+	listed := false
+	for _, f := range fileFormats {
+		f.Selected = f.ID == v.Format
+		listed = listed || f.Selected
+		v.Formats = append(v.Formats, f)
+	}
+	if !listed {
+		// A format the list does not name (set in the file) stays as it is.
+		v.Formats = append(v.Formats, ruleChoice{ID: v.Format, Label: "As configured", Selected: true})
+	}
 }
 
 func emojiGlyph(name string, choices []pluginapi.Choice) string {
@@ -265,6 +396,13 @@ func (a *App) rules(w http.ResponseWriter, r *http.Request, csrf string) {
 		return
 	}
 	ctx := context.WithoutCancel(r.Context())
+	if r.Method == "GET" && r.Header.Get("HX-Request") == "true" {
+		// The page asking for its Recent list again: only that is read, so
+		// an open page asks the platform nothing.
+		v := &rulesView{Workspace: ws.ID, CSRF: csrf, Platform: running.Entry.Plugin.Manifest().Name, Mode: editorPage, Recent: a.recentRows(ctx, running, 20)}
+		a.render(w, page{Simple: true, Title: "Workflow", Kind: "rules", CSRF: csrf, Rules: v, Platform: v.Platform})
+		return
+	}
 	notice, problem, confirm := "", "", ""
 	if r.Method == "POST" {
 		notice, problem, confirm = a.applyRule(ctx, ws.ID, r.PostForm)
@@ -277,8 +415,12 @@ func (a *App) rules(w http.ResponseWriter, r *http.Request, csrf string) {
 	if confirm != "" {
 		// Show the choice waiting for its confirmation.
 		v.ConfirmOwners, v.WhoMode = confirm, r.PostForm.Get("who")
+		v.Owners = nil
 		for i := range v.People {
 			v.People[i].Selected = slices.Contains(r.PostForm["owners"], v.People[i].ID)
+			if v.People[i].Selected {
+				v.Owners = append(v.Owners, v.People[i].ID)
+			}
 		}
 		v.Open = "who"
 	}
@@ -301,7 +443,7 @@ func (a *App) rules(w http.ResponseWriter, r *http.Request, csrf string) {
 	if v.Open == "" {
 		v.Open = r.FormValue("open")
 	}
-	a.render(w, page{Simple: true, Title: "Rules", Kind: "rules", CSRF: csrf, Rules: v, Platform: v.Platform})
+	a.render(w, page{Simple: true, Title: "Workflow", Kind: "rules", CSRF: csrf, Rules: v, Platform: v.Platform})
 }
 
 func (a *App) rulesView(ctx context.Context, running *app.Running, csrf string) *rulesView {
@@ -355,27 +497,11 @@ func (a *App) rulesView(ctx context.Context, running *app.Running, csrf string) 
 	default:
 		v.WhoMode = "owner"
 	}
+	trigger := ""
 	if len(ws.Trigger.Reactions) > 0 {
-		v.Emoji = ws.Trigger.Reactions[0]
+		trigger = ws.Trigger.Reactions[0]
 	}
-	seen := map[string]bool{}
-	addReaction := func(c pluginapi.Choice) {
-		if seen[c.ID] || c.ID == "" || c.ID == ws.Workflow.Notify.Reaction || c.ID == ws.Workflow.Delete.Marker {
-			return
-		}
-		seen[c.ID] = true
-		v.Reactions = append(v.Reactions, ruleChoice{ID: c.ID, Label: c.Label, Glyph: emojiGlyph(c.ID, dir.reactions), Selected: c.ID == v.Emoji})
-	}
-	addReaction(pluginapi.Choice{ID: v.Emoji})
-	addReaction(pluginapi.Choice{ID: manifest.Defaults.Trigger})
-	for _, c := range dir.reactions {
-		if len(v.Reactions) >= 48 {
-			break
-		}
-		if c.Glyph != "" {
-			addReaction(c)
-		}
-	}
+	v.fillEmoji(trigger, ws.Workflow.Notify.Reaction, ws.Workflow.Delete.Marker, manifest.Defaults, dir.reactions)
 	v.ChannelMode = "pick"
 	if ws.AutoChannels {
 		v.ChannelMode = "auto"
@@ -420,9 +546,22 @@ func (a *App) rulesView(ctx context.Context, running *app.Running, csrf string) 
 	wf := ws.Workflow
 	v.SaveFile, v.SaveFolder, v.ExportDir = wf.SaveFile.Enabled, wf.SaveFile.Folder, a.exportDir(ws)
 	v.Notify = wf.Notify.Enabled
-	v.NotifyEmoji = emojiGlyph(firstNonEmpty(wf.Notify.Reaction, manifest.Defaults.Notify), dir.reactions)
 	v.Marker = wf.Delete.Marker != ""
-	v.MarkerEmoji = emojiGlyph(firstNonEmpty(wf.Delete.Marker, manifest.Defaults.Marker), dir.reactions)
+	v.fillFormats(wf.SaveFile.Format)
+	if v.Notify {
+		v.Sentence.Marks = v.NotifyEmoji
+	}
+	v.Mode, v.Paused = editorPage, running.Paused
+	for _, c := range v.People {
+		if c.Selected {
+			v.Owners = append(v.Owners, c.ID)
+		}
+	}
+	for _, c := range a.directory(ctx, ws.ID).Capabilities {
+		if c.Key == "builder_steps" && c.State == "unavailable" {
+			v.BuilderOff = &c
+		}
+	}
 	v.Legacy = legacySettings(ws)
 	v.Recent = a.recentRows(ctx, running, 20)
 	for _, other := range a.Manager.List() {

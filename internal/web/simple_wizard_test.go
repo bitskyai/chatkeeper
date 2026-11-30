@@ -37,7 +37,7 @@ func TestSimpleWizardThreeScreens(t *testing.T) {
 		t.Fatalf("screen 1 intro is not two short sentences: %s", intro)
 	}
 	c.do("POST", "/setup/step", url.Values{"bot_token": {"xoxb-synthetic"}, "action": {"continue"}})
-	c.expect("Your rule", "More options", "Without your token", "Save only", "and leaves it in Slack", "Paste it now", `value="fixture"`, "your ChatKeeper folder")
+	c.expect("Your rule", "Starts when", "Name and folder", "Without your token", "Save only", "and leaves it in Slack", "Paste it now", `value="fixture"`, "your ChatKeeper folder")
 	if strings.Contains(c.body, "deletes it from") || strings.Contains(c.body, `name="minutes"`) {
 		t.Fatal("no-user-token rule sentence still promises deletion")
 	}
@@ -48,7 +48,7 @@ func TestSimpleWizardThreeScreens(t *testing.T) {
 	c.do("GET", "/", nil)
 	c.expect("Your rule", "Step 2 of 3")
 	c.do("POST", "/setup/step", url.Values{"after_archive": {"keep"}, "channel_mode": {"pick"}, "channels": {"CFIXTURE"}, "minutes": {"2"}})
-	c.expect("Your rule", `<option value="pick" selected>`, "Choose a listed number of minutes.")
+	c.expect("Your rule", `name="channel_mode" value="pick" checked`, "Choose a listed number of minutes.")
 	c.do("POST", "/setup/step", url.Values{"after_archive": {"keep"}, "channels": {"auto"}, "reactions": {"file_cabinet"}, "save_file": {"on"}, "notify": {"on"}})
 	c.expect("Try it", "Post a test thread", "Finish", `data-flow="simple"`)
 	if strings.Contains(c.body, "Connection ready") {

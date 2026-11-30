@@ -104,12 +104,12 @@ func visible(html string) string {
 func TestRulesSentenceAndDeleteToggle(t *testing.T) {
 	f, do, _ := newRulesFixture(t)
 	page := body(t, do("GET", "/workflow?workspace=fixture", nil))
-	for _, want := range []string{`data-flow="simple"`, "<h1>Rules</h1>", "react with", "ChatKeeper saves the whole thread to", "and deletes it from Slack after", `role="switch" aria-checked="true"`, "More options", "Recent"} {
+	for _, want := range []string{`data-flow="simple"`, "<h1>Workflow</h1>", "react with", "ChatKeeper saves the whole thread to", "and deletes it from Slack after", `role="switch" aria-checked="true"`, "Starts when", "Save the thread", "Make a thread file", "Recent"} {
 		if !strings.Contains(page, want) {
 			t.Fatalf("Rules lacks %q", want)
 		}
 	}
-	if m := banned.FindString(visible(offNav(page))); m != "" {
+	if m := rebuiltBanned.FindString(visible(offNav(page))); m != "" {
 		t.Fatalf("Rules shows %q", m)
 	}
 	// Turning delete off saves at once and the sentence says so.
@@ -336,7 +336,7 @@ func TestRecentChipsInWords(t *testing.T) {
 // "You and these people" choice says so instead of doing nothing.
 func TestRulesNoOtherPeople(t *testing.T) {
 	f, do, _ := newRulesFixture(t)
-	const note = "There is no one else to choose yet."
+	const note = "No other people in this workspace yet."
 	disabled := regexp.MustCompile(`name="who" value="people"[^>]* disabled`)
 	f.a.dirs = map[string]*ruleDirectory{"fixture": {at: time.Now(), people: []pluginapi.Choice{{ID: "UOWNER", Label: "Owner"}}}}
 	page := body(t, do("GET", "/workflow?workspace=fixture", nil))
