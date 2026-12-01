@@ -2,6 +2,9 @@ package web
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"log/slog"
 	"time"
@@ -9,10 +12,10 @@ import (
 	"github.com/bitskyai/chatkeeper/pkg/pluginapi"
 )
 
-// Threads marked while their channel is still being read. Gate 8 keeps
-// every approved thread found in a channel that capture has not read
-// completely under the current rule yet, because nothing says when a
-// reaction was made. That read can take minutes, and a thread somebody
+// Threads marked while their channel is still being read. Gate 8 never
+// deletes on its own an approved thread found in a channel that capture
+// has not read completely under the current rule yet, because the platform
+// does not say when a reaction was made. That read can take minutes, and a thread somebody
 // posts and marks meanwhile is exactly what the rule is for.
 //
 // Posted after the rule: proven by the platform's own order, no clock. Once
@@ -29,11 +32,16 @@ import (
 // Without a reading for the channel (not this platform, the request failed
 // or was not made yet) no thread is new.
 //
-// Not proven either way: the thread is not deleted and not silently kept.
-// When a live event showed it being marked while its channel was unread, or
-// it was posted since the epoch began by this computer's clock, its delete
-// waits for a person (statusConfirm): Keep or Delete now, on Activity. That
-// evidence only chooses between asking and keeping; it deletes nothing.
+// Marked before the rule: proven only by what ChatKeeper itself saw before
+// the epoch began. Each time the workflow reads a thread it records when it
+// first saw the thread approved under the current approval rule (runState
+// Approved, this computer's clock on both sides). A thread seen approved
+// before the epoch began carried its reaction then: Gate 8 keeps it.
+//
+// Not proven either way: the thread is neither deleted nor silently kept.
+// Its delete waits for a person (statusConfirm): Keep or Delete now, on
+// Activity. The age of a message says nothing about the age of a reaction
+// on it, and a platform's clock may trail this one, so neither is used.
 
 // headRetry is the least time between two attempts to read the newest
 // message of the same channel; headBudget bounds the attempts of one scan.
@@ -42,28 +50,20 @@ const (
 	headBudget = 15 * time.Second
 )
 
-// markLimit bounds the remembered live marks.
-const markLimit = 4096
-
 // askReason is the delete step of a thread that waits for a person.
 const askReason = "waiting for you: ChatKeeper cannot tell whether this thread was marked before or after delete was turned on"
 
 // errUnproven calls a due delete off and asks a person instead.
 var errUnproven = errors.New(askReason)
 
-type markKey struct {
-	ws string
-	k  pluginapi.Key
+type headKey struct {
+	ws, channel string
 }
 
 // freshState is guarded by App.epochMu.
 type freshState struct {
-	// tried is when the newest message of a channel (the key's Channel)
-	// was last asked for.
-	tried map[markKey]time.Time
-	// marks names the epoch in which a live event said a reaction of the
-	// rule was added to a thread whose channel was not armed.
-	marks map[markKey]string
+	// tried is when the newest message of a channel was last asked for.
+	tried map[headKey]time.Time
 }
 
 func (a *App) channelOrder(wid string) (pluginapi.ChannelOrder, bool) {
@@ -107,7 +107,7 @@ func (a *App) readHead(wid, channel string) bool {
 	}
 	var id string
 	var all bool
-	key := markKey{ws: wid, k: pluginapi.Key{Channel: channel}}
+	key := headKey{wid, channel}
 	a.epochMu.Lock()
 	e := a.db.QueryRow("SELECT id, all_armed FROM delete_epochs WHERE workspace=?", wid).Scan(&id, &all)
 	skip := e != nil || id == "" || all || time.Now().Before(a.fresh.tried[key].Add(headRetry))
@@ -119,7 +119,7 @@ func (a *App) readHead(wid, channel string) bool {
 	}
 	if !skip {
 		if a.fresh.tried == nil {
-			a.fresh.tried = map[markKey]time.Time{}
+			a.fresh.tried = map[headKey]time.Time{}
 		}
 		a.fresh.tried[key] = time.Now()
 	}
@@ -170,47 +170,48 @@ func (a *App) newThread(wid string, k pluginapi.Key) bool {
 	return ok && posted.UnixMicro() > newest
 }
 
-// deleteMarked remembers that a live event said a reaction of the rule was
-// just added to thread k while its channel was not armed. It lets nothing
-// be deleted: it only makes Gate 8 ask a person (askPerson).
-func (a *App) deleteMarked(ws pluginapi.Workspace, k pluginapi.Key, _ string) {
-	a.epochMu.Lock()
-	defer a.epochMu.Unlock()
-	var id string
-	var all bool
-	if e := a.db.QueryRow("SELECT id, all_armed FROM delete_epochs WHERE workspace=?", ws.ID).Scan(&id, &all); e != nil || id == "" || all {
-		return
-	}
-	if armed, e := a.armedLocked(ws.ID, k.Channel); e != nil || armed {
-		return
-	}
-	if len(a.fresh.marks) >= markLimit {
-		a.fresh.marks = nil
-	}
-	if a.fresh.marks == nil {
-		a.fresh.marks = map[markKey]string{}
-	}
-	a.fresh.marks[markKey{ws.ID, k}] = id
+// approvalSig identifies what approves a delete in ws: an approval seen
+// under another rule proves nothing about the current one.
+func approvalSig(ws pluginapi.Workspace) string {
+	b, _ := json.Marshal(struct {
+		Approval pluginapi.Trigger
+		InThread bool
+	}{ws.CleanupApproval(), ws.Workflow.Delete.InThread})
+	h := sha256.Sum256(b)
+	return hex.EncodeToString(h[:8])
 }
 
-// askPerson reports whether a thread Gate 8 would keep may well have been
-// marked after the rule: a live event showed it being marked while its
-// channel was not armed, or it was posted since the epoch began by this
-// computer's clock. Then a person decides. It also returns the epoch.
-func (a *App) askPerson(wid string, k pluginapi.Key) (epoch string, ask bool) {
+// seeApproval records in run whether the workflow, reading the thread at
+// now, saw it approved under ws's approval rule; the first such time is
+// kept while it stays approved under that rule.
+func seeApproval(run *runState, ws pluginapi.Workspace, approvedNow bool, now time.Time) {
+	if !approvedNow {
+		run.Approved = nil
+		return
+	}
+	if sig := approvalSig(ws); run.Approved == nil || run.Approved.Rule != sig {
+		run.Approved = &approvalSeen{At: now.Unix(), Rule: sig}
+	}
+}
+
+// approvalSeen is when the workflow first saw a thread approved, and under
+// which approval rule (approvalSig).
+type approvalSeen struct {
+	At   int64  `json:"at"`
+	Rule string `json:"rule"`
+}
+
+// askPerson reports whether a thread Gate 8 would keep must wait for a
+// person instead: unless run shows the workflow saw it approved, under the
+// current approval rule, before the current epoch began, nothing proves its
+// reaction is older than the rule. It also returns the epoch.
+func (a *App) askPerson(ws pluginapi.Workspace, run *runState) (epoch string, ask bool) {
 	a.epochMu.Lock()
 	defer a.epochMu.Unlock()
 	var since int64
-	if e := a.db.QueryRow("SELECT id, since FROM delete_epochs WHERE workspace=?", wid).Scan(&epoch, &since); e != nil || epoch == "" {
-		return "", false
+	if e := a.db.QueryRow("SELECT id, since FROM delete_epochs WHERE workspace=?", ws.ID).Scan(&epoch, &since); e != nil || epoch == "" {
+		return "", true
 	}
-	if a.fresh.marks[markKey{wid, k}] == epoch {
-		return epoch, true
-	}
-	if order, ok := a.channelOrder(wid); ok {
-		if posted, ok := order.Posted(k); ok && !posted.Before(time.Unix(since, 0)) {
-			return epoch, true
-		}
-	}
-	return epoch, false
+	before := run != nil && run.Approved != nil && run.Approved.Rule == approvalSig(ws) && run.Approved.At < since
+	return epoch, !before
 }

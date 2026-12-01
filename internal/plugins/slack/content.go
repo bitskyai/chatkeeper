@@ -921,7 +921,7 @@ func (Hooks) Validate(ctx context.Context, v pluginapi.Snapshot) error {
 }
 func Event(raw pluginapi.Message) pluginapi.Event {
 	kind := str(raw["type"])
-	var channel, ts, typ, added string
+	var channel, ts, typ string
 	switch kind {
 	case "channel_rename", "group_rename":
 		ch, _ := raw["channel"].(map[string]any)
@@ -935,9 +935,6 @@ func Event(raw pluginapi.Message) pluginapi.Event {
 			return pluginapi.Event{}
 		}
 		channel, ts, typ = str(item["channel"]), str(item["ts"]), "reaction"
-		if kind == "reaction_added" {
-			added = baseReaction(str(raw["reaction"]))
-		}
 	case "message":
 		message := map[string]any(raw)
 		if raw["subtype"] == "message_changed" {
@@ -955,7 +952,7 @@ func Event(raw pluginapi.Message) pluginapi.Event {
 	if !id(channel, "channel") || !id(ts, "ts") {
 		return pluginapi.Event{}
 	}
-	return pluginapi.Event{Channel: channel, RootTS: ts, Kind: typ, Reaction: added}
+	return pluginapi.Event{Channel: channel, RootTS: ts, Kind: typ}
 }
 
 // The saved-thread page shows a message the way Slack does. Show hands it the

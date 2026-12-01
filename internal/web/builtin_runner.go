@@ -139,6 +139,9 @@ type stepState struct {
 type runState struct {
 	Steps       map[string]*stepState `json:"steps"`
 	TriggerGone bool                  `json:"trigger_gone,omitempty"`
+	// Approved is when the workflow first saw the thread approved under
+	// the approval rule then in force (delete_fresh.go, Gate 8).
+	Approved *approvalSeen `json:"approved,omitempty"`
 	// loaded is the stored state this was read from ("" for a new run);
 	// saveRunTx compares it with what is stored then.
 	loaded string
@@ -426,22 +429,23 @@ func (a *App) builtinProcess(ctx context.Context, it builtinItem) {
 	// the run's "updated" time) only when a step actually changed.
 	before, _ := json.Marshal(run)
 	// Gate 8: a thread first archived from a channel not yet read under
-	// the current rule, and already approved, was marked before delete was
-	// turned on. Save it, never delete it (nor notify about it). The
+	// the current rule, and already approved, may have been marked before
+	// delete was turned on. Save it, never delete it on its own. The
 	// baseline row goes only with the run state saved below, and stays
 	// while the archive has gaps: a message read later may carry an old
 	// reaction.
 	//
 	// A thread posted after the rule began cannot carry an older reaction
 	// (delete_fresh.go): a row recorded for it protects nothing and goes.
-	// One that may have been marked after the rule waits for a person
-	// instead of being kept without a word; the run state then protects
-	// it as the row did.
+	// Only a thread the workflow saw approved before the rule began is
+	// kept; any other waits for a person instead of being kept without a
+	// word or deleted. The run state then protects it as the row did.
+	isApproved := approved(ws, snap.Messages)
 	fresh := base && a.newThread(ws.ID, k)
-	kept := base && !fresh && matched && approved(ws, snap.Messages)
+	kept := base && !fresh && matched && isApproved
 	drop := base && (kept || fresh || len(snap.Manifest.Gaps) == 0)
 	if kept {
-		epoch, ask := a.askPerson(ws.ID, k)
+		epoch, ask := a.askPerson(ws, run)
 		if run == nil {
 			run = &runState{Steps: map[string]*stepState{}}
 		}
@@ -489,6 +493,7 @@ func (a *App) builtinProcess(ctx context.Context, it builtinItem) {
 			slog.Warn("built-in workflow state not saved", "workspace", ws.ID, "error", errText(e))
 		}
 	}()
+	seeApproval(run, ws, isApproved, now)
 	if !matched {
 		// The trigger reaction was removed: cancel a scheduled delete (undo).
 		run.TriggerGone = true

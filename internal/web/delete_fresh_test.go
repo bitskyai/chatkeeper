@@ -17,8 +17,9 @@ import (
 // A thread marked while its channel is still being read under a new delete
 // rule (the minutes after Delete is turned on or the rule is edited). One
 // the platform's own order shows was posted after the rule began is deleted
-// like any other; one marked before the rule is never deleted, whatever the
-// clocks say; one nobody can date waits for a person.
+// like any other; one the workflow saw approved before the rule began is
+// kept; one marked before the rule is never deleted, whatever the clocks
+// say; any other waits for a person.
 
 // tsAt is a first-message id dated t by the fake source.
 func tsAt(t time.Time) string { return fmt.Sprintf("%d.000001", t.Unix()) }
@@ -199,10 +200,12 @@ func TestThreadMarkedBeforeRuleNeverDeletedUnderSkew(t *testing.T) {
 	}
 }
 
-// Unchanged: an old thread with an old reaction, found by a new save while
-// the channel is unread (no live event said it was just marked): kept,
-// "reacted before delete was turned on", no saved mark.
-func TestOldThreadOldReactionKeptBefore(t *testing.T) {
+// The review's first case: polling only, an old message, and its reaction
+// appears while its channel is still being read under the rule (no live
+// event says when). The message's age says nothing about the reaction's:
+// it is neither deleted nor kept as "reacted before delete was turned on",
+// a person is asked.
+func TestOldThreadReactedAfterEnableWaitsForPerson(t *testing.T) {
 	f := newBuiltinFixture(t, `{notify: {enabled: true, reaction: inbox_tray}, delete: {enabled: true, undo_minutes: 0}}`)
 	f.waitArmed()
 	f.waitHead()
@@ -211,13 +214,91 @@ func TestOldThreadOldReactionKeptBefore(t *testing.T) {
 	if _, e := f.a.Manager.ArchiveNow(f.a.ctx, "fixture", builtinKey); e != nil {
 		t.Fatal(e)
 	}
-	r := f.waitRun("kept", stepIs(stepDelete, statusSkipped))
-	if r.Steps[stepDelete].Error != keptBefore || r.Steps[stepNotify].Status != statusSkipped || r.Steps[stepNotify].Error != keptBefore {
-		t.Fatal("reason", r.Steps[stepDelete], r.Steps[stepNotify])
+	r := f.waitRun("asked", stepIs(stepDelete, statusConfirm))
+	if s := r.Steps[stepDelete]; s.Error != askReason || s.Due != 0 {
+		t.Fatal(s)
 	}
-	f.quiet("deleted")
-	if f.posts("reactions.add", "inbox_tray") != 0 {
-		t.Fatal("notified")
+	f.quiet("deleted without the person")
+	if r, _ = f.a.loadRun("fixture", builtinKey); r.Steps[stepDelete].Status != statusConfirm {
+		t.Fatal("no longer waiting for the person:", r.Steps[stepDelete])
+	}
+}
+
+// The review's second case: a thread posted after the rule began, but
+// before the channel's newest message was read, on a platform whose clock
+// trails this computer's. It is not new by the channel's order, and its
+// date is before the rule began by this clock; that proves nothing about
+// its reaction, so a person is asked.
+func TestThreadBehindClockBeforeHeadReadWaitsForPerson(t *testing.T) {
+	f := newBuiltinFixtureWith(t, `{delete: {enabled: true, undo_minutes: 0}}`, func(f *builtinFixture) {
+		f.cleanup = freshCleanup
+		f.root = tsAt(time.Now().Add(-7 * time.Minute))
+	})
+	f.waitArmed()
+	f.waitHead()
+	if f.a.newThread("fixture", f.key()) {
+		t.Fatal("a thread that is the channel's newest message counts as posted after it")
+	}
+	f.unarm()
+	f.setReactions("white_check_mark", "wastebasket")
+	if _, e := f.a.Manager.ArchiveNow(f.a.ctx, "fixture", f.key()); e != nil {
+		t.Fatal(e)
+	}
+	r := f.waitRunOf("asked", stepIs(stepDelete, statusConfirm))
+	if s := r.Steps[stepDelete]; s.Error != askReason || s.Due != 0 {
+		t.Fatal(s)
+	}
+	f.quiet("deleted without the person")
+}
+
+// Only proof keeps without asking: the workflow saw the thread approved,
+// under the same approval rule, before the rule began. Seen under another
+// approval rule, or not before the rule began, proves nothing.
+func TestThreadSeenApprovedBeforeRuleKept(t *testing.T) {
+	for name, c := range map[string]struct {
+		ago  int64
+		rule string
+		kept bool
+	}{
+		"seen before the rule":        {ago: 60, kept: true},
+		"seen under another approval": {ago: 60, rule: "another"},
+		"seen as the rule began":      {ago: 0},
+		"seen after the rule began":   {ago: -5},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newBuiltinFixture(t, `{notify: {enabled: true, reaction: inbox_tray}, delete: {enabled: true, undo_minutes: 0}}`)
+			f.waitArmed()
+			f.waitHead()
+			f.unarm()
+			var since int64
+			if e := f.a.db.QueryRow("SELECT since FROM delete_epochs WHERE workspace='fixture'").Scan(&since); e != nil {
+				t.Fatal(e)
+			}
+			rule := c.rule
+			if rule == "" {
+				rule = approvalSig(f.workspace())
+			}
+			seen := &runState{Steps: map[string]*stepState{}, Approved: &approvalSeen{At: since - c.ago, Rule: rule}}
+			if e := f.a.saveRun("fixture", builtinKey, seen, time.Now()); e != nil {
+				t.Fatal(e)
+			}
+			f.setReactions("white_check_mark", "wastebasket")
+			if _, e := f.a.Manager.ArchiveNow(f.a.ctx, "fixture", builtinKey); e != nil {
+				t.Fatal(e)
+			}
+			r := f.waitRun("decided", func(r *runState) bool {
+				return stepIs(stepDelete, statusSkipped)(r) || stepIs(stepDelete, statusConfirm)(r)
+			})
+			d, n := r.Steps[stepDelete], r.Steps[stepNotify]
+			if c.kept {
+				if d.Status != statusSkipped || d.Error != keptBefore || n == nil || n.Status != statusSkipped {
+					t.Fatal("seen approved before the rule, not kept:", d, n)
+				}
+			} else if d.Status != statusConfirm || d.Error != askReason {
+				t.Fatal("nothing proves the reaction is old, yet no person is asked:", d)
+			}
+			f.quiet("deleted")
+		})
 	}
 }
 

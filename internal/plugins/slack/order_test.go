@@ -64,14 +64,3 @@ func TestPosted(t *testing.T) {
 		}
 	}
 }
-
-// A live event names the reaction it says was added, never one removed.
-func TestEventNamesAddedReaction(t *testing.T) {
-	item := map[string]any{"type": "message", "channel": "CFIXTURE", "ts": "100.000001"}
-	for raw, want := range map[string]string{"reaction_added": "+1", "reaction_removed": ""} {
-		got := slack.Event(pluginapi.Message{"type": raw, "reaction": "+1::skin-tone-3", "item": item})
-		if got.Kind != "reaction" || got.Reaction != want {
-			t.Error(raw, got)
-		}
-	}
-}

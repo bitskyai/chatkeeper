@@ -484,14 +484,13 @@ func consumeBaselineTx(tx interface {
 // right before a delete: the delete must have been scheduled under (or
 // carried into) the current epoch, the thread must not be in the baseline,
 // and its channel must be armed or the thread must hold a carry record for
-// this epoch. Otherwise the thread is kept (an *errKept). A carried thread
+// this epoch. Otherwise a person is asked (errUnproven). A carried thread
 // is also held to its carry authorization, which the caller checks on the
 // same archive (carryApproved). A thread posted after the epoch began
 // passes without either: no reaction on it is older than the rule
 // (delete_fresh.go). A delete from another epoch is checked again under
-// the current rule (errWorkflowChanged). A delete with nothing recorded
-// against it whose channel is still unread is not proven either way: it is
-// called off and a person is asked (errUnproven).
+// the current rule (errWorkflowChanged). A called-off delete waits for a
+// person: neither deleted nor kept without a word.
 func (a *App) deleteAllowedNow(ws pluginapi.Workspace, k pluginapi.Key, epoch string) error {
 	return a.deleteGate(ws, k, epoch, false)
 }
@@ -513,11 +512,13 @@ func (a *App) deleteGate(ws pluginapi.Workspace, k pluginapi.Key, epoch string, 
 	if confirmed || a.newThread(ws.ID, k) {
 		return nil
 	}
+	// A thread seen approved before the rule began never gets here (Gate
+	// 8 kept it); one still in the baseline is not proven either way.
 	if base, e := a.hasBaseline(ws.ID, k); e != nil || base {
 		if e != nil {
 			return e
 		}
-		return &errKept{reason: keptBefore}
+		return errUnproven
 	}
 	if ep.all {
 		return nil

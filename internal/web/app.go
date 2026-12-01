@@ -240,7 +240,6 @@ func NewApp(o Options) (*App, error) {
 	}
 	a.Manager.OnScanned = a.deleteScanned
 	a.Manager.OnView = a.deleteView
-	a.Manager.OnMarked = a.deleteMarked
 	a.Manager.OnChannels = a.deleteChannels
 	a.Manager.Unbaselined = a.deleteUnbaselined
 	a.Manager.OnCapture = func(wid string, k pluginapi.Key) {

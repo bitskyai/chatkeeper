@@ -100,7 +100,7 @@ func TestBaselineSurvivesCrashBeforeRunSaved(t *testing.T) {
 	f.arm()
 	f.a.builtinProcess(f.a.ctx, builtinItem{ws: "fixture", k: builtinKey})
 	r, _ := f.a.loadRun("fixture", builtinKey)
-	if r == nil || r.Steps[stepDelete] == nil || r.Steps[stepDelete].Status != statusSkipped || r.Steps[stepDelete].Error != keptBefore {
+	if r == nil || r.Steps[stepDelete] == nil || r.Steps[stepDelete].Status != statusConfirm || r.Steps[stepDelete].Error != askReason {
 		t.Fatal("thread marked before the epoch not kept", r.Steps[stepDelete])
 	}
 	if f.baselined() {
@@ -124,8 +124,8 @@ func TestDueDeleteRechecksBaseline(t *testing.T) {
 	}
 	f.unarm()
 	f.a.builtinProcess(f.a.ctx, builtinItem{ws: "fixture", k: builtinKey})
-	r = f.waitRun("kept", stepIs(stepDelete, statusSkipped))
-	if r.Steps[stepDelete].Error != keptBefore {
+	r = f.waitRun("asked", stepIs(stepDelete, statusConfirm))
+	if r.Steps[stepDelete].Error != askReason {
 		t.Fatal("reason", r.Steps[stepDelete])
 	}
 	time.Sleep(300 * time.Millisecond)
@@ -228,8 +228,8 @@ func TestReplyReactionBeforeLiveEventsKept(t *testing.T) {
 	// Live events start: the runtime reports its view, then a full pass
 	// reads reply reactions.
 	f.a.Manager.CheckNow(context.Background(), "fixture")
-	r := f.waitRun("kept", stepIs(stepDelete, statusSkipped))
-	if r.Steps[stepDelete].Error != keptBefore {
+	r := f.waitRun("asked", stepIs(stepDelete, statusConfirm))
+	if r.Steps[stepDelete].Error != askReason {
 		t.Fatal("reason", r.Steps[stepDelete])
 	}
 	time.Sleep(300 * time.Millisecond)
@@ -293,7 +293,7 @@ func TestBaselineKeptWhileGapped(t *testing.T) {
 	f.arm()
 	f.a.builtinProcess(f.a.ctx, builtinItem{ws: "fixture", k: builtinKey})
 	r, _ := f.a.loadRun("fixture", builtinKey)
-	if r == nil || r.Steps[stepDelete] == nil || r.Steps[stepDelete].Error != keptBefore {
+	if r == nil || r.Steps[stepDelete] == nil || r.Steps[stepDelete].Error != askReason {
 		t.Fatal("repaired thread not kept", r)
 	}
 	time.Sleep(300 * time.Millisecond)

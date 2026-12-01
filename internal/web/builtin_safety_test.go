@@ -50,20 +50,24 @@ func ownerReaction(name string) []any {
 }
 
 // Gate 8: a thread an owner marked before delete was turned on is found by
-// the initial scan, saved, and kept: never deleted, not even when the
-// reaction is added again. Notify is not run on it either.
+// the initial scan and saved. Nothing ChatKeeper saw dates its reaction, so
+// it is never deleted on its own, not even when the reaction is added
+// again: a person decides.
 func TestBuiltinBaselineInitialScan(t *testing.T) {
 	f := newBuiltinFixtureWith(t, `{notify: {enabled: true, reaction: inbox_tray}, delete: {enabled: true, undo_minutes: 0}}`, func(f *builtinFixture) {
 		f.history = true
 		f.reactions["white_check_mark"] = []string{"UOWNER"}
 		f.reactions["wastebasket"] = []string{"UOWNER"}
 	})
-	r := f.waitRun("kept", func(r *runState) bool { s := r.Steps[stepDelete]; return s != nil && s.Status == statusSkipped })
-	// Capture starts with the app, so the initial scan may archive the
-	// thread before the step reconcile runs; either way it is kept.
-	if reason := r.Steps[stepDelete].Error; reason != keptBefore && reason != skippedBefore || r.Steps[stepNotify] == nil || r.Steps[stepNotify].Status != statusSkipped {
-		t.Fatal("initial-scan thread not kept", r.Steps[stepDelete], r.Steps[stepNotify])
+	held := func(r *runState) bool {
+		s := r.Steps[stepDelete]
+		return s != nil && (s.Status == statusConfirm && s.Error == askReason || s.Status == statusSkipped && s.Error == skippedBefore)
 	}
+	// Capture starts with the app, so the initial scan may archive the
+	// thread before the step reconcile runs (then the step is skipped);
+	// otherwise nothing dates the reaction and a person is asked.
+	r := f.waitRun("held", held)
+	notified := r.Steps[stepDelete].Status == statusConfirm
 	var armed int
 	deadline := time.Now().Add(10 * time.Second)
 	for armed == 0 && time.Now().Before(deadline) {
@@ -76,11 +80,14 @@ func TestBuiltinBaselineInitialScan(t *testing.T) {
 	f.react("wastebasket", "UOWNER", false)
 	f.react("wastebasket", "UOWNER", true)
 	time.Sleep(500 * time.Millisecond)
-	if f.fake.Calls("chat.delete") != 0 || f.posts("reactions.add", "inbox_tray") != 0 {
-		t.Fatal("a thread marked before delete was turned on was deleted or notified")
+	if f.fake.Calls("chat.delete") != 0 {
+		t.Fatal("a thread marked before delete was turned on was deleted")
 	}
-	if r, _ := f.a.loadRun("fixture", builtinKey); r.Steps[stepDelete].Status != statusSkipped {
-		t.Fatal("baseline lost", r.Steps[stepDelete])
+	if n := f.posts("reactions.add", "inbox_tray"); notified != (n == 1) || n > 1 {
+		t.Fatal("saved mark", notified, n)
+	}
+	if r, _ := f.a.loadRun("fixture", builtinKey); !held(r) {
+		t.Fatal("no longer held back", r.Steps[stepDelete])
 	}
 }
 

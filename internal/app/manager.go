@@ -64,9 +64,6 @@ type Manager struct {
 	// OnChannels runs, on the capture goroutine, at the start of each scan
 	// of w with the channels it reads (see core.Runtime.OnChannels).
 	OnChannels func(w pluginapi.Workspace, channels []string)
-	// OnMarked runs when a live event says a reaction was just added to a
-	// thread of w (see core.Runtime.OnMarked); it must not block.
-	OnMarked func(w pluginapi.Workspace, k pluginapi.Key, reaction string)
 	// Actions returns the dispatcher for a workspace that enables workflow steps.
 	Actions func(workspace string) pluginapi.ActionDispatcher
 	// StateDir returns a private folder a workspace's plugin may keep state in.
@@ -229,11 +226,6 @@ func (m *Manager) reload() (err error) {
 		r.Runtime.OnChannels = func(channels []string) {
 			if m.OnChannels != nil {
 				m.OnChannels(scanned, channels)
-			}
-		}
-		r.Runtime.OnMarked = func(k pluginapi.Key, reaction string) {
-			if m.OnMarked != nil {
-				m.OnMarked(scanned, k, reaction)
 			}
 		}
 		r.Runtime.OnCapture = func(k pluginapi.Key) {
