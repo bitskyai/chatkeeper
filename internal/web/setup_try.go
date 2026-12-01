@@ -16,9 +16,12 @@ import (
 
 type simpleTryView struct {
 	Emoji, Channel, Message string
-	Poll                    bool
-	Posted                  bool
-	Runs                    []simpleRun
+	// NoChannel is the platform's sentence for a workflow that watches every
+	// channel ChatKeeper is in while it is in none: what to do about it.
+	NoChannel string
+	Poll      bool
+	Posted    bool
+	Runs      []simpleRun
 }
 type simpleRun struct {
 	Label, URL, Delete, Channel, Root string
@@ -58,7 +61,8 @@ func (a *App) simpleTry(w http.ResponseWriter, r *http.Request, csrf string, z *
 			// This screen polls every few seconds, so it reads the stored
 			// channel list and never asks the platform: asking on each poll
 			// used up the calls that saving and deleting the test thread need.
-			channels = append(channels, memberChannels(a.directory(r.Context(), ws.ID))...)
+			facts := a.directory(r.Context(), ws.ID)
+			channels = append(channels, memberChannels(facts)...)
 			if len(channels) == 0 && r.Method == "POST" && r.URL.Path == "/setup/post-test" {
 				// The person asked for a test thread and no channel is known:
 				// they may have just invited ChatKeeper, so read the list again.
@@ -67,8 +71,12 @@ func (a *App) simpleTry(w http.ResponseWriter, r *http.Request, csrf string, z *
 					_ = reader.Refresh(ctx, ws, a.factEnv(running.Entry), pluginapi.FactChannels)
 					cancel()
 					a.forgetFacts(ws.ID)
-					channels = memberChannels(a.directory(r.Context(), ws.ID))
+					facts = a.directory(r.Context(), ws.ID)
+					channels = memberChannels(facts)
 				}
+			}
+			if c, ok := capabilityOf(facts.Capabilities, "channels", pluginapi.CapabilityUnavailable); ok && len(channels) == 0 {
+				v.NoChannel = c.Why
 			}
 		}
 		channel := ""
@@ -78,7 +86,8 @@ func (a *App) simpleTry(w http.ResponseWriter, r *http.Request, csrf string, z *
 		}
 		if r.Method == "POST" && r.URL.Path == "/setup/post-test" && !z.TestPosted {
 			if channel == "" {
-				pg.Error = "Pick a channel before posting a test thread."
+				// Nothing on this screen picks a channel: say what is missing.
+				pg.Error = "ChatKeeper still isn't in any channel. Add it to one, then try again."
 			} else {
 				e := core.Guard(r.Context(), 15*time.Second, func(c context.Context) error {
 					return p.(pluginapi.SimpleSetup).PostTestThread(c, ws, pluginapi.Env{Credentials: z.Credentials, HTTP: a.opts.HTTP}, channel)

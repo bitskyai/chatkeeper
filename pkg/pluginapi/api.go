@@ -435,6 +435,15 @@ type ReactionRenderer interface {
 	Reactions(context.Context, Message) ([]ReactionView, error)
 }
 
+// DocumentText is an optional ContentHooks extension for documents people
+// read (a thread file). Text returns a message as its platform writes it,
+// markup and escapes included; DocumentText returns the same message written
+// as Markdown and as plain words, so a document shows what the platform's own
+// app shows. Without it documents use Text.
+type DocumentText interface {
+	DocumentText(context.Context, Message, map[string]Message) (markdown, plain string, err error)
+}
+
 // RootReactions is an optional ContentHooks extension: it returns an archived
 // message's reactions normalized exactly as the live session reports them, so
 // the host can re-apply the trigger rule to a stored root.

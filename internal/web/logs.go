@@ -417,6 +417,9 @@ func (a *App) threadRun(ctx context.Context, running *app.Running, it *recentIte
 		saved = time.Unix(save.At, 0)
 	}
 	add(saved, savedLine(info.messages, info.files), "Saved and checked in "+ws.Storage)
+	if it.stepSaved != "" {
+		add(saved, stepSavedLine(it.stepSaved), "")
+	}
 	if s := it.steps[stepSave]; s != nil {
 		switch s.Status {
 		case statusDone:

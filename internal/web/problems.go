@@ -243,9 +243,16 @@ func (a *App) problems(running *app.Running, p probeState, csrf string, works []
 			}
 			add(text, fixAction{Label: "Fix", URL: "/workflow?" + url.Values{"workspace": {ws.ID}, "join": {ch.ID}}.Encode()})
 		}
-		if p.health.NoChannels {
-			add("ChatKeeper isn't in any channel yet.", fixAction{Label: "Pick channels", URL: "/workflow?" + url.Values{"workspace": {ws.ID}, "open": {"channels"}}.Encode()})
+	}
+	// The workflow watches every channel ChatKeeper is in and it is in none:
+	// nothing can start it. The capability report knows from the stored
+	// channel list, before the first probe is back, and says how to add it.
+	if c, ok := capabilityOf(works, "channels", pluginapi.CapabilityUnavailable); ok {
+		text := "ChatKeeper isn't in any channel yet."
+		if c.Why != "" {
+			text = c.Why
 		}
+		add(text, fixAction{Label: "Pick channels", URL: "/workflow?" + url.Values{"workspace": {ws.ID}, "open": {"channels"}}.Encode()})
 	}
 	if tripped, n := a.brake(ws.ID); tripped {
 		add(core.Plural(max(n, 1), "thread is", "threads are")+" queued for deletion.",

@@ -141,11 +141,14 @@ func unseal(token string, data []byte) (json.RawMessage, bool) {
 }
 
 type identityFact struct {
-	TeamID   string   `json:"team_id,omitempty"`
-	Team     string   `json:"team,omitempty"`
-	UserID   string   `json:"user_id,omitempty"`
-	BotID    string   `json:"bot_id,omitempty"`
-	AppID    string   `json:"app_id,omitempty"`
+	TeamID string `json:"team_id,omitempty"`
+	Team   string `json:"team,omitempty"`
+	UserID string `json:"user_id,omitempty"`
+	BotID  string `json:"bot_id,omitempty"`
+	AppID  string `json:"app_id,omitempty"`
+	// Name is the app's name in this workspace, for telling a person how
+	// to invite it.
+	Name     string   `json:"name,omitempty"`
 	Scopes   []string `json:"scopes,omitempty"`
 	Rejected bool     `json:"rejected,omitempty"`
 }
@@ -451,6 +454,7 @@ func (s snapshot) fetch(ctx context.Context, kind pluginapi.FactKind) (any, erro
 			if doc, e := c.Call(ctx, "bots.info", url.Values{"bot": {b}}); e == nil {
 				if info, _ := doc["bot"].(map[string]any); appPattern.MatchString(str(info["app_id"])) {
 					out.AppID = str(info["app_id"])
+					out.Name = str(info["name"])
 				}
 			}
 		}
