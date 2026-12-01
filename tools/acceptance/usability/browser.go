@@ -98,8 +98,19 @@ func (h *harness) waitText(s string, timeout time.Duration) error {
 func (h *harness) snapshot(label string) error {
 	h.step++
 	var flow string
-	if e := h.eval(`document.documentElement.getAttribute('data-flow') || ''`, &flow); e != nil {
-		return errors.New("flow signal inspection failed")
+	// A click that opens the next screen can leave the old page's context
+	// gone for a moment; the signal is read again until the new page is there.
+	for deadline := time.Now().Add(5 * time.Second); ; {
+		e := h.eval(`document.documentElement.getAttribute('data-flow') || ''`, &flow)
+		if e == nil {
+			break
+		}
+		if time.Now().After(deadline) {
+			return fmt.Errorf("flow signal inspection failed: %w", e)
+		}
+		if e = h.pause(200 * time.Millisecond); e != nil {
+			return e
+		}
 	}
 	// "simple" is the only flow there is. No other value is accepted, so a
 	// page cannot soften a finding by declaring something else.
