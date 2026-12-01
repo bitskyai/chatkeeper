@@ -28,6 +28,16 @@ type cutRead struct {
 	entered chan struct{}
 }
 
+// reading reports whether the armed read is under way.
+func (h *cutRead) reading() bool {
+	select {
+	case <-h.entered:
+		return true
+	default:
+		return false
+	}
+}
+
 // newCutRead hooks reactions.get, the first call of every thread capture.
 func newCutRead(hook *cutRead) func(*workflowFixture) {
 	hook.entered = make(chan struct{})
@@ -92,7 +102,7 @@ func TestWorkflowStepSurvivesDeleteOfItsThread(t *testing.T) {
 			id := f.start(action, map[string]any{"message_link": raceLink, "user_id": "UOWNER"})
 			nonce, ts := f.confirmNext("UOWNER")
 			hook.armed.Store(true)
-			f.click("UOWNER", "chatkeeper_step_confirm", nonce, ts)
+			f.confirm("UOWNER", nonce, ts, hook.reading)
 			wait15(t, hook.entered, "the step's read")
 			out, e := f.deleteNow()
 			if e != nil || out["status"] != "deleted" || f.fake.Calls("chat.delete") != 1 {
@@ -136,7 +146,7 @@ func TestWorkflowStepWaitsForOtherDelete(t *testing.T) {
 	id := f.start(pluginapi.ActionExportThread, map[string]any{"message_link": raceLink, "user_id": "UOWNER"})
 	nonce, ts := f.confirmNext("UOWNER")
 	hook.armed.Store(true)
-	f.click("UOWNER", "chatkeeper_step_confirm", nonce, ts)
+	f.confirm("UOWNER", nonce, ts, hook.reading)
 	wait15(t, hook.entered, "the step's read")
 	resume, e := f.a.Manager.SuspendCapture("fixture")
 	if e != nil {
