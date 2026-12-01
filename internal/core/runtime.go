@@ -586,6 +586,9 @@ func (r *Runtime) backfill(ctx context.Context, s pluginapi.Session, trace *Chec
 		if report != nil {
 			report.Scanned = len(roots)
 		}
+		// waited is how long this channel's check has paused for refused
+		// reads (sweepPatience).
+		var waited time.Duration
 		set := map[pluginapi.Key]bool{}
 		approval := r.Workspace.CleanupApproval()
 		approval.Who, approval.Match = "any", "any"
@@ -656,9 +659,21 @@ func (r *Runtime) backfill(ctx context.Context, s pluginapi.Session, trace *Chec
 					if root.Channel != channel || root.Replies <= 0 {
 						continue
 					}
-					replies, err := Call(ctx, r.HookTimeout, func(c context.Context) ([]pluginapi.ReplyReaction, error) {
-						return inspector.ReplyReactions(c, []pluginapi.RootRef{root}, names)
-					})
+					read := func() ([]pluginapi.ReplyReaction, error) {
+						return Call(ctx, r.HookTimeout, func(c context.Context) ([]pluginapi.ReplyReaction, error) {
+							return inspector.ReplyReactions(c, []pluginapi.RootRef{root}, names)
+						})
+					}
+					replies, err := read()
+					// A refused read is made again after a pause, like a
+					// thread's below: the check must end complete.
+					for err != nil && !fatal(err) && trace == nil && waited < sweepPatience && ctx.Err() == nil {
+						waited += sweepPause
+						if e := r.pauseServing(ctx, s, sweepPause); e != nil {
+							return changed, e
+						}
+						replies, err = read()
+					}
 					if fatal(err) {
 						return changed, err
 					}
@@ -736,7 +751,6 @@ func (r *Runtime) backfill(ctx context.Context, s pluginapi.Session, trace *Chec
 		for k := range set {
 			_, broken[k] = r.failures[k]
 		}
-		var waited time.Duration
 		pause := false
 		for len(pending) > 0 {
 			k := pending[0]
