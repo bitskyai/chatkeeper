@@ -91,6 +91,7 @@ func cleanupRuntime(t *testing.T, partial bool) {
 	if e != nil {
 		t.Fatal(e)
 	}
+	freshBudget()
 	runtime := core.New(ws, p, env, s)
 	k := pluginapi.Key{Channel: "CFIXTURE", RootTS: "100.000001"}
 	if changed, e := runtime.Refresh(ctx, session, k); e != nil || !changed {

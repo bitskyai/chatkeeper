@@ -54,6 +54,8 @@ type harness struct {
 	postsMu                                           sync.Mutex
 	posts                                             []postedMessage
 	newSurface, flowKnown                             bool
+	// tracing is the id of the task under way, for trace (process.go).
+	tracing atomic.Value
 }
 
 func main() {

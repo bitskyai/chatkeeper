@@ -79,6 +79,9 @@ type Runtime struct {
 	lastNameTry time.Time
 	// polled is how many channels the last round read (see captureEvery).
 	polled atomic.Int64
+	// promptSweep is set when the next check of all channels is waited for
+	// rather than routine (see pluginapi.WithRoutine).
+	promptSweep atomic.Bool
 }
 
 func New(ws pluginapi.Workspace, p pluginapi.Plugin, env pluginapi.Env, store storage.Store) *Runtime {
@@ -473,6 +476,18 @@ func (r *Runtime) Backfill(ctx context.Context, s pluginapi.Session) (int, error
 	return r.backfill(ctx, s, nil)
 }
 
+// A thread whose read fails during a check of all channels is read again
+// later in the same check: after sweepPause, until sweepPatience has been
+// waited in that channel, and unless it had failed in an earlier check. A plugin out of calls for
+// the minute (after several workflow changes in a row, or told to slow
+// down) refuses reads for a while; without the second try the check ended
+// incomplete and the next came with the timer. Until a check is complete,
+// newly marked threads count as marked before the change.
+const (
+	sweepPause    = 10 * time.Second
+	sweepPatience = 80 * time.Second
+)
+
 // RecentWindow bounds incremental polls. A reaction can be added to a root of any
 // age, and history reads filter by post time, so each poll rescans roots posted in
 // this window; older roots are rescanned by the hourly full pass or Check now.
@@ -537,6 +552,9 @@ func (r *Runtime) backfill(ctx context.Context, s pluginapi.Session, trace *Chec
 		if err := ctx.Err(); err != nil {
 			return changed, err
 		}
+		if e := r.serveArchives(ctx, s, trace == nil); fatal(e) {
+			return changed, e
+		}
 		var report *ChannelCheck
 		chErr := false
 		if trace != nil {
@@ -568,6 +586,9 @@ func (r *Runtime) backfill(ctx context.Context, s pluginapi.Session, trace *Chec
 		if report != nil {
 			report.Scanned = len(roots)
 		}
+		// waited is how long this channel's check has paused for refused
+		// reads (sweepPatience).
+		var waited time.Duration
 		set := map[pluginapi.Key]bool{}
 		approval := r.Workspace.CleanupApproval()
 		approval.Who, approval.Match = "any", "any"
@@ -638,9 +659,21 @@ func (r *Runtime) backfill(ctx context.Context, s pluginapi.Session, trace *Chec
 					if root.Channel != channel || root.Replies <= 0 {
 						continue
 					}
-					replies, err := Call(ctx, r.HookTimeout, func(c context.Context) ([]pluginapi.ReplyReaction, error) {
-						return inspector.ReplyReactions(c, []pluginapi.RootRef{root}, names)
-					})
+					read := func() ([]pluginapi.ReplyReaction, error) {
+						return Call(ctx, r.HookTimeout, func(c context.Context) ([]pluginapi.ReplyReaction, error) {
+							return inspector.ReplyReactions(c, []pluginapi.RootRef{root}, names)
+						})
+					}
+					replies, err := read()
+					// A refused read is made again after a pause, like a
+					// thread's below: the check must end complete.
+					for err != nil && !fatal(err) && trace == nil && waited < sweepPatience && ctx.Err() == nil {
+						waited += sweepPause
+						if e := r.pauseServing(ctx, s, sweepPause); e != nil {
+							return changed, e
+						}
+						replies, err = read()
+					}
 					if fatal(err) {
 						return changed, err
 					}
@@ -708,11 +741,59 @@ func (r *Runtime) backfill(ctx context.Context, s pluginapi.Session, trace *Chec
 				set[pluginapi.Key{Channel: event.Channel, RootTS: event.RootTS}] = true
 			}
 		}
+		pending := make([]pluginapi.Key, 0, len(set))
 		for k := range set {
+			pending = append(pending, k)
+		}
+		// A thread not saved yet comes first, the newest first: somebody
+		// just marked it and waits, while the saved ones are only read
+		// again. A paced plugin sends the later reads seconds apart, and in
+		// no order the new thread could be the last of a dozen.
+		slices.SortFunc(pending, func(a, b pluginapi.Key) int {
+			if archived[a] != archived[b] {
+				if archived[b] {
+					return -1
+				}
+				return 1
+			}
+			// Timestamps of one platform have one form; this is an order
+			// of reading only.
+			if len(a.RootTS) != len(b.RootTS) {
+				return len(b.RootTS) - len(a.RootTS)
+			}
+			return strings.Compare(b.RootTS, a.RootTS)
+		})
+		// A thread that already failed in an earlier check is not waited
+		// for: its trouble is not a passing one.
+		again, broken := map[pluginapi.Key]bool{}, map[pluginapi.Key]bool{}
+		for k := range set {
+			_, broken[k] = r.failures[k]
+		}
+		pause := false
+		for len(pending) > 0 {
+			k := pending[0]
+			pending = pending[1:]
 			if err := ctx.Err(); err != nil {
 				return changed, err
 			}
+			if e := r.serveArchives(ctx, s, trace == nil); fatal(e) {
+				return changed, e
+			}
+			if again[k] && pause {
+				// Each round of further tries comes after one pause.
+				pause = false
+				waited += sweepPause
+				if e := r.pauseServing(ctx, s, sweepPause); e != nil {
+					return changed, e
+				}
+			}
 			ok, e := r.Refresh(ctx, s, k)
+			if e != nil && !fatal(e) && trace == nil && !broken[k] && waited < sweepPatience && ctx.Err() == nil {
+				// Again, after the other threads and a pause.
+				again[k], pause = true, true
+				pending = append(pending, k)
+				continue
+			}
 			if report != nil {
 				report.result(k.RootTS, ok, r.marked[k], r.Cause(e), r.gaps[k])
 			}
@@ -894,6 +975,9 @@ func (r *Runtime) runOnce(ctx context.Context) error {
 	setupTicker := time.NewTicker(5 * time.Second)
 	defer setupTicker.Stop()
 	defer ticker.Stop()
+	// The first check of a session is waited for: it is what tells threads
+	// marked before a workflow from those marked after it.
+	r.promptSweep.Store(true)
 	r.Queue.Push(pluginapi.Event{Kind: "backfill"})
 	// One consumer owns mutable capture state. Timer enqueueing stays responsive to floods.
 	go func() {
@@ -947,7 +1031,12 @@ func (r *Runtime) runOnce(ctx context.Context) error {
 			continue
 		}
 		if event.Kind == "backfill" {
-			_, e = r.Backfill(child, s)
+			// A check started by the timer, or by the plugin after a lost
+			// connection, is routine: the plugin may pace it. The first of
+			// a session and a repair are not.
+			// Either kind reads every marked thread again and leaves the
+			// plugin's reserve to the work about one thread.
+			_, e = r.Backfill(pluginapi.WithSweep(pluginapi.WithRoutine(child, !r.promptSweep.Swap(false)), true), s)
 		} else {
 			key := pluginapi.Key{Channel: event.Channel, RootTS: event.RootTS}
 			if !r.active[key.Channel] || event.Kind != "reaction" && !r.marked[key] {
@@ -988,6 +1077,7 @@ func (r *Runtime) enqueue(e pluginapi.Event) bool {
 	}
 	ok := r.Queue.Push(e)
 	if !ok {
+		r.promptSweep.Store(true)
 		r.logger().Warn("capture queue overflow; full repair scheduled")
 	}
 	return ok

@@ -3,16 +3,19 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
 	"path/filepath"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/bitskyai/chatkeeper/internal/config"
 	"github.com/bitskyai/chatkeeper/pkg/pluginapi"
+	"github.com/chromedp/chromedp"
 )
 
 // fakeBot is the app the synthetic workspace has besides its two people.
@@ -46,16 +49,31 @@ func (h *harness) tasksPickers() {
 		}
 		defer h.stop()
 	}
-	var trigger []string
+	var trigger, original []string
+	if ws, e := h.savedWorkspace(); e == nil {
+		original = ws.Trigger.Reactions
+	}
 	h.task("T13", func() (string, error) {
 		if e := h.workflowPage(); e != nil {
 			return "", e
 		}
-		if !h.has("button", "Choose people or apps") {
-			return notPlaced("people and apps picker")
-		}
+		// Fixture: the stored list is read again so that it holds the bot,
+		// and the page is loaded again to show it. Neither is a click.
 		if e := h.refreshList("people"); e != nil {
 			return "", e
+		}
+		if e := chromedp.Do(h.ctx, chromedp.Reload()); e != nil {
+			return "", errors.New("could not load the page again")
+		}
+		// The picker is under Who (design 2.3); opening Who is one of
+		// the task's clicks.
+		if !h.has("button", "Choose people or apps") && h.has("button", "Who") {
+			if e := h.click("button", "Who"); e != nil {
+				return "", e
+			}
+		}
+		if !h.has("button", "Choose people or apps") {
+			return h.unavailable("people and apps picker")
 		}
 		for _, step := range [][2]string{{"button", "Choose people or apps"}, {"tab", "Apps & bots"}} {
 			if e := h.click(step[0], step[1]); e != nil {
@@ -74,11 +92,18 @@ func (h *harness) tasksPickers() {
 		if e := h.waitText("Deploy Bot will be able to save and delete threads by reacting", 3*time.Second); e != nil {
 			return "", errors.New("the consequence of choosing a bot is not stated")
 		}
-		if e := h.click("button", "Done"); e != nil {
-			return "", e
+		// The page asks to confirm a new deleter as soon as one is ticked,
+		// beside the open list; a person answers it there. Only a page
+		// that does not ask yet needs the list closed first.
+		if h.waitFor("button", "Continue", 3*time.Second) != nil {
+			if e := h.click("button", "Done"); e != nil {
+				return "", e
+			}
 		}
-		if e := h.saveWorkflow(); e != nil {
-			return "", e
+		if e := h.saveWorkflow(func(ws pluginapi.Workspace) bool {
+			return h.fake == nil || slices.Contains(ws.CleanupApproval().Owners, fakeBot)
+		}); e != nil {
+			return "", errors.New("the saved workflow does not let Deploy Bot delete")
 		}
 		if h.current.Clicks > 6 {
 			return "", fmt.Errorf("%d clicks, at most 6", h.current.Clicks)
@@ -86,9 +111,6 @@ func (h *harness) tasksPickers() {
 		ws, e := h.savedWorkspace()
 		if e != nil {
 			return "", e
-		}
-		if h.fake != nil && !slices.Contains(ws.CleanupApproval().Owners, fakeBot) {
-			return "", errors.New("the saved workflow does not let Deploy Bot delete")
 		}
 		trigger = ws.Trigger.Reactions
 		return "Deploy Bot chosen under Apps & bots; the page says it can save and delete", nil
@@ -105,7 +127,7 @@ func (h *harness) tasksPickers() {
 			trigger = ws.Trigger.Reactions
 		}
 		if len(trigger) == 0 || !h.has("button", ":"+trigger[0]+":") {
-			return notPlaced("emoji picker for the trigger")
+			return h.unavailable("emoji picker for the trigger")
 		}
 		if e := h.click("button", ":"+trigger[0]+":"); e != nil {
 			return "", e
@@ -121,18 +143,43 @@ func (h *harness) tasksPickers() {
 		if e := h.click("button", "recycle"); e != nil {
 			return "", e
 		}
-		if e := h.saveWorkflow(); e != nil {
-			return "", e
-		}
-		ws, e := h.savedWorkspace()
-		if e != nil {
-			return "", e
-		}
-		if !slices.Contains(ws.Trigger.Reactions, "recycle") {
+		if e := h.saveWorkflow(func(ws pluginapi.Workspace) bool { return slices.Contains(ws.Trigger.Reactions, "recycle") }); e != nil {
+			ws, _ := h.savedWorkspace()
 			return "", fmt.Errorf("trigger is %v", ws.Trigger.Reactions)
 		}
 		return "trigger changed to ♻️ by searching, without scrolling", nil
 	})
+	// Later scenarios mark threads with the emoji a new install uses, as the
+	// owner alone: both tasks leave the workflow as they found it.
+	if len(original) > 0 && original[0] != "recycle" {
+		h.fixture("restore-trigger", func() error {
+			if e := h.workflowPage(); e != nil {
+				return e
+			}
+			ws, e := h.savedWorkspace()
+			if e != nil || len(ws.Trigger.Reactions) == 0 {
+				return errors.New("cannot read the saved workflow")
+			}
+			if ws.Trigger.Reactions[0] == original[0] {
+				return nil
+			}
+			if e := h.click("button", ":"+ws.Trigger.Reactions[0]+":"); e != nil {
+				return e
+			}
+			words := strings.ReplaceAll(original[0], "_", " ")
+			if e := h.typeInto("Search all emoji", words); e != nil {
+				return e
+			}
+			if e := h.waitFor("button", words, 5*time.Second); e != nil {
+				return e
+			}
+			if e := h.click("button", words); e != nil {
+				return e
+			}
+			return h.saveWorkflow(func(ws pluginapi.Workspace) bool { return slices.Contains(ws.Trigger.Reactions, original[0]) })
+		})
+	}
+	h.fixture("restore-who", h.ownerOnly)
 }
 
 // workflowPage opens the Workflow page from the navigation.
@@ -146,21 +193,35 @@ func (h *harness) workflowPage() error {
 	return h.click("link", "Workflow")
 }
 
-// saveWorkflow saves the editor and accepts the confirmation a new deleter
-// asks for.
-func (h *harness) saveWorkflow() error {
-	if !h.has("button", "Save changes") {
-		return errors.New("no Save changes button")
-	}
-	if e := h.click("button", "Save changes"); e != nil {
-		return e
-	}
-	for _, label := range []string{"Allow them to delete", "Yes, allow", "Confirm"} {
-		if h.has("button", label) {
-			return h.click("button", label)
+// saveWorkflow waits until the change just made is what is saved. The
+// Workflow page saves each change as it is made (design 2.3); a page with a
+// Save changes button is saved with it. A new deleter is saved only once the
+// confirmation the page asks for is accepted.
+func (h *harness) saveWorkflow(saved func(pluginapi.Workspace) bool) error {
+	if h.has("button", "Save changes") {
+		if e := h.click("button", "Save changes"); e != nil {
+			return e
 		}
 	}
-	return nil
+	confirmed := false
+	for deadline := time.Now().Add(10 * time.Second); time.Now().Before(deadline); {
+		if ws, e := h.savedWorkspace(); e == nil && saved(ws) {
+			return nil
+		}
+		for _, label := range []string{"Allow them to delete", "Yes, allow", "Confirm", "Continue"} {
+			if !confirmed && h.has("button", label) {
+				if e := h.click("button", label); e != nil {
+					return e
+				}
+				confirmed = true
+				break
+			}
+		}
+		if e := h.pause(100 * time.Millisecond); e != nil {
+			return e
+		}
+	}
+	return errors.New("the change was not saved")
 }
 
 // typeInto types text into a visible text box, counting the characters.
@@ -182,7 +243,10 @@ func (h *harness) refreshList(kind string) error {
 	}
 	var ok string
 	js := fmt.Sprintf(`(async()=>{const p=document.querySelector('[data-people-picker]');const csrf=document.querySelector('input[name=csrf]');if(!p||!csrf)return 'missing';const r=await fetch('/api/facts/refresh',{method:'POST',body:new URLSearchParams({workspace:p.dataset.workspace,kind:%q,csrf:csrf.value})});return r.ok?'ok':'status '+r.status})()`, kind)
-	if e := h.eval(js, &ok); e != nil || ok != "ok" {
+	ctx, cancel := context.WithTimeout(h.ctx, 30*time.Second)
+	defer cancel()
+	// The request is awaited: the list must hold the bot before it is opened.
+	if e := chromedp.Do(ctx, capture(&ok, chromedp.Evaluate[string](js, chromedp.EvalAwaitPromise))); e != nil || ok != "ok" {
 		return fmt.Errorf("refreshing the %s list: %s", kind, ok)
 	}
 	return nil
@@ -194,12 +258,4 @@ func (h *harness) savedWorkspace() (pluginapi.Workspace, error) {
 		return pluginapi.Workspace{}, errors.New("cannot read the saved workflow")
 	}
 	return cfg.Workspaces[0].Workspace, nil
-}
-
-// notPlaced reports a picker the Workflow page does not show yet. Placing
-// the pickers is the Workflow editor's work (design §4.3, PR 2), so until
-// then the task is incomplete acceptance, never a pass and never blamed on
-// the pickers themselves.
-func notPlaced(what string) (string, error) {
-	return missing + ": " + what + " not placed on the Workflow page yet", nil
 }

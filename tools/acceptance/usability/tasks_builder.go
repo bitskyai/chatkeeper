@@ -42,8 +42,12 @@ func (h *harness) tasksBuilder() {
 			return nil
 		}
 		// The synthetic workspace is on a paid plan from here on. The app
-		// is restarted so that it reads the plan again.
+		// is restarted without its kept copy of the workspace (the plan is
+		// kept for six hours, see T10) so that it reads the plan again.
 		h.stop()
+		if e := os.Remove(filepath.Join(h.home, "state", "snapshots.json")); e != nil && !os.IsNotExist(e) {
+			return errors.New("could not remove what was kept about the workspace")
+		}
 		h.fake.Overrides["team.billing.info"] = func(w http.ResponseWriter, _ *http.Request) {
 			w.Header().Set("Content-Type", "application/json")
 			_, _ = w.Write([]byte(`{"ok":true,"plan":"std"}`))

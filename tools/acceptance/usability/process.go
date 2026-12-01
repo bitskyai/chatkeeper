@@ -32,6 +32,13 @@ import (
 // are confined to the fresh home and survive SIGKILL; no OS keychain is touched.
 func childMain() {
 	slog.SetDefault(slog.New(slog.NewTextHandler(io.Discard, nil)))
+	// CK_HARNESS_APPLOG names a file for the app's own log, which says why
+	// a thread was kept or a read refused; without it the log is dropped.
+	if name := os.Getenv("CK_HARNESS_APPLOG"); name != "" {
+		if f, e := os.OpenFile(name, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0600); e == nil {
+			slog.SetDefault(slog.New(slog.NewTextHandler(f, &slog.HandlerOptions{Level: slog.LevelDebug})))
+		}
+	}
 	keyring.MockInitWithError(errors.New("acceptance uses private file store"))
 	var b [24]byte
 	if _, e := rand.Read(b[:]); e != nil {
@@ -91,6 +98,9 @@ func (h *harness) start() error {
 	// HOME is the fresh home too: the desktop archive folder (~/ChatKeeper) must
 	// not reuse archives left by earlier runs, whose synthetic timestamps repeat.
 	cmd.Env = append(cmd.Env, "CK_HARNESS_CHILD=1", "CHATKEEPER_HOME="+h.home, "HOME="+h.home)
+	if name := os.Getenv("CK_HARNESS_APPLOG"); name != "" {
+		cmd.Env = append(cmd.Env, "CK_HARNESS_APPLOG="+name)
+	}
 	if h.proxy != nil {
 		cmd.Env = append(cmd.Env, "CK_HARNESS_PROXY="+h.proxy.URL)
 	}
@@ -147,6 +157,7 @@ func (h *harness) proxyHandler(w http.ResponseWriter, r *http.Request) {
 	}
 	method := strings.TrimPrefix(r.URL.Path, "/api/")
 	timestamp := ""
+	h.trace(method, r.Header.Get("Authorization"))
 	if isMutation(method) {
 		body, e := io.ReadAll(io.LimitReader(r.Body, (1<<20)+1))
 		if e != nil || len(body) > 1<<20 {
@@ -245,4 +256,29 @@ func isMutation(method string) bool {
 }
 func (h *harness) allowedMutation(method, channel string) bool {
 	return channel != "" && (channel == h.channel || (method == "conversations.join" && h.secondJoin.Load() && h.secondChannel != "" && channel == h.secondChannel))
+}
+
+// trace appends one line for each call the app makes to the file named by
+// CK_HARNESS_TRACE: the time, the task under way, whose token it was and the
+// method. It is how a late save or delete is traced to the calls behind it.
+// No token and no argument is written.
+func (h *harness) trace(method, credential string) {
+	file := os.Getenv("CK_HARNESS_TRACE")
+	if file == "" {
+		return
+	}
+	who := "other"
+	switch credential {
+	case "Bearer " + h.bot:
+		who = "bot"
+	case "Bearer " + h.user:
+		who = "user"
+	}
+	task, _ := h.tracing.Load().(string)
+	h.traceMu.Lock()
+	defer h.traceMu.Unlock()
+	if f, e := os.OpenFile(file, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0600); e == nil {
+		fmt.Fprintf(f, "%s %s %s %s\n", time.Now().Format("15:04:05.000"), task, who, method)
+		_ = f.Close()
+	}
 }

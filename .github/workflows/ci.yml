@@ -212,11 +212,16 @@ jobs:
           cache-dependency-path: go.sum
       - run: go run golang.org/x/vuln/cmd/govulncheck@v1.10.0 ./...
 
+  # Every task of the acceptance script against the synthetic API: the same
+  # command and the same tasks as the release gate (release.yml, which adds
+  # -strict). Advisory on a pull request and on main: the job is red when a
+  # task fails, and does not block the run. Its step used to ignore the
+  # failure as well, so the job was green whatever the tasks did.
   usability:
     name: Usability acceptance (advisory)
     runs-on: ubuntu-latest
     continue-on-error: true
-    timeout-minutes: 45
+    timeout-minutes: 100
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -232,10 +237,13 @@ jobs:
           sudo apt-get install -y /tmp/google-chrome.deb
       - run: CHATKEEPER_E2E=1 go test ./tools/acceptance/usability -run TestBrowser -count=1
       - name: Run advisory usability acceptance
-        continue-on-error: true
         run: go run ./tools/acceptance/usability -fake -out acceptance/usability
         env:
           TMPDIR: /tmp
+          # The app's own log and the calls it made, against the synthetic
+          # workspace: why a task failed is in them, not in the pictures.
+          CK_HARNESS_APPLOG: ${{ github.workspace }}/acceptance/usability/app.log
+          CK_HARNESS_TRACE: ${{ github.workspace }}/acceptance/usability/calls.log
       - name: Upload usability evidence
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
