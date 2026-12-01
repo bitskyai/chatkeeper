@@ -4,12 +4,14 @@ package web
 
 import (
 	"bytes"
+	"log/slog"
 	"regexp"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/bitskyai/chatkeeper/internal/core"
+	"github.com/bitskyai/chatkeeper/internal/storage"
 	"github.com/bitskyai/chatkeeper/pkg/pluginapi"
 	"github.com/bitskyai/chatkeeper/pkg/pluginapi/pluginapitest"
 )
@@ -40,7 +42,7 @@ func words(page string) string { return strings.Join(strings.Fields(shown(page))
 func wordsOf(r *core.CheckReport) *checkView {
 	w := checkWords{
 		facts:   pluginapitest.Fixture(pluginapi.PlanFree),
-		saved:   func(pluginapi.Key) bool { return false },
+		saved:   func(pluginapi.Key) (bool, error) { return false, nil },
 		channel: func(string) string { return "a channel" },
 		thread:  func(pluginapi.Key) string { return "a thread" },
 	}
@@ -247,5 +249,35 @@ func TestCheckNowErrorsInWords(t *testing.T) {
 		if !strings.Contains(strings.Join(v.Tech, "\n"), raw) {
 			t.Errorf("technical lines lost %q", raw)
 		}
+	}
+}
+
+// An unreadable catalog must not be mistaken for an empty one.
+func TestCheckNowUnreadableSavedState(t *testing.T) {
+	f := newBuiltinFixture(t, `{mode: builtin, delete: {enabled: false}}`)
+	running := *f.a.Manager.List()[0]
+	store, err := storage.Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Close(); err != nil {
+		t.Fatal(err)
+	}
+	running.Store = store
+	var logs bytes.Buffer
+	previous := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&logs, nil)))
+	t.Cleanup(func() { slog.SetDefault(previous) })
+	report := slowReport(core.RootCheck{RootTS: builtinRoot, Matched: true, Result: "matched"}, core.RootCheck{RootTS: "1000000100.000001", Matched: true, Result: "archive failed: " + slowCause})
+	v := f.a.newCheckView(t.Context(), &running, report, false, time.Time{})
+	_, text := checkPanelOf(t, v)
+	if strings.Count(strings.ToLower(text), "couldn't read what's saved") != 2 {
+		t.Fatalf("missing unknown saved state: %s", text)
+	}
+	if strings.Contains(text, "Will be saved") || strings.Contains(text, "Already saved") {
+		t.Fatalf("claimed a saved state: %s", text)
+	}
+	if !strings.Contains(logs.String(), "error=") {
+		t.Fatalf("missing store error log: %s", logs.String())
 	}
 }

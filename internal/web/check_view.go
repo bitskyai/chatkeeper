@@ -3,6 +3,7 @@ package web
 import (
 	"context"
 	"fmt"
+	"log/slog"
 	"regexp"
 	"strconv"
 	"strings"
@@ -154,14 +155,18 @@ func ruleGlyphs(t pluginapi.Trigger, glyph func(string) string) string {
 
 // rootResult says what happened to one thread. saved tells whether a copy
 // is already kept; it is asked only when the report does not say.
-func rootResult(raw, platform string, saved func() bool) (text string, kept bool) {
+func rootResult(raw, platform string, saved func() (bool, error)) (text string, kept bool) {
 	cause, failed := strings.CutPrefix(raw, "archive failed: ")
 	switch {
 	case failed && !slowedDown(cause):
 		return "Could not save: " + plainCause(cause, platform), false
 	case failed, raw == "matched":
 		// Slowed down, or the check ended before this thread's turn.
-		if saved() {
+		isSaved, err := saved()
+		if err != nil {
+			return "Couldn't read what's saved", false
+		}
+		if isSaved {
 			return "Already saved", true
 		}
 		if failed {
@@ -192,7 +197,7 @@ type checkWords struct {
 	platform string
 	facts    pluginapi.WorkspaceFacts
 	// saved tells whether a copy of the thread is kept.
-	saved func(pluginapi.Key) bool
+	saved func(pluginapi.Key) (bool, error)
 	// channel and thread are the labels; url is the saved copy's page.
 	channel func(id string) string
 	thread  func(pluginapi.Key) string
@@ -202,7 +207,7 @@ type checkWords struct {
 // newCheckView prepares a report; running may be nil (setup wizard).
 func (a *App) newCheckView(ctx context.Context, running *app.Running, r *core.CheckReport, pending bool, started time.Time) *checkView {
 	w := checkWords{
-		saved:   func(pluginapi.Key) bool { return false },
+		saved:   func(pluginapi.Key) (bool, error) { return false, nil },
 		channel: func(id string) string { return channelLabel(running, id) },
 		thread: func(k pluginapi.Key) string {
 			if t := postedAt(k.RootTS); !t.IsZero() {
@@ -220,17 +225,22 @@ func (a *App) newCheckView(ctx context.Context, running *app.Running, r *core.Ch
 		// The saved copies are listed once, and only when a thread's
 		// result does not say whether it has one.
 		var kept map[pluginapi.Key]bool
-		w.saved = func(k pluginapi.Key) bool {
+		var readErr error
+		w.saved = func(k pluginapi.Key) (bool, error) {
 			if kept == nil {
 				kept = map[pluginapi.Key]bool{}
 				if running.Store != nil {
-					keys, _ := running.Store.Keys(ctx)
+					keys, err := running.Store.Keys(ctx)
+					readErr = err
+					if err != nil {
+						slog.Warn("could not read saved threads", "workspace", running.Entry.Workspace.ID, "error", err)
+					}
 					for _, key := range keys {
 						kept[key] = true
 					}
 				}
 			}
-			return kept[k]
+			return kept[k], readErr
 		}
 		w.thread = func(k pluginapi.Key) string { return a.threadLabel(ctx, running, k) }
 		w.url = func(k pluginapi.Key) string { return viewURL(running.Entry.Workspace.ID, k) }
@@ -335,7 +345,7 @@ func checkViewOf(r *core.CheckReport, w checkWords, pending bool, started, now t
 			cause, failed := strings.CutPrefix(root.Result, "archive failed: ")
 			slow = slow || failed && slowedDown(cause)
 			var has bool
-			rv.Result, has = rootResult(root.Result, platform, func() bool { return w.saved(k) })
+			rv.Result, has = rootResult(root.Result, platform, func() (bool, error) { return w.saved(k) })
 			if root.Matched || failed || has {
 				marked++
 			}
