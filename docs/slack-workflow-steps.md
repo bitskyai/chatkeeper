@@ -25,9 +25,9 @@ Everything starts on **Settings** in ChatKeeper, at the **Slack Workflow Builder
 1. In ChatKeeper open Settings and find the Slack Workflow Builder card. It says what is still missing: a paid Slack plan, the App-Level Token, or the steps in your Slack app.
 2. Click Update the app in Slack. Open App Manifest, add the lines ChatKeeper shows (or replace everything with its version) and click Save Changes. Then Install App > Reinstall to your workspace > Allow.
 3. Back in ChatKeeper click "I saved the changes and reinstalled". The card says Almost ready and ChatKeeper starts running steps.
-4. In Slack open Tools > Workflows > New > Build Workflow. Choose a start event, for example "When an emoji reaction is used", and pick the emoji and channel.
-5. Add a ChatKeeper step (search "ChatKeeper" under Steps from apps). Set Message link to {} Insert a variable > Link to message, and Person running the workflow to the person who reacted: ChatKeeper sends them a Confirm button before it shares or deletes anything.
-6. Publish and run it once. The first run is ChatKeeper's proof that the steps work: the card says Ready.
+4. In Slack open Agents & tools > Workflows > New (the builder opens at once). If the ChatKeeper steps are not listed after you reinstalled, reload the Slack tab. Choose a start event, for example "When an emoji reaction is used", and pick the emoji and channel.
+5. Add a ChatKeeper step (search "ChatKeeper"). Set Message link to {} Insert a variable > Link to the message that was reacted to, and Person running the workflow to User who reacted to the message.
+6. Click Finish Up, then Publish, and run it once. ChatKeeper sends the person who reacted a direct message with a Confirm button; the step waits until they click it, and ChatKeeper never shares or deletes anything before that. The first run is ChatKeeper's proof that the steps work: the card says Ready.
 7. Chain more steps: every ChatKeeper output (Thread JSON, Thread Markdown, Title, Thread link, Message count, Archive link...) is a variable the next steps can insert.
 
 | Start a workflow | Add a ChatKeeper step | Publish and run it once |
@@ -40,7 +40,7 @@ The pictures are illustrations, not screenshots of a real workspace.
 
 The commonest first mistake is a step without its message link. Slack then shows, and the card repeats:
 
-> The step has no message link. In Slack, edit the step → Message link → {} Insert a variable → Link to message.
+> The step has no message link. In Slack, edit the step → Message link → {} Insert a variable → Link to the message that was reacted to.
 
 If nothing arrives ten minutes after you updated the app, the card adds: "Nothing arrived yet. In Slack, check that the step is from ChatKeeper and the workflow is published." **Check the app again** reopens the update panel.
 

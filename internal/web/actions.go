@@ -92,10 +92,10 @@ func errText(e error) string {
 func (a *App) runAction(ctx context.Context, id string, req pluginapi.ActionRequest) (pluginapi.ActionResult, error) {
 	entry, ok := a.Manager.Entry(id)
 	if !ok {
-		return pluginapi.ActionResult{}, errors.New("this ChatKeeper workspace is not running; check Settings")
+		return pluginapi.ActionResult{}, sayErr(wordsNotRunning)
 	}
 	if !entry.Workspace.WorkflowSteps {
-		return pluginapi.ActionResult{}, errors.New("workflow steps are turned off in ChatKeeper (this workspace runs its rule instead); turn on Run workflow steps in Settings > Integrations")
+		return pluginapi.ActionResult{}, sayErr(pluginapi.StepsOffWords)
 	}
 	switch req.Action {
 	case pluginapi.ActionExportThread:
@@ -162,7 +162,7 @@ var errAccessUnknown = errors.New("ChatKeeper could not check who may read this 
 // confirmReader asks the step's person to confirm, once, who is reading.
 func confirmReader(req pluginapi.ActionRequest, prompt string) error {
 	if req.Actor == "" {
-		return errors.New("set the step's Person running the workflow to the person who reacted: ChatKeeper asks them to confirm with one click before it shares archived threads")
+		return sayErr(wordsNoReader)
 	}
 	return &pluginapi.ConfirmError{Prompt: prompt}
 }
@@ -326,7 +326,7 @@ func (a *App) saveThreadFile(ws pluginapi.Workspace, t export.Thread, format, su
 	}
 	render := map[string]func(export.Thread) string{".json": export.Thread.JSON, ".md": export.Thread.Markdown, ".txt": export.Thread.Text}[ext]
 	data := []byte(render(t))
-	failed := errors.New("the thread is archived, but ChatKeeper could not write the file; check the export folder in Settings > Advanced")
+	failed := sayErr(wordsExportFolder)
 	dir := a.exportDir(ws)
 	k := pluginapi.Key{Channel: t.Channel, RootTS: t.RootTS}
 	if e := os.MkdirAll(dir, 0o700); e != nil {
@@ -414,7 +414,7 @@ func (a *App) archiveAction(ctx context.Context, entry config.Entry, req plugina
 	}
 	path, e := a.saveExport(entry.Workspace, t)
 	if e != nil {
-		return pluginapi.ActionResult{}, errors.New("the thread is archived, but ChatKeeper could not write its JSON file")
+		return pluginapi.ActionResult{}, sayErr(wordsExportFolder)
 	}
 	return pluginapi.ActionResult{Outputs: map[string]any{
 		"archive_link":  t.ArchiveLink,
@@ -483,20 +483,20 @@ func (a *App) deleteAction(ctx context.Context, entry config.Entry, req pluginap
 		return pluginapi.ActionResult{}, e
 	}
 	if !ws.Cleanup.Enabled {
-		return pluginapi.ActionResult{}, errors.New("deleting is turned off for this workspace; turn Delete on in ChatKeeper Rules, then run the workflow again")
+		return pluginapi.ActionResult{}, sayErr(wordsDeleteOff)
 	}
 	// The step's person only says whom to ask: platform automations let
 	// the workflow's author fill it with anyone. Deletion needs that person,
 	// a cleanup owner, to confirm in the platform (VerifiedActor).
 	approval := ws.CleanupApproval()
 	if req.Actor == "" || !slices.Contains(approval.Owners, req.Actor) {
-		return pluginapi.ActionResult{}, errors.New("only the cleanup owners set in ChatKeeper can delete; set the step's person to the person who reacted")
+		return pluginapi.ActionResult{}, sayErr(wordsOnlyDeleters)
 	}
 	if req.VerifiedActor == "" {
-		return pluginapi.ActionResult{}, &pluginapi.ConfirmError{Prompt: "delete this archived thread from the source"}
+		return pluginapi.ActionResult{}, &pluginapi.ConfirmError{Prompt: confirmDeletePrompt}
 	}
 	if !slices.Contains(approval.Owners, req.VerifiedActor) {
-		return pluginapi.ActionResult{}, errors.New("only the cleanup owners set in ChatKeeper can delete")
+		return pluginapi.ActionResult{}, sayErr(wordsOnlyDeleters)
 	}
 	// Owning cleanup is not enough: the confirmed person must also be able
 	// to read the conversation, public or private, so an owner outside a
@@ -509,13 +509,17 @@ func (a *App) deleteAction(ctx context.Context, entry config.Entry, req pluginap
 	// right before deleting.
 	outputs, e := a.deleteArchivedThread(ctx, entry, k, "Workflow step", nil)
 	if errors.Is(e, errWorkflowChanged) {
-		return pluginapi.ActionResult{}, errors.New("the workflow settings changed; nothing deleted, run the workflow again")
+		return pluginapi.ActionResult{}, sayErr(wordsChanged)
+	}
+	var kept *errKept
+	if errors.As(e, &kept) {
+		return pluginapi.ActionResult{}, sayErr(wordsKept(ws, kept.reason))
 	}
 	if e != nil {
 		return pluginapi.ActionResult{}, e
 	}
 	if outputs["status"] == "deferred" {
-		return pluginapi.ActionResult{}, fmt.Errorf("not deleted (deferred): thread is too recent; eligible at %v", outputs["eligible"])
+		return pluginapi.ActionResult{}, sayErr(fmt.Sprintf("Not deleted yet: the thread is too recent to delete. It can be deleted after %v; run the workflow again then.", outputs["eligible"]))
 	}
 	return pluginapi.ActionResult{Outputs: outputs}, nil
 }
@@ -534,14 +538,14 @@ func (a *App) deleteAction(ctx context.Context, entry config.Entry, req pluginap
 func (a *App) deleteArchivedThread(ctx context.Context, entry config.Entry, k pluginapi.Key, label string, guard func(*pluginapi.Snapshot) error) (map[string]any, error) {
 	ws := entry.Workspace
 	if !ws.Cleanup.Enabled {
-		return nil, errors.New("deleting is turned off for this workspace; turn Delete on in ChatKeeper Rules")
+		return nil, sayErr(wordsDeleteOff)
 	}
 	runID, e := a.claimCleanupRun(ws.ID, label+": delete thread")
 	if e != nil {
-		return nil, errors.New("cannot start cleanup")
+		return nil, sayErr(wordsCleanupBusy)
 	}
 	if runID == 0 {
-		return nil, errors.New("another cleanup is running; run the workflow again when it finishes")
+		return nil, sayErr(wordsCleanupBusy)
 	}
 	report := cleanup.Report{Workspace: ws.ID, Reason: label + ": cannot suspend capture"}
 	defer func() {
@@ -550,25 +554,25 @@ func (a *App) deleteArchivedThread(ctx context.Context, entry config.Entry, k pl
 	}()
 	resume, e := a.Manager.SuspendCapture(ws.ID)
 	if e != nil {
-		return nil, errors.New("cannot pause capture for cleanup")
+		return nil, sayErr(wordsCleanupBusy)
 	}
 	defer resume()
 	store, e := storage.Open(ws.Storage)
 	if e != nil {
 		report.Reason = label + ": archive unavailable"
-		return nil, errors.New("the archive is unavailable")
+		return nil, sayErr("ChatKeeper cannot open its saved threads right now. Open " + pageHome + " to see why.")
 	}
 	defer store.Close()
 	snap, e := store.Read(ctx, k)
 	if e != nil || snap == nil {
 		report.Reason = label + ": thread not archived"
-		return nil, errors.New("this thread is not archived: add the ChatKeeper Archive thread step before this one")
+		return nil, sayErr(wordsNotSaved)
 	}
 	preview := cleanup.RunThread(ctx, ws, store, k)
 	report = preview
 	thread, found := reportThread(preview, k)
 	if !found {
-		return nil, errors.New("this thread is not archived: add the ChatKeeper Archive thread step before this one")
+		return nil, sayErr(wordsNotSaved)
 	}
 	before := deletedCount(thread)
 	outputs := map[string]any{"status": thread.Status, "deleted_count": 0, "archive_link": a.archiveURL(ws.ID, k)}
@@ -583,7 +587,7 @@ func (a *App) deleteArchivedThread(ctx context.Context, entry config.Entry, k pl
 		return outputs, nil
 	case "dry-run":
 	default:
-		return nil, threadError(thread)
+		return nil, threadError(ws, thread)
 	}
 	if e := a.revalidateDeletion(ws); e != nil {
 		report.Reason = label + ": not deleted: " + errText(e)
@@ -598,12 +602,12 @@ func (a *App) deleteArchivedThread(ctx context.Context, entry config.Entry, k pl
 	token, _, e := a.Secrets.Get(ws.Cleanup.TokenEnv)
 	if e != nil || token == "" {
 		report.Reason = label + ": deletion credential missing"
-		return nil, errors.New("the deletion credential is missing or invalid; open ChatKeeper and choose Paste your token")
+		return nil, sayErr(wordsCredential)
 	}
 	driver, e := entry.Plugin.NewCleanupDriver(ctx, ws, pluginapi.Env{Credentials: pluginapi.Credentials{"cleanup_token": token, "bot_token": entry.Credentials["bot_token"]}, HTTP: a.opts.HTTP})
 	if e != nil {
 		report.Reason = label + ": deletion credential invalid"
-		return nil, errors.New("the deletion credential is missing or invalid; open ChatKeeper and choose Paste your token")
+		return nil, sayErr(wordsCredential)
 	}
 	report = cleanup.ApplyBoundThread(ctx, ws, store, driver, k, preview, func(progress cleanup.Report) {
 		b, _ := json.Marshal(progress)
@@ -614,13 +618,13 @@ func (a *App) deleteArchivedThread(ctx context.Context, entry config.Entry, k pl
 	}
 	thread, found = reportThread(report, k)
 	if !found {
-		return nil, errors.New("cleanup did not report this thread: " + report.Reason)
+		return nil, sayErr("Not deleted: ChatKeeper could not tell what happened to this thread. Open " + pageActivity + " to see.")
 	}
 	if thread.Status == "kept" {
 		return nil, &errKept{reason: pluginapi.Redact(thread.Reason)}
 	}
 	if thread.Status != "deleted" && thread.Status != "cleaned" {
-		return nil, threadError(thread)
+		return nil, threadError(ws, thread)
 	}
 	outputs["status"] = thread.Status
 	outputs["deleted_count"] = deletedCount(thread) - before
@@ -652,12 +656,8 @@ func deletedCount(t cleanup.Thread) int {
 	return n
 }
 
-func threadError(t cleanup.Thread) error {
-	reason := t.Reason
-	if reason == "" {
-		reason = "see ChatKeeper > Logs for details"
-	}
-	return fmt.Errorf("not deleted (%s): %s", t.Status, pluginapi.Redact(reason))
+func threadError(ws pluginapi.Workspace, t cleanup.Thread) error {
+	return sayErr(wordsKept(ws, pluginapi.Redact(t.Reason)))
 }
 
 const maxSearchResults = 20

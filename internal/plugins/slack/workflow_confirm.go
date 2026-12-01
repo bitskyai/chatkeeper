@@ -547,6 +547,9 @@ func (s *Session) askConfirmation(ctx context.Context, req pluginapi.ActionReque
 	pending.Unlock()
 	sealMu.Unlock()
 
+	if req.Action == pluginapi.ActionDeleteThread {
+		prompt += " from Slack"
+	}
 	what := "*A workflow asks ChatKeeper to " + prompt + "* (<" + threadURL(req.Thread) + "|this thread>)."
 	if req.Thread.Channel == "" {
 		what = "*A workflow asks ChatKeeper to " + prompt + ".*"
