@@ -517,7 +517,7 @@ func (s *Session) askConfirmation(ctx context.Context, req pluginapi.ActionReque
 		loaded := pending.recovered[file]
 		pending.Unlock()
 		if !loaded {
-			return errors.New("ChatKeeper can't read its saved confirmations; check logs and retry")
+			return errors.New("ChatKeeper can't read the confirmations it saved earlier, so it will not start another. Open " + pluginapi.PageHome + " to see why, then run the workflow again.")
 		}
 	}
 	// The sealed token and its pending record appear together as far as
@@ -573,7 +573,7 @@ func (s *Session) askConfirmation(ctx context.Context, req pluginapi.ActionReque
 	doc, e := postJSON(c, s.client, "chat.postMessage", map[string]any{"channel": req.Actor, "text": "ChatKeeper: confirm a workflow step", "blocks": blocks, "unfurl_links": false})
 	if e != nil {
 		takePending(nonce, nil)
-		return errors.New("could not send the confirmation message to the step's person; check that the app has chat:write and Interactivity is on (in ChatKeeper: Settings, then Update the app in Slack)")
+		return errors.New("could not send the confirmation message to the step's person; open " + pluginapi.PageSettings + " in ChatKeeper and update the app in Slack, then run the workflow again")
 	}
 	pending.Lock()
 	if pending.m[nonce] == p {

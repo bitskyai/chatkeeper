@@ -463,7 +463,7 @@ func TestUnreadablePendingFileFailsNewConfirmation(t *testing.T) {
 	s := &Session{client: NewClient("xoxb-synthetic", fake.Client()), team: "TFIXTURE", appToken: "xapp-synthetic", actions: d, stateDir: dir, vault: vault}
 	s.functionExecuted(context.Background(), exportStep("FxNew"))
 	c := waitCompletion(t, fake, "FxNew")
-	if c.Method != "functions.completeError" || !strings.Contains(fmt.Sprint(c.Body), "can't read its saved confirmations") {
+	if c.Method != "functions.completeError" || !strings.Contains(fmt.Sprint(c.Body), "can't read the confirmations it saved earlier") {
 		t.Fatal("step not failed closed", c.Method, c.Body)
 	}
 	if b, _ := os.ReadFile(file); string(b) != string(bad) {

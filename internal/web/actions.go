@@ -207,7 +207,7 @@ func (a *App) archiveThread(ctx context.Context, entry config.Entry, req plugina
 	}
 	// requireReadable only admits a confirmed person.
 	if ws.Trigger.Who == "owner" && !slices.Contains(ws.Trigger.Owners, req.VerifiedActor) {
-		return export.Thread{}, errors.New("only the archive owners set in ChatKeeper can archive")
+		return export.Thread{}, sayErr("Only people allowed to save threads can use this step. Open " + pageWorkflow + " to see who they are, or set the step's person to the person who reacted.")
 	}
 	snap, e := a.Manager.ArchiveNow(ctx, ws.ID, req.Thread)
 	if e != nil {
@@ -237,7 +237,7 @@ func (a *App) exportDir(ws pluginapi.Workspace) string {
 func writeFile(dir, rel string, data []byte) (string, error) {
 	rel = filepath.Clean(rel)
 	if !filepath.IsLocal(rel) {
-		return "", errors.New("path escapes the export folder")
+		return "", sayErr(wordsExportFolder)
 	}
 	if e := os.MkdirAll(dir, 0o700); e != nil {
 		return "", e

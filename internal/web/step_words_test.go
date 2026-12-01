@@ -1,7 +1,6 @@
 package web
 
 import (
-	"os"
 	"regexp"
 	"strings"
 	"testing"
@@ -27,14 +26,18 @@ func TestStepSentencesNamePagesThatExist(t *testing.T) {
 			t.Errorf("%q mentions %q", s, m)
 		}
 	}
-	b, err := os.ReadFile("templates/layout.html")
-	if err != nil {
+	var nav strings.Builder
+	if err := pages.ExecuteTemplate(&nav, "nav", nil); err != nil {
 		t.Fatal(err)
 	}
-	nav := string(b)
-	for _, p := range []string{pageHome, pageWorkflow, pageSaved, pageActivity, pageSettings} {
-		if !strings.Contains(nav, ">"+p+"<") {
-			t.Errorf("page %q is not in the navigation", p)
+	labels := regexp.MustCompile(`>([^<]+)</a>`).FindAllStringSubmatch(nav.String(), -1)
+	want := []string{pageHome, pageWorkflow, pageSaved, pageActivity, pageSettings}
+	if len(labels) != len(want) {
+		t.Fatalf("navigation has %d links, want %d", len(labels), len(want))
+	}
+	for i, p := range want {
+		if labels[i][1] != p {
+			t.Errorf("navigation link %d is %q, want %q", i, labels[i][1], p)
 		}
 	}
 	if got := wordsNeedReaction(ws); !strings.Contains(got, "🗄") {
