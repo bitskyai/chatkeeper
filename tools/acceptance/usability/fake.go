@@ -18,6 +18,8 @@ func (h *harness) configureFake() {
 	var mu sync.Mutex
 	threads := map[string][]map[string]any{}
 	reactions := map[string]map[string][]string{}
+	// posted is the channel each thread was posted in.
+	posted := map[string]string{}
 	counter := 0
 	epoch := time.Now().Unix()
 	reply := func(w http.ResponseWriter, v any) {
@@ -90,6 +92,10 @@ func (h *harness) configureFake() {
 				}
 			}
 			out := map[string]any{"ok": true}
+			// A thread is in the channel it was posted in and in no other:
+			// a second channel of the workflow does not show the first
+			// one's threads.
+			in := func(root string) bool { return args["channel"] == "" || posted[root] == args["channel"] }
 			root := args["ts"]
 			if root == "" {
 				root = args["timestamp"]
@@ -105,6 +111,9 @@ func (h *harness) configureFake() {
 					root = ts
 				}
 				m := map[string]any{"ts": ts, "user": who(r), "text": args["text"], "thread_ts": root}
+				if posted[root] == "" {
+					posted[root] = args["channel"]
+				}
 				threads[root] = append(threads[root], m)
 				out["ts"] = ts
 				out["channel"] = h.channel
@@ -136,7 +145,7 @@ func (h *harness) configureFake() {
 					}
 				}
 			case "conversations.replies":
-				if len(threads[root]) == 0 {
+				if len(threads[root]) == 0 || !in(root) {
 					out["ok"] = false
 					out["error"] = "thread_not_found"
 				} else {
@@ -145,14 +154,14 @@ func (h *harness) configureFake() {
 			case "conversations.history":
 				ms := []map[string]any{}
 				for k, v := range threads {
-					if len(v) > 0 {
+					if len(v) > 0 && in(k) {
 						ms = append(ms, withReactions(v, reactions[k])[0])
 					}
 				}
 				out["messages"] = ms
 			case "reactions.get":
 				ms := withReactions(threads[root], reactions[root])
-				if len(ms) > 0 {
+				if len(ms) > 0 && in(root) {
 					// Slack's reactions.get names the item type and channel; the app checks both.
 					out["type"] = "message"
 					out["channel"] = args["channel"]

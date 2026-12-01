@@ -32,6 +32,13 @@ import (
 // are confined to the fresh home and survive SIGKILL; no OS keychain is touched.
 func childMain() {
 	slog.SetDefault(slog.New(slog.NewTextHandler(io.Discard, nil)))
+	// CK_HARNESS_APPLOG names a file for the app's own log, which says why
+	// a thread was kept or a read refused; without it the log is dropped.
+	if name := os.Getenv("CK_HARNESS_APPLOG"); name != "" {
+		if f, e := os.OpenFile(name, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0600); e == nil {
+			slog.SetDefault(slog.New(slog.NewTextHandler(f, &slog.HandlerOptions{Level: slog.LevelDebug})))
+		}
+	}
 	keyring.MockInitWithError(errors.New("acceptance uses private file store"))
 	var b [24]byte
 	if _, e := rand.Read(b[:]); e != nil {
@@ -91,6 +98,9 @@ func (h *harness) start() error {
 	// HOME is the fresh home too: the desktop archive folder (~/ChatKeeper) must
 	// not reuse archives left by earlier runs, whose synthetic timestamps repeat.
 	cmd.Env = append(cmd.Env, "CK_HARNESS_CHILD=1", "CHATKEEPER_HOME="+h.home, "HOME="+h.home)
+	if name := os.Getenv("CK_HARNESS_APPLOG"); name != "" {
+		cmd.Env = append(cmd.Env, "CK_HARNESS_APPLOG="+name)
+	}
 	if h.proxy != nil {
 		cmd.Env = append(cmd.Env, "CK_HARNESS_PROXY="+h.proxy.URL)
 	}

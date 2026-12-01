@@ -12,6 +12,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 
@@ -409,7 +410,17 @@ func (h *harness) settled(patience time.Duration) error {
 		if db.QueryRow("SELECT count(*), coalesce(max(all_armed),0) FROM delete_epochs").Scan(&deleting, &all) != nil || deleting == 0 || all > 0 {
 			return nil
 		}
-		if db.QueryRow("SELECT count(*) FROM delete_armed").Scan(&armed) == nil && armed > 0 {
+		// The channel the fixture threads are posted in is the one that must
+		// have been checked: with two channels in the workflow the empty one
+		// is done first, and a thread marked then is still kept.
+		query, args := "SELECT count(*) FROM delete_armed WHERE channel=?", []any{h.channel}
+		if cfg, e := config.LoadWithResolver(filepath.Join(h.home, "config.yaml"), false, func(string) string { return "" }); e == nil && len(cfg.Workspaces) == 1 {
+			if ws := cfg.Workspaces[0].Workspace; !ws.AutoChannels && !slices.Contains(ws.Channels, h.channel) {
+				// Not a channel of the workflow: it is never checked.
+				query, args = "SELECT count(*) FROM delete_armed", nil
+			}
+		}
+		if db.QueryRow(query, args...).Scan(&armed) == nil && armed > 0 {
 			return nil
 		}
 		if time.Now().After(end) {

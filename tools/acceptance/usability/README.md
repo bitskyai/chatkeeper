@@ -13,6 +13,8 @@ go run ./tools/acceptance/usability -live -out DIR        # a real workspace, ab
 Each task's result is printed as it ends. `CK_HARNESS_TRACE=FILE` also writes
 one line per call the app makes (time, task, whose token, method; never a
 token or an argument), which is how a late save or delete is traced.
+`CK_HARNESS_APPLOG=FILE` keeps the app's own log, which says why a thread was
+kept or a read refused.
 
 ## Live mode
 
