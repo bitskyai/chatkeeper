@@ -159,10 +159,6 @@ func (a *App) recentRows(ctx context.Context, running *app.Running, limit int) [
 				row.CanDeleteNow = d.Status == statusScheduled || d.Status == statusHeld
 				row.Retry = d.Status == statusFailed && d.Final
 				row.Deleted = d.Status == statusDone
-			} else if it.stepSaved != "" {
-				// Nothing is scheduled: only a step saved it.
-			} else if deleteOn(ws) && it.sched == nil {
-				row.Chips = append(row.Chips, recentChip{Text: "Deleting soon ⏳", State: "wait"})
 			} else if deleteIsOff(ws, it) {
 				row.DeleteOff = true
 				row.Chips = append(row.Chips, recentChip{Text: deleteOffText(platform), State: "kept", Tip: "Nothing is deleted while the Delete step is off"})

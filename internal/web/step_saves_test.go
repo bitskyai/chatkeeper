@@ -59,3 +59,30 @@ func TestSettleStepSavedKeepsRealState(t *testing.T) {
 		t.Fatalf("real states dropped: %v", steps)
 	}
 }
+
+// A thread saved by a step before step_saves existed has no record, so the
+// "Deleting" wording comes only from real pending-delete state: none, no
+// label; a scheduled delete, "Deleting in".
+func TestLegacyStepSavedThreadDeletingFollowsPendingState(t *testing.T) {
+	f := newBuiltinFixture(t, `{save_file: {enabled: true, format: md}, delete: {enabled: true, undo_minutes: 60}}`)
+	send := f.session()
+	f.react("white_check_mark", "UOWNER", true)
+	f.react("wastebasket", "UOWNER", true)
+	f.waitRun("scheduled", stepIs(stepDelete, statusScheduled))
+	for _, path := range []string{"/", "/activity"} {
+		if page := shown(send("GET", path, nil).Body.String()); !strings.Contains(page, "Deleting in") {
+			t.Fatalf("%s: a pending delete does not say Deleting in: %s", path, page)
+		}
+	}
+	if _, e := f.a.db.Exec("DELETE FROM builtin_workflow_runs"); e != nil {
+		t.Fatal(e)
+	}
+	if _, e := f.a.db.Exec("DELETE FROM step_saves"); e != nil {
+		t.Fatal(e)
+	}
+	for _, path := range []string{"/", "/activity"} {
+		if page := shown(send("GET", path, nil).Body.String()); strings.Contains(page, "Deleting") {
+			t.Errorf("%s says Deleting for a saved thread with no pending delete: %s", path, page)
+		}
+	}
+}
