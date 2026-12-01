@@ -247,7 +247,7 @@ func (a *App) problems(running *app.Running, p probeState, csrf string, works []
 	// The workflow watches every channel ChatKeeper is in and it is in none:
 	// nothing can start it. The capability report knows from the stored
 	// channel list, before the first probe is back, and says how to add it.
-	if c, ok := capabilityOf(works, "channels", pluginapi.CapabilityUnavailable); ok || p.done && p.health.NoChannels {
+	if c, ok := capabilityOf(works, "channels", pluginapi.CapabilityUnavailable); ok {
 		text := "ChatKeeper isn't in any channel yet."
 		if c.Why != "" {
 			text = c.Why

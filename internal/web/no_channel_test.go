@@ -184,10 +184,7 @@ func TestHomeSaysWhenChatKeeperIsInNoChannel(t *testing.T) {
 	if e := factReaderOf(entry).Refresh(t.Context(), entry.Workspace, f.a.factEnv(entry), pluginapi.FactChannels); e != nil {
 		t.Fatal(e)
 	}
-	if e := factReaderOf(entry).Refresh(t.Context(), entry.Workspace, f.a.factEnv(entry), pluginapi.FactHealth); e != nil {
-		t.Fatal(e)
-	}
-	f.a.forgetProbe("fixture")
+	// Only the channel list has refreshed; Home's health probe remains stale.
 	if page = home(f); strings.Contains(page, "any channel") {
 		t.Fatalf("in a channel: %s", strings.Join(strings.Fields(visible(page)), " "))
 	}
