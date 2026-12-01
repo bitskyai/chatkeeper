@@ -517,7 +517,7 @@ func (s *Session) askConfirmation(ctx context.Context, req pluginapi.ActionReque
 		loaded := pending.recovered[file]
 		pending.Unlock()
 		if !loaded {
-			return errors.New("ChatKeeper can't read the confirmations it saved earlier, so it will not start another. Open " + pluginapi.PageHome + " to see why, then run the workflow again.")
+			return errors.New("ChatKeeper can't read the confirmations it saved earlier, so it will not start another. Open " + pluginapi.PageHome + " to see why, then run the workflow again")
 		}
 	}
 	// The sealed token and its pending record appear together as far as
