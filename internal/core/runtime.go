@@ -43,6 +43,9 @@ type Runtime struct {
 	// approvals when approvals anywhere in the thread count. Nil means
 	// never.
 	Unbaselined func(channel string) bool
+	// OnMarked runs when a live event says reaction was just added to
+	// thread k, before the thread is read. It must not block.
+	OnMarked func(k pluginapi.Key, reaction string)
 	// OnView runs on the capture goroutine when the runtime starts and
 	// before each scan archives anything, with the reactions this session
 	// can see: ViewRoots or ViewThreads.
@@ -1074,6 +1077,13 @@ func (r *Runtime) enqueue(e pluginapi.Event) bool {
 			r.renamed(e.Channel)
 		}
 		return true
+	}
+	if e.Reaction != "" {
+		if r.OnMarked != nil && e.Kind == "reaction" && e.Channel != "" && e.RootTS != "" {
+			r.OnMarked(pluginapi.Key{Channel: e.Channel, RootTS: e.RootTS}, e.Reaction)
+		}
+		// The queue holds hints only; equal hints coalesce.
+		e.Reaction = ""
 	}
 	ok := r.Queue.Push(e)
 	if !ok {

@@ -107,6 +107,9 @@ func (s *Session) listen(ctx context.Context, sink pluginapi.EventSink) error {
 		event := Event(payload.Event)
 		if event.Kind == "reaction" && s.triggers[baseReaction(str(payload.Event["reaction"]))] {
 			event = s.reactionRoot(ctx, event)
+		} else {
+			// Only a reaction of the workspace's rule marks a thread.
+			event.Reaction = ""
 		}
 		if event.Kind != "" {
 			sink(event)
@@ -148,5 +151,5 @@ func (s *Session) reactionRoot(ctx context.Context, event pluginapi.Event) plugi
 	if e != nil || root == event.RootTS {
 		return event
 	}
-	return pluginapi.Event{Channel: event.Channel, RootTS: root, Kind: event.Kind, ItemTS: event.RootTS}
+	return pluginapi.Event{Channel: event.Channel, RootTS: root, Kind: event.Kind, ItemTS: event.RootTS, Reaction: event.Reaction}
 }

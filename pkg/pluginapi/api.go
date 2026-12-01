@@ -263,7 +263,13 @@ type Root struct {
 //
 // An event of Kind EventChannel says a channel's metadata (its name) changed;
 // only Channel is set and the runtime refreshes its cached name.
-type Event struct{ Channel, RootTS, Kind, ItemTS string }
+//
+// Reaction, when set, names a reaction of the workspace's rule (its trigger
+// or delete approval) that a live event says was just added to the thread.
+// The host uses it only to word why a thread was kept (it was marked while
+// its channel was still being checked); it never authorizes anything, and
+// the runtime drops it before the hint is queued.
+type Event struct{ Channel, RootTS, Kind, ItemTS, Reaction string }
 
 // EventChannel is the Event kind for a renamed (or otherwise changed) channel.
 const EventChannel = "channel"

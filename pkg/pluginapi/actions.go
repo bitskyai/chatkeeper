@@ -297,3 +297,19 @@ type Notice struct {
 type Notifier interface {
 	Notify(ctx context.Context, ws Workspace, env Env, k Key, n Notice) error
 }
+
+// Clock is an optional Plugin extension for a platform that stamps every
+// message on a clock of its own. The host compares the two readings with
+// each other only, never with its own clock: a thread posted after a
+// reading taken once a rule was in force cannot carry a reaction older than
+// that rule.
+type Clock interface {
+	// PlatformNow reads the platform's clock with a request sent after the
+	// call began. The reading is never earlier than the platform's time at
+	// that moment; it may be later. A reading that cannot be trusted (a
+	// stored or undated response) is an error.
+	PlatformNow(ctx context.Context, ws Workspace, env Env) (time.Time, error)
+	// Posted is when the first message of thread k was posted, on the same
+	// clock; false when k does not say.
+	Posted(k Key) (time.Time, bool)
+}

@@ -197,6 +197,8 @@ func keptWhy(reason string) string {
 	switch {
 	case reason == keptBefore:
 		return "reacted before delete was turned on"
+	case reason == keptChecking:
+		return "it was marked while ChatKeeper was still checking this channel after the rule changed"
 	case reason == keptAll:
 		return "you chose Keep them all"
 	case reason == keptOne:

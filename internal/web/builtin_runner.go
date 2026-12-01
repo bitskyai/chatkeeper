@@ -425,9 +425,14 @@ func (a *App) builtinProcess(ctx context.Context, it builtinItem) {
 	// baseline row goes only with the run state saved below, and stays
 	// while the archive has gaps: a message read later may carry an old
 	// reaction.
-	kept := base && matched && approved(ws, snap.Messages)
-	drop := base && (kept || len(snap.Manifest.Gaps) == 0)
+	//
+	// A thread posted after the rule began cannot carry an older reaction
+	// (delete_fresh.go): a row recorded for it protects nothing and goes.
+	fresh := base && a.postedAfterRule(ws.ID, k)
+	kept := base && !fresh && matched && approved(ws, snap.Messages)
+	drop := base && (kept || fresh || len(snap.Manifest.Gaps) == 0)
 	if kept {
+		why := a.keptReason(ws.ID, k)
 		if run == nil {
 			run = &runState{Steps: map[string]*stepState{}}
 		}
@@ -435,11 +440,11 @@ func (a *App) builtinProcess(ctx context.Context, it builtinItem) {
 			if d != nil {
 				a.setMarker(ctx, entry, k, d, false)
 			}
-			run.Steps[stepDelete] = &stepState{Status: statusSkipped, Error: keptBefore, At: now.Unix()}
+			run.Steps[stepDelete] = &stepState{Status: statusSkipped, Error: why, At: now.Unix()}
 			logStep(ws.ID, k, stepDelete, run.Steps[stepDelete])
 		}
 		if n := run.Steps[stepNotify]; n == nil || n.Status != statusDone {
-			run.Steps[stepNotify] = &stepState{Status: statusSkipped, Error: keptBefore, At: now.Unix()}
+			run.Steps[stepNotify] = &stepState{Status: statusSkipped, Error: why, At: now.Unix()}
 		}
 	}
 	if run == nil || run.Steps[stepDelete] != nil && run.Steps[stepDelete].Status == statusDone {

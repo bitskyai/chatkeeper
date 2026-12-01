@@ -61,6 +61,9 @@ type Manager struct {
 	// OnView runs, on the capture goroutine, when the runtime running w
 	// starts and before each scan (see core.Runtime.OnView).
 	OnView func(w pluginapi.Workspace, view string)
+	// OnMarked runs when a live event says a reaction was just added to a
+	// thread of w (see core.Runtime.OnMarked); it must not block.
+	OnMarked func(w pluginapi.Workspace, k pluginapi.Key, reaction string)
 	// Actions returns the dispatcher for a workspace that enables workflow steps.
 	Actions func(workspace string) pluginapi.ActionDispatcher
 	// StateDir returns a private folder a workspace's plugin may keep state in.
@@ -218,6 +221,11 @@ func (m *Manager) reload() (err error) {
 		r.Runtime.OnView = func(view string) {
 			if m.OnView != nil {
 				m.OnView(scanned, view)
+			}
+		}
+		r.Runtime.OnMarked = func(k pluginapi.Key, reaction string) {
+			if m.OnMarked != nil {
+				m.OnMarked(scanned, k, reaction)
 			}
 		}
 		r.Runtime.OnCapture = func(k pluginapi.Key) {

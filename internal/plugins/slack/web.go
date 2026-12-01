@@ -71,6 +71,8 @@ type Client struct {
 	token string
 	http  *http.Client
 	log   *slog.Logger
+	// header, when set, is shown the headers of each successful answer.
+	header func(http.Header)
 }
 
 func NewClient(token string, transport *http.Client) *Client {
@@ -316,6 +318,9 @@ func (c *Client) get(ctx context.Context, method, rawURL, token string, limit in
 				return nil, apiErr("%s returned an unexpected redirect (HTTP %d)", what, res.StatusCode)
 			}
 			return nil, apiErr("%s returned HTTP %d", what, res.StatusCode)
+		}
+		if c.header != nil {
+			c.header(res.Header)
 		}
 		b, e := io.ReadAll(io.LimitReader(res.Body, limit+1))
 		res.Body.Close()
