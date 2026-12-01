@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"regexp"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -252,6 +253,23 @@ func TestCheckNowErrorsInWords(t *testing.T) {
 	}
 }
 
+type lockedLog struct {
+	mu  sync.Mutex
+	buf bytes.Buffer
+}
+
+func (l *lockedLog) Write(p []byte) (int, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.buf.Write(p)
+}
+
+func (l *lockedLog) String() string {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.buf.String()
+}
+
 // An unreadable catalog must not be mistaken for an empty one.
 func TestCheckNowUnreadableSavedState(t *testing.T) {
 	f := newBuiltinFixture(t, `{mode: builtin, delete: {enabled: false}}`)
@@ -264,7 +282,7 @@ func TestCheckNowUnreadableSavedState(t *testing.T) {
 		t.Fatal(err)
 	}
 	running.Store = store
-	var logs bytes.Buffer
+	var logs lockedLog
 	previous := slog.Default()
 	slog.SetDefault(slog.New(slog.NewTextHandler(&logs, nil)))
 	t.Cleanup(func() { slog.SetDefault(previous) })
