@@ -3,9 +3,11 @@ package slack
 import (
 	"context"
 	"encoding/json"
+	"html"
 	"strings"
 	"testing"
 	"time"
+	"unicode"
 
 	"github.com/bitskyai/chatkeeper/internal/export"
 	"github.com/bitskyai/chatkeeper/pkg/pluginapi"
@@ -183,5 +185,124 @@ func TestShownKeepsStylesAndTabs(t *testing.T) {
 	}
 	if got := plain(v.Spans); strings.Count(got, "deploy checklist") != 1 || !strings.Contains(got, "[func main() {\n\tfmt.Println(\"a < b && c > d\")\n}]") {
 		t.Fatalf("%q", got)
+	}
+}
+
+// readMarkdown reads Markdown inline text, or a link address, the way a
+// Markdown renderer does: a backslash before ASCII punctuation is that
+// character, and a character reference is the character it names.
+func readMarkdown(s string) string {
+	var b strings.Builder
+	for i := 0; i < len(s); {
+		switch {
+		case s[i] == '\\' && i+1 < len(s) && strings.IndexByte("!\"#$%&'()*+,-./:;<=>?@[\\]^_`{|}~", s[i+1]) >= 0:
+			b.WriteByte(s[i+1])
+			i += 2
+		case s[i] == '&' && markdownEntity.MatchString(s[i:]):
+			ref := markdownEntity.FindString(s[i:])
+			b.WriteString(html.UnescapeString(ref))
+			i += len(ref)
+		default:
+			b.WriteByte(s[i])
+			i++
+		}
+	}
+	return b.String()
+}
+
+// readLink splits a Markdown line that is one inline link into the text a
+// reader sees and the address it opens.
+func readLink(t *testing.T, md string) (text, address string) {
+	t.Helper()
+	if !strings.HasPrefix(md, "[") || !strings.HasSuffix(md, ")") {
+		t.Fatalf("not one link: %q", md)
+	}
+	cut := -1
+	for i := 1; i+1 < len(md); i++ {
+		if md[i] == '\\' {
+			i++
+			continue
+		}
+		if md[i] == ']' && md[i+1] == '(' {
+			cut = i
+			break
+		}
+	}
+	if cut < 0 {
+		t.Fatalf("no link address: %q", md)
+	}
+	dest := md[cut+2 : len(md)-1]
+	if strings.HasPrefix(dest, "<") && strings.HasSuffix(dest, ">") {
+		dest = dest[1 : len(dest)-1]
+	} else if strings.ContainsFunc(dest, unicode.IsSpace) {
+		t.Fatalf("bare address with spacing: %q", md)
+	}
+	if strings.ContainsAny(strings.ReplaceAll(dest, "\\<", ""), "<") {
+		t.Fatalf("unescaped bracket in address: %q", md)
+	}
+	return readMarkdown(md[1:cut]), readMarkdown(dest)
+}
+
+// A link's address and words read back from the Markdown exactly as the
+// sender wrote them: the platform's escapes are decoded once, and what
+// Markdown would decode again is escaped (#124 review).
+func TestDocumentLinkRoundTrip(t *testing.T) {
+	for _, c := range []struct{ name, text, label, url string }{
+		{"typed entity in address", "<https://example.com/?q=&amp;amp;|link>", "link", "https://example.com/?q=&amp;"},
+		{"bare address with typed entity", "<https://example.com/?q=&amp;amp;>", "https://example.com/?q=&amp;", "https://example.com/?q=&amp;"},
+		{"typed entity in both", "<https://example.com/?a=&amp;lt;x&amp;gt;|x &amp;amp; &amp;lt;y&amp;gt;>", "x &amp; &lt;y&gt;", "https://example.com/?a=&lt;x&gt;"},
+		{"backslash and brackets", "<https://example.com/a\\b_(c)?q=&amp;amp;|page>", "page", "https://example.com/a\\b_(c)?q=&amp;"},
+		{"plain query", "<https://example.com/a?x=1&amp;y=2|a>", "a", "https://example.com/a?x=1&y=2"},
+		{"angle brackets", "<https://example.com/?q=&lt;b&gt;|b>", "b", "https://example.com/?q=<b>"},
+	} {
+		md, plain, e := (Hooks{}).DocumentText(context.Background(), pluginapi.Message{"ts": "1700000000.000100", "text": c.text}, nil)
+		if e != nil {
+			t.Fatal(c.name, e)
+		}
+		label, url := readLink(t, md)
+		if label != c.label || url != c.url {
+			t.Errorf("%s: %q reads as [%q](%q), want [%q](%q)", c.name, md, label, url, c.label, c.url)
+		}
+		want := c.label + " (" + c.url + ")"
+		if c.label == c.url {
+			want = c.url
+		}
+		if plain != want {
+			t.Errorf("%s: plain %q, want %q", c.name, plain, want)
+		}
+	}
+
+	// An address Markdown reads back as written stays bare.
+	md, _, _ := (Hooks{}).DocumentText(context.Background(), pluginapi.Message{"ts": "1700000000.000100", "text": "<https://example.com/a?x=1&amp;y=2>"}, nil)
+	if md != "https://example.com/a?x=1&y=2" {
+		t.Errorf("bare address %q", md)
+	}
+}
+
+// The thread file's title is decoded once and escaped for Markdown: the
+// heading reads as the words the sender typed, never as HTML or as a
+// character reference decoded a second time (#124 review).
+func TestThreadFileTitleRoundTrip(t *testing.T) {
+	const typed = "&lt;img src=x&gt; write &amp;amp; for an [ampersand] #1"
+	const original = "<img src=x> write &amp; for an [ampersand] #1"
+	snap := threadFileFixture(t)
+	snap.Messages[0] = pluginapi.Message{"ts": "1700000000.000100", "user": "UFIXTURE1", "type": "message", "text": typed}
+	th, e := export.Build(context.Background(), "fixture", snap, Plugin{}.Content(), "", time.Unix(1700000100, 0))
+	if e != nil {
+		t.Fatal(e)
+	}
+	md := th.Markdown()
+	heading, _, _ := strings.Cut(strings.TrimPrefix(md, "# "), "\n")
+	if got := readMarkdown(heading); got != original {
+		t.Errorf("Markdown heading %q reads as %q, want %q", heading, got, original)
+	}
+	if strings.Contains(strings.ReplaceAll(heading, "\\<", ""), "<") || strings.Contains(strings.ReplaceAll(heading, "\\&", ""), "&") {
+		t.Errorf("Markdown heading %q holds markup", heading)
+	}
+	if txt := th.Text(); !strings.HasPrefix(txt, original+"\n") {
+		t.Errorf("text title:\n%s", txt)
+	}
+	if th.Title != "&lt;img src=x&gt; write &amp;amp; for an [ampersand] #1" {
+		t.Errorf("JSON title changed: %q", th.Title)
 	}
 }

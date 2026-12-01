@@ -107,12 +107,39 @@ type Thread struct {
 	PlainTitle string `json:"-"`
 }
 
-// heading is the title the Markdown and plain text renderings show.
+// heading is the title the plain text rendering shows.
 func (t Thread) heading() string {
 	if t.PlainTitle != "" {
 		return t.PlainTitle
 	}
 	return t.Title
+}
+
+// markdownHeading is the title the Markdown rendering shows. PlainTitle is
+// already decoded, so it is escaped once for Markdown: every character
+// Markdown or HTML would read as markup (a tag, a character reference, a
+// style mark) shows as typed instead. Title, the platform's own writing, is
+// kept as written, like message text without a document rendering.
+func (t Thread) markdownHeading() string {
+	if t.PlainTitle != "" {
+		return markdownText(t.PlainTitle)
+	}
+	return t.Title
+}
+
+// markdownText escapes plain words for Markdown with a backslash before each
+// character that could start markup there. Markdown reads a backslash before
+// any ASCII punctuation as that character, so the rendering shows the words
+// exactly, and no raw "<" or "&" reaches HTML.
+func markdownText(s string) string {
+	var b strings.Builder
+	for _, r := range s {
+		if strings.ContainsRune("\\`*_[]<>&#~|!", r) {
+			b.WriteByte('\\')
+		}
+		b.WriteRune(r)
+	}
+	return b.String()
 }
 
 // Build reads a verified snapshot through the platform's content hooks.
@@ -242,7 +269,7 @@ func reactionLine(rs []Reaction) string {
 // when the platform provides it and kept as the platform wrote it otherwise.
 func (t Thread) Markdown() string {
 	var b strings.Builder
-	title := t.heading()
+	title := t.markdownHeading()
 	if title == "" {
 		title = "Thread " + t.RootTS
 	}

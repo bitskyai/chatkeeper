@@ -214,15 +214,13 @@ func markdownSpan(s Span, first bool) string {
 		}
 		return ticks + s.Text + ticks
 	case "link":
-		address := strings.NewReplacer("<", "%3C", ">", "%3E").Replace(s.URL)
-		if s.Text == s.URL {
-			return address
+		address := markdownDestination(s.URL)
+		if s.Text == s.URL && address == s.URL && markdownEscape(s.Text, first) == s.Text {
+			// A bare address that Markdown reads back as written.
+			return s.URL
 		}
-		if s.Text == strings.TrimPrefix(s.URL, "mailto:") {
-			return markdownEscape(s.Text, false)
-		}
-		if strings.ContainsAny(address, " ()") {
-			address = "<" + address + ">"
+		if s.Text == strings.TrimPrefix(s.URL, "mailto:") && s.Text != s.URL {
+			return markdownEscape(s.Text, first)
 		}
 		return "[" + markdownEscape(s.Text, false) + "](" + address + ")"
 	case "channel":
@@ -231,6 +229,25 @@ func markdownSpan(s Span, first bool) string {
 		}
 	}
 	return markdownEscape(s.Text, first)
+}
+
+// markdownDestination writes a link address so Markdown reads it back as
+// exactly that address: a backslash, an angle bracket and an ampersand that
+// would start a character reference are escaped (Markdown decodes escapes and
+// references in an address too), and an address with spacing or brackets
+// stands between angle brackets.
+func markdownDestination(url string) string {
+	var b strings.Builder
+	for i, r := range url {
+		if r == '\\' || r == '<' || r == '>' || r == '&' && markdownEntity.MatchString(url[i:min(len(url), i+40)]) {
+			b.WriteByte('\\')
+		}
+		b.WriteRune(r)
+	}
+	if strings.ContainsAny(url, "()") || strings.ContainsFunc(url, unicode.IsSpace) {
+		return "<" + b.String() + ">"
+	}
+	return b.String()
 }
 
 // markdownEntity is what Markdown would read as a character reference.

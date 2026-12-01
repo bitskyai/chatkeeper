@@ -108,3 +108,15 @@ func TestFitShortensDocumentText(t *testing.T) {
 		}
 	}
 }
+
+// A decoded title is escaped once for Markdown, so its words show as typed
+// and nothing in it reads as HTML or as a character reference (#124 review).
+func TestMarkdownTitleEscaped(t *testing.T) {
+	th := Thread{Title: "&lt;img src=x&gt; &amp;amp;", PlainTitle: "<img src=x> &amp; *a* #"}
+	if md := th.Markdown(); !strings.HasPrefix(md, "# \\<img src=x\\> \\&amp; \\*a\\* \\#\n") {
+		t.Fatalf("Markdown:\n%s", md)
+	}
+	if txt := th.Text(); !strings.HasPrefix(txt, "<img src=x> &amp; *a* #\n") {
+		t.Fatalf("text:\n%s", txt)
+	}
+}
