@@ -297,15 +297,49 @@ func TestBudgetWaitedForCheckLeavesAReserve(t *testing.T) {
 				t.Fatal("a thread's read waited:", time.Since(start))
 			}
 		}
-		// A minute later its share is there again.
-		time.Sleep(time.Minute)
-		for range 20 {
+		// Forty seconds on, the share comes back in twenty: a wait a step
+		// could afford. The routine check is refused all the same, at once.
+		// Capture does one thing at a time; a routine read that waited here
+		// held up the due deletion the reserve is for, which gave up
+		// ("Could not delete").
+		time.Sleep(40 * time.Second)
+		routine := pluginapi.WithRoutine(context.Background(), true)
+		step, cancel := context.WithTimeout(routine, 30*time.Second)
+		if err := g.Wait(step, "reactions.get", priorityOf(step)); !errors.Is(err, errRateLimited) {
+			t.Fatal("the routine check waited for its share:", err)
+		}
+		cancel()
+		if err := g.Wait(asked, "reactions.get", priorityOf(asked)); err != nil || time.Since(start) != 40*time.Second {
+			t.Fatal("the due deletion's read waited or was refused:", err, time.Since(start))
+		}
+		// Four seconds before the share is back, no longer than its pace,
+		// the routine check waits for it.
+		time.Sleep(16 * time.Second)
+		if err := g.Wait(routine, "reactions.get", priorityOf(routine)); err != nil || time.Since(start) != time.Minute {
+			t.Fatal("the routine check did not wait the four seconds:", err, time.Since(start))
+		}
+		// The check that is waited for takes the rest of the new minute's
+		// share (less that read and the one of twenty seconds ago), and
+		// waits for more as long as its step can afford.
+		for range 18 {
 			if err := g.Wait(first, "reactions.get", priorityOf(first)); err != nil {
 				t.Fatal(err)
 			}
 		}
 		if time.Since(start) != time.Minute {
 			t.Fatal("the next minute's share waited:", time.Since(start)-time.Minute)
+		}
+		// Forty seconds: more than three quarters of a 50-second step would
+		// leave too little for the call itself, so that is refused too.
+		step, cancel = context.WithTimeout(first, 50*time.Second)
+		if err := g.Wait(step, "reactions.get", priorityOf(step)); !errors.Is(err, errRateLimited) || time.Since(start) != time.Minute {
+			t.Fatal("a wait to the end of the step was not refused:", err, time.Since(start))
+		}
+		cancel()
+		step, cancel = context.WithTimeout(first, time.Minute)
+		defer cancel()
+		if err := g.Wait(step, "reactions.get", priorityOf(step)); err != nil || time.Since(start) != 100*time.Second {
+			t.Fatal("the check that is waited for did not wait for its share:", err, time.Since(start))
 		}
 	})
 }

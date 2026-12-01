@@ -24,6 +24,7 @@ func runCapture(t *testing.T, fake *slacktest.Server, realtime bool, trigger []s
 		creds["app_token"] = "xapp-synthetic"
 	}
 	ws := pluginapi.Workspace{ID: "fixture", Platform: "slack", Channels: []string{"CFIXTURE"}, Trigger: pluginapi.Trigger{Reactions: trigger, Who: "any", Match: "any"}, PollInterval: interval, Settings: pluginapi.Settings(`{"team_id":"TFIXTURE"}`)}
+	freshBudget()
 	runtime := core.New(ws, slack.Plugin{}, pluginapi.Env{Credentials: creds, HTTP: fake.Client()}, store)
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan struct{})
@@ -190,6 +191,7 @@ func TestFullReplyRecoveryBoundsEachThreadRead(t *testing.T) {
 		t.Fatal(e)
 	}
 	defer store.Close()
+	freshBudget()
 	runtime := core.New(ws, slack.Plugin{}, env, store)
 	runtime.HookTimeout = 100 * time.Millisecond
 	if _, e := runtime.Backfill(context.Background(), s); e != nil {

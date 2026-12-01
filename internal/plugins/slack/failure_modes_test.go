@@ -68,6 +68,7 @@ func pollOnce(t *testing.T, fake *slacktest.Server, token string) polled {
 	t.Cleanup(func() { store.Close() })
 	log := &syncBuffer{}
 	ws := pluginapi.Workspace{ID: "fixture", Platform: "slack", Channels: []string{"CFIXTURE"}, Trigger: pluginapi.Trigger{Reactions: []string{"white_check_mark"}, Who: "owner", Owners: []string{"UOWNER"}}, PollInterval: time.Hour, Settings: pluginapi.Settings(`{"team_id":"TFIXTURE"}`)}
+	freshBudget()
 	runtime := core.New(ws, slack.Plugin{}, pluginapi.Env{Credentials: pluginapi.Credentials{"bot_token": token}, HTTP: fake.Client(), Log: slog.New(slog.NewTextHandler(log, nil))}, store)
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan struct{})

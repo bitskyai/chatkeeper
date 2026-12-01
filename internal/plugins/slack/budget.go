@@ -202,10 +202,22 @@ func (g *budgetGate) Wait(ctx context.Context, method string, p priority) error 
 		// for too (the first of a session, the one after a change to the
 		// workflow): it took all of the allowance, and a thread marked in
 		// the minute after ChatKeeper started was not saved until the next.
+		//
+		// The routine check, which nobody waits for, waits for its share no
+		// longer than its own pace (5 seconds for 25 a minute); a longer
+		// wait is refused at once, as an active Retry-After is, and the
+		// check reads the thread again later. Capture does one thing at a
+		// time, so a routine read that waited here (20 seconds, when the
+		// step could afford them) held up the work the reserve is for: a
+		// deletion that was due gave up and showed "Could not delete".
 		if r.sweep && paced(method) {
 			share := routineShare(allowance)
 			if n := len(m.sent); n >= share {
-				next = maxTime(next, m.sent[n-share].Add(g.window))
+				free := m.sent[n-share].Add(g.window)
+				if r.routine && free.Sub(now) > g.window/time.Duration(max(1, share-max(1, share*2/5))) {
+					return errRateLimited
+				}
+				next = maxTime(next, free)
 			}
 		}
 		// The routine check is also spread over the minute: a few reads go
@@ -245,8 +257,12 @@ func (g *budgetGate) Wait(ctx context.Context, method string, p priority) error 
 		// Retry-After is (waitCooldown): the capture step ends and the next
 		// one continues, instead of the step running out of time.
 		// (An injected clock does not pass real time while it waits.)
+		// So is a wait that would leave less than a quarter of the caller's
+		// time for the call itself: a read let through at the very end of
+		// a 30-second capture step ran into the step's limit, capture was
+		// restarted, and a deletion due just then found it not running.
 		if _, real := g.clock.(realBudgetClock); real {
-			if deadline, ok := ctx.Deadline(); ok && delay > 0 && time.Until(deadline) < delay {
+			if deadline, ok := ctx.Deadline(); ok && delay > 0 && time.Until(deadline)*3/4 < delay {
 				return errRateLimited
 			}
 		}

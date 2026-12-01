@@ -19,6 +19,12 @@ import (
 	"time"
 )
 
+// freshBudget gives a test the call budget of a workspace nobody has used.
+// The synthetic token is the same in every test, and a budget belongs to a
+// token: without this a test started with what the tests before it left of
+// the minute, and its first check could be refused.
+func freshBudget() { slack.SetBudgetClock(nil)() }
+
 func eventually(t *testing.T, f func() bool) {
 	t.Helper()
 	deadline := time.Now().Add(5 * time.Second)
@@ -44,6 +50,7 @@ func TestEndToEnd(t *testing.T) {
 				creds["app_token"] = "xapp-synthetic"
 			}
 			ws := pluginapi.Workspace{ID: "fixture", Platform: "slack", Channels: []string{"CFIXTURE"}, Trigger: pluginapi.Trigger{Reactions: []string{"white_check_mark"}, Who: "owner", Owners: []string{"UOWNER"}}, PollInterval: 20 * time.Millisecond, Settings: pluginapi.Settings(`{"team_id":"TFIXTURE"}`)}
+			freshBudget()
 			runtime := core.New(ws, slack.Plugin{}, pluginapi.Env{Credentials: creds, HTTP: fake.Client()}, store)
 			ctx, cancel := context.WithCancel(context.Background())
 			done := make(chan struct{})
@@ -215,6 +222,7 @@ func TestNeverDropLifecycle(t *testing.T) {
 		t.Fatal(e)
 	}
 	defer store.Close()
+	freshBudget()
 	runtime := core.New(ws, slack.Plugin{}, env, store)
 	k := pluginapi.Key{Channel: "CFIXTURE", RootTS: "100.000001"}
 	refresh := func() *pluginapi.Snapshot {
@@ -310,6 +318,7 @@ func TestSocketDeletionRefreshNeverDrops(t *testing.T) {
 		t.Fatal(e)
 	}
 	defer store.Close()
+	freshBudget()
 	runtime := core.New(ws, slack.Plugin{}, env, store)
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan struct{})
