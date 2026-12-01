@@ -137,7 +137,12 @@ func TestCheckNowSlowedDownIsOneCalmLine(t *testing.T) {
 func TestCheckNowSlowedDownWithoutATime(t *testing.T) {
 	report := slowReport(core.RootCheck{RootTS: "1000000100.000001", Reactions: []string{":file_cabinet: ×1"}, Matched: true, Result: "archive failed: " + slowCause})
 	report.Channels[0].Error = slowCause
+	// A channel the check never got to has nothing to count.
+	report.Channels = append(report.Channels, core.ChannelCheck{ID: "CFIXTURE2", Name: "fixture-other", MemberKnown: true, Member: true, Error: slowCause})
 	raw, text := checkPanelOf(t, wordsOf(report))
+	if !strings.Contains(text, "#fixture-other · ChatKeeper is in this channel Not looked at yet. ChatKeeper looks when it continues.") || strings.Contains(text, "No reactions") {
+		t.Fatal(text)
+	}
 	if !strings.Contains(text, "asked to slow down during this check. Nothing is lost; marked threads are saved as soon as it resumes.") {
 		t.Fatal(text)
 	}

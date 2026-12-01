@@ -39,8 +39,10 @@ type checkView struct {
 type channelCheckView struct {
 	Label, Title   string
 	Summary, Error string
-	Omitted        int
-	Roots          []rootCheckView
+	// Note says, calmly, that the channel was not looked at yet.
+	Note    string
+	Omitted int
+	Roots   []rootCheckView
 }
 
 type rootCheckView struct {
@@ -321,6 +323,7 @@ func checkViewOf(r *core.CheckReport, w checkWords, pending bool, started, now t
 		case ch.Error == "":
 		case slowedDown(ch.Error):
 			slow = true
+			cv.Note = "Not looked at yet. ChatKeeper looks when it continues."
 		default:
 			cv.Error = "Could not look at this channel: " + plainCause(ch.Error, platform) + "."
 		}
@@ -354,12 +357,15 @@ func checkViewOf(r *core.CheckReport, w checkWords, pending bool, started, now t
 			}
 			cv.Roots = append(cv.Roots, rv)
 		}
-		parts = append(parts, core.Plural(ch.Scanned, "thread", "threads")+" looked at")
-		if reacted := len(ch.Roots) + ch.Omitted; reacted != marked {
-			parts = append(parts, strconv.Itoa(reacted)+" with a reaction")
-		}
-		if ch.Omitted == 0 || marked > 0 {
-			parts = append(parts, strconv.Itoa(marked)+" marked")
+		// A channel that could not be looked at has no counts to give.
+		if ch.Error == "" || ch.Scanned > 0 || len(ch.Roots) > 0 {
+			parts = append(parts, core.Plural(ch.Scanned, "thread", "threads")+" looked at")
+			if reacted := len(ch.Roots) + ch.Omitted; reacted != marked {
+				parts = append(parts, strconv.Itoa(reacted)+" with a reaction")
+			}
+			if ch.Omitted == 0 || marked > 0 {
+				parts = append(parts, strconv.Itoa(marked)+" marked")
+			}
 		}
 		cv.Summary = strings.Join(parts, " · ")
 		v.Channels = append(v.Channels, cv)
