@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"html"
+	"math/rand"
 	"strings"
 	"testing"
 	"time"
@@ -11,6 +12,10 @@ import (
 
 	"github.com/bitskyai/chatkeeper/internal/export"
 	"github.com/bitskyai/chatkeeper/pkg/pluginapi"
+	"github.com/yuin/goldmark"
+	"github.com/yuin/goldmark/ast"
+	"github.com/yuin/goldmark/extension"
+	"github.com/yuin/goldmark/text"
 )
 
 const fence = "```"
@@ -106,7 +111,7 @@ func TestThreadFileReadsLikeTheOriginal(t *testing.T) {
 func TestDocumentTextMarkdown(t *testing.T) {
 	users := map[string]pluginapi.Message{"UFIXTURE1": {"id": "UFIXTURE1", "name": "fixture person"}}
 	for _, c := range []struct{ name, text, md, plain string }{
-		{"literal marks", "2*3*4 and a_b_c and [x] &lt;tag&gt; `", "2\\*3\\*4 and a_b_c and \\[x\\] \\<tag> \\`", "2*3*4 and a_b_c and [x] <tag> `"},
+		{"literal marks", "2*3*4 and a_b_c and [x] &lt;tag&gt; `", "2\\*3\\*4 and a_b_c and \\[x\\] &lt;tag> \\`", "2*3*4 and a_b_c and [x] <tag> `"},
 		{"typed entity", "write &amp;amp; for an ampersand", "write \\&amp; for an ampersand", "write &amp; for an ampersand"},
 		{"heading mark", "# not a heading", "\\# not a heading", "# not a heading"},
 		{"quote", "said:\n&gt; first\n&gt; second\nend", "said:\n\n> first\n> second\n\nend", "said:\n> first\n> second\nend"},
@@ -237,7 +242,7 @@ func readLink(t *testing.T, md string) (text, address string) {
 	} else if strings.ContainsFunc(dest, unicode.IsSpace) {
 		t.Fatalf("bare address with spacing: %q", md)
 	}
-	if strings.ContainsAny(strings.ReplaceAll(dest, "\\<", ""), "<") {
+	if strings.Contains(dest, "<") {
 		t.Fatalf("unescaped bracket in address: %q", md)
 	}
 	return readMarkdown(md[1:cut]), readMarkdown(dest)
@@ -296,7 +301,7 @@ func TestThreadFileTitleRoundTrip(t *testing.T) {
 	if got := readMarkdown(heading); got != original {
 		t.Errorf("Markdown heading %q reads as %q, want %q", heading, got, original)
 	}
-	if strings.Contains(strings.ReplaceAll(heading, "\\<", ""), "<") || strings.Contains(strings.ReplaceAll(heading, "\\&", ""), "&") {
+	if strings.Contains(heading, "<") || strings.Contains(strings.NewReplacer("\\&", "", "&lt;", "").Replace(heading), "&") {
 		t.Errorf("Markdown heading %q holds markup", heading)
 	}
 	if txt := th.Text(); !strings.HasPrefix(txt, original+"\n") {
@@ -304,5 +309,108 @@ func TestThreadFileTitleRoundTrip(t *testing.T) {
 	}
 	if th.Title != "&lt;img src=x&gt; write &amp;amp; for an [ampersand] #1" {
 		t.Errorf("JSON title changed: %q", th.Title)
+	}
+}
+
+// markup lists what a Markdown document holds that the sender's words must
+// never become: an image or HTML, read by CommonMark and by GitHub's Markdown.
+func markup(doc string) []string {
+	var found []string
+	for _, md := range []goldmark.Markdown{goldmark.New(), goldmark.New(goldmark.WithExtensions(extension.GFM))} {
+		_ = ast.Walk(md.Parser().Parse(text.NewReader([]byte(doc))), func(n ast.Node, enter bool) (ast.WalkStatus, error) {
+			switch n.Kind() {
+			case ast.KindImage, ast.KindRawHTML, ast.KindHTMLBlock:
+				if enter {
+					found = append(found, n.Kind().String())
+				}
+			}
+			return ast.WalkContinue, nil
+		})
+	}
+	return found
+}
+
+func TestMarkupIsFound(t *testing.T) {
+	for _, doc := range []string{"![label](https://example.com/pixel)", "a <img src=x> b", "<div>\n"} {
+		if len(markup(doc)) != 2 {
+			t.Errorf("%q: found %v", doc, markup(doc))
+		}
+	}
+}
+
+// Nothing a sender writes next to what the file generates (a link, code, a
+// style mark) makes an image or HTML of it (#124 review).
+func TestDocumentTextFormsNoImagesOrHTML(t *testing.T) {
+	users := map[string]pluginapi.Message{"UFIXTURE1": {"id": "UFIXTURE1", "name": "<img src=x>![a](https://example.com/p)!"}}
+	const link, tag = "<https://example.com/pixel|label>", "&lt;img src=x&gt;"
+	for _, c := range []struct{ name, text, md string }{
+		{"mark before a link", "!" + link, `\![label](https://example.com/pixel)`},
+		{"two marks", "!!" + link, `!\![label](https://example.com/pixel)`},
+		{"backslash and mark", `\!` + link, `\\\![label](https://example.com/pixel)`},
+		{"backslashes and mark", `\\!` + link, `\\\\\![label](https://example.com/pixel)`},
+		{"mark away from a link", "hi! " + link, "hi! [label](https://example.com/pixel)"},
+		{"mark ends a bare address", "<https://example.com/!>" + link, `[https://example.com/!](https://example.com/!)[label](https://example.com/pixel)`},
+		{"mark ends a label", "<!date^1^x|hey!>" + link, `hey\![label](https://example.com/pixel)`},
+		{"mark ends a name", "<@UFIXTURE1>" + link, `@&lt;img src=x>!\[a\](https\://example.com/p)\![label](https://example.com/pixel)`},
+		{"mark before a styled link", "! *" + link + "*", "! **[label](https://example.com/pixel)**"},
+		{"typed image", "![a](https://example.com/p)", `!\[a\](https://example.com/p)`},
+		{"image in a label", "<https://example.com/|![a](https://example.com/p)>", `[!\[a\](https://example.com/p)](https://example.com/)`},
+		{"tag", tag + " &lt;!-- x --&gt; &lt;div&gt;", "&lt;img src=x> &lt;!-- x --> &lt;div>"},
+		{"tag behind an address", "https://example.com/" + tag, "https://example.com/&lt;img src=x>"},
+		{"tag in an address", "<https://example.com/" + tag + "|label>", `[label](<https://example.com/&lt;img src=x\>>)`},
+		{"image in an address", "https://example.com<https://example.com/ ![a](b)|label>", `https\://example.com[label](<https://example.com/ !\[a\](b)>)`},
+		{"backtick in an address", "<https://example.com/`|l> `" + tag + "`", "[l](https://example.com/\\`) `<img src=x>`"},
+		{"address into code", "https://example.com/`" + tag + "` <https://example.com/>`" + tag + "`", "https\\://example.com/`<img src=x>` [https://example.com/](https://example.com/)`<img src=x>`"},
+		{"code beside code", "`a``" + tag + "``b`", "`a<img src=x>b`"},
+		{"empty line in code", "`a\r\r" + tag + "`", "`a  <img src=x>`"},
+		{"table", "a|b\n-|-\n`x|" + tag + "`", "a|b\n\\-|-\n`x|<img src=x>`"},
+		{"table of one column", "a\n:-\n`" + tag + "|x`", "a\n\\:-\n`<img src=x>|x`"},
+		{"table in a quote", " &gt; a\n &gt; :-\n &gt; `" + tag + "|x`", " \\> a\n \\> :-\n \\> `<img src=x>|x`"},
+		{"tilde fence of pieces", "<!a|~><!b|~><!c|~>\n" + fence + "~~~\n" + tag + fence, "\\~\\~\\~\n\n" + fence + "\n~~~\n<img src=x>\n" + fence},
+		{"reference of pieces", "x &amp;<!a|lt;>img", `x \&lt;img`},
+	} {
+		m := pluginapi.Message{"ts": "1700000000.000100", "text": c.text}
+		md, _, e := (Hooks{}).DocumentText(context.Background(), m, users)
+		if e != nil {
+			t.Fatal(c.name, e)
+		}
+		if md != c.md {
+			t.Errorf("%s: Markdown %q, want %q", c.name, md, c.md)
+		}
+		if found := markup(md); found != nil {
+			t.Errorf("%s: %q holds %v", c.name, md, found)
+		}
+	}
+}
+
+// The whole thread file, cut to any size, holds no image and no HTML
+// whatever its words, names and files are made of.
+func TestThreadFileFormsNoImagesOrHTML(t *testing.T) {
+	pieces := []string{"!", "!", "&lt;img src=x&gt;", "![a](https://example.com/p)", "<https://example.com/p|label>", "<https://example.com/!>", "<https://example.com/`a b|`l>", "https://example.com/", "`code &lt;img src=x&gt;|`", "`", "``", "~", "*", "_", "|", "\\", "\n", "\n", " ", "\t", "\r", "&gt; ", "- ", ":-", "-|-\n", "[", "]", "(", ")", "&amp;", "<!a|!>", "<!b|~>", "<!c|&lt;>", "<@UFIXTURE1>", "a", "1. ", "# ", "*<https://example.com/s|s>*", "```\n~~~\n&lt;img src=x&gt;```", "<!-- ", "&lt;!-- "}
+	r := rand.New(rand.NewSource(124))
+	const name = "a <img src=x> ![p](https://example.com/p)"
+	for n := range 3000 {
+		var b strings.Builder
+		for range 1 + r.Intn(14) {
+			b.WriteString(pieces[r.Intn(len(pieces))])
+		}
+		snap := threadFileFixture(t)
+		snap.Users["UFIXTURE1"] = pluginapi.Message{"id": "UFIXTURE1", "name": name}
+		snap.Messages[0] = pluginapi.Message{"ts": "1700000000.000100", "user": "UFIXTURE1", "text": b.String()}
+		th, e := export.Build(context.Background(), "fixture", snap, Plugin{}.Content(), "", time.Unix(1700000100, 0))
+		if e != nil {
+			t.Fatal(e)
+		}
+		th.Files = append(th.Files, export.File{Name: name})
+		docs := []string{th.Markdown()}
+		if n%5 == 0 {
+			cut, _ := export.Fit(th, 330+r.Intn(150), export.Thread.Markdown)
+			docs = append(docs, cut)
+		}
+		for _, doc := range docs {
+			if found := markup(doc); found != nil {
+				t.Fatalf("%q gives %v:\n%s", b.String(), found, doc)
+			}
+		}
 	}
 }

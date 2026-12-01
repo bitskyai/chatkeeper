@@ -127,14 +127,22 @@ func (t Thread) markdownHeading() string {
 	return t.Title
 }
 
-// markdownText escapes plain words for Markdown with a backslash before each
-// character that could start markup there. Markdown reads a backslash before
+// markdownText escapes plain words on one line of Markdown: a backslash stands
+// before each character that could start markup there. Markdown reads a backslash before
 // any ASCII punctuation as that character, so the rendering shows the words
 // exactly, and no raw "<" or "&" reaches HTML.
 func markdownText(s string) string {
 	var b strings.Builder
 	for _, r := range s {
-		if strings.ContainsRune("\\`*_[]<>&#~|!", r) {
+		switch {
+		case r == '<':
+			// A Markdown that links bare addresses would take a backslash
+			// here for the end of the address before it.
+			b.WriteString("&lt;")
+			continue
+		case r == '\n' || r == '\r':
+			r = ' '
+		case strings.ContainsRune("\\`*_[]>&#~|!", r):
 			b.WriteByte('\\')
 		}
 		b.WriteRune(r)
@@ -276,7 +284,7 @@ func (t Thread) Markdown() string {
 	fmt.Fprintf(&b, "# %s\n\n", title)
 	fmt.Fprintf(&b, "- Messages: %d\n", t.MessageCount)
 	if names := t.names(); names != "" {
-		fmt.Fprintf(&b, "- Participants: %s\n", names)
+		fmt.Fprintf(&b, "- Participants: %s\n", markdownText(names))
 	}
 	if t.Permalink != "" {
 		fmt.Fprintf(&b, "- Original: %s\n", t.Permalink)
@@ -286,7 +294,7 @@ func (t Thread) Markdown() string {
 	}
 	fmt.Fprintf(&b, "- Exported: %s\n", t.ExportedAt)
 	for _, m := range t.Messages {
-		fmt.Fprintf(&b, "\n### %s\n\n%s\n", m.heading(), m.markdown())
+		fmt.Fprintf(&b, "\n### %s\n\n%s\n", markdownText(m.heading()), m.markdown())
 		if len(m.Reactions) > 0 {
 			fmt.Fprintf(&b, "\n%s\n", reactionLine(m.Reactions))
 		}
@@ -297,7 +305,7 @@ func (t Thread) Markdown() string {
 	if len(t.Files) > 0 {
 		b.WriteString("\n## Files\n\n")
 		for _, f := range t.Files {
-			fmt.Fprintf(&b, "- %s (%d bytes)\n", f.Name, f.Size)
+			fmt.Fprintf(&b, "- %s (%d bytes)\n", markdownText(f.Name), f.Size)
 		}
 	}
 	if t.OmittedFiles > 0 {
@@ -476,11 +484,12 @@ func cut(t Thread, keep, total int) Thread {
 	return c
 }
 
-// closeFence closes a code fence that shortening left open, so the rest of a
-// Markdown document is not read as code.
+// closeFence closes a code fence, or the inline code of the last line, that
+// shortening left open, so the rest of a Markdown document is not read as
+// code, nor the cut code as Markdown.
 func closeFence(s string) string {
-	fence := ""
-	for _, line := range strings.Split(s, "\n") {
+	fence, line := "", ""
+	for _, line = range strings.Split(s, "\n") {
 		ticks := len(line) - len(strings.TrimLeft(line, "`"))
 		switch {
 		case fence == "" && ticks >= 3:
@@ -492,7 +501,30 @@ func closeFence(s string) string {
 	if fence != "" {
 		return s + "\n" + fence
 	}
-	return s
+	return s + openCode(line)
+}
+
+// openCode is the run of backticks that opens inline code a line never
+// closes, or nothing.
+func openCode(line string) string {
+	open := ""
+	for i := 0; i < len(line); {
+		switch {
+		case line[i] == '`':
+			n := len(line[i:]) - len(strings.TrimLeft(line[i:], "`"))
+			if run := line[i : i+n]; open == "" {
+				open = run
+			} else if open == run {
+				open = ""
+			}
+			i += n
+		case line[i] == '\\' && open == "":
+			i += 2
+		default:
+			i++
+		}
+	}
+	return open
 }
 
 // shorten cuts s to at most n bytes on a rune boundary, marking the cut.

@@ -101,6 +101,9 @@ func TestFitShortensDocumentText(t *testing.T) {
 		"a\n```\ncode\n```\nb":   "a\n```\ncode\n```\nb",
 		"a\n````\n```\ncode":     "a\n````\n```\ncode\n````",
 		"no code":                "no code",
+		"a `<img src=x>…":        "a `<img src=x>…`",
+		"a `b` \\`c…":            "a `b` \\`c…",
+		"a ``b`c…":               "a ``b`c…``",
 		"a\n```\nx\n```\n```\ny": "a\n```\nx\n```\n```\ny\n```",
 	} {
 		if got := closeFence(in); got != want {
@@ -113,10 +116,22 @@ func TestFitShortensDocumentText(t *testing.T) {
 // and nothing in it reads as HTML or as a character reference (#124 review).
 func TestMarkdownTitleEscaped(t *testing.T) {
 	th := Thread{Title: "&lt;img src=x&gt; &amp;amp;", PlainTitle: "<img src=x> &amp; *a* #"}
-	if md := th.Markdown(); !strings.HasPrefix(md, "# \\<img src=x\\> \\&amp; \\*a\\* \\#\n") {
+	if md := th.Markdown(); !strings.HasPrefix(md, "# &lt;img src=x\\> \\&amp; \\*a\\* \\#\n") {
 		t.Fatalf("Markdown:\n%s", md)
 	}
 	if txt := th.Text(); !strings.HasPrefix(txt, "<img src=x> &amp; *a* #\n") {
 		t.Fatalf("text:\n%s", txt)
+	}
+}
+
+// Names and files are escaped like the title.
+func TestMarkdownNamesEscaped(t *testing.T) {
+	const name, want = "<img src=x>![p](https://example.com/p)", `&lt;img src=x\>\!\[p\](https://example.com/p)`
+	th := Thread{Participants: []Person{{Name: name}}, Messages: []Message{{Author: name, TS: "1"}}, Files: []File{{Name: name}}}
+	md := th.Markdown()
+	for _, line := range []string{"- Participants: " + want + "\n", "### " + want + " · 1\n", "- " + want + " (0 bytes)\n"} {
+		if !strings.Contains(md, line) {
+			t.Errorf("Markdown lacks %q:\n%s", line, md)
+		}
 	}
 }
