@@ -552,7 +552,7 @@ func (r *Runtime) backfill(ctx context.Context, s pluginapi.Session, trace *Chec
 		if err := ctx.Err(); err != nil {
 			return changed, err
 		}
-		if e := r.serveArchives(ctx, s); fatal(e) {
+		if e := r.serveArchives(ctx, s, trace == nil); fatal(e) {
 			return changed, e
 		}
 		var report *ChannelCheck
@@ -776,7 +776,7 @@ func (r *Runtime) backfill(ctx context.Context, s pluginapi.Session, trace *Chec
 			if err := ctx.Err(); err != nil {
 				return changed, err
 			}
-			if e := r.serveArchives(ctx, s); fatal(e) {
+			if e := r.serveArchives(ctx, s, trace == nil); fatal(e) {
 				return changed, e
 			}
 			if again[k] && pause {

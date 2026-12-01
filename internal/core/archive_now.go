@@ -75,8 +75,22 @@ func (r *Runtime) archiveNow(ctx context.Context, s pluginapi.Session, req archi
 // captures asked for with ArchiveNow (a deletion that is due waits for one)
 // and the events that arrived, such as a new reaction. Without this they
 // waited for the whole check, which a busy workspace or a paced plugin makes
-// long. None of it is routine, whatever the check is.
-func (r *Runtime) serveArchives(ctx context.Context, s pluginapi.Session) error {
+// long. Background scans also yield to pending user checks. None of this
+// work is routine or uses the background sweep allowance.
+func (r *Runtime) serveArchives(ctx context.Context, s pluginapi.Session, serveChecks bool) error {
+	// Only background scans yield to user scans; a user scan cannot nest
+	// another user scan. All capture state stays on this consumer.
+	if serveChecks {
+		select {
+		case req := <-r.checks:
+			report, e := r.check(pluginapi.WithSweep(pluginapi.WithRoutine(ctx, false), false), s, req)
+			req.done <- report
+			if fatal(e) {
+				return e
+			}
+		default:
+		}
+	}
 	asked := pluginapi.WithSweep(pluginapi.WithRoutine(ctx, false), false)
 	for {
 		select {
@@ -107,14 +121,15 @@ func (r *Runtime) serveArchives(ctx context.Context, s pluginapi.Session) error 
 }
 
 // pauseServing waits d inside a check, still serving the captures asked for
-// with ArchiveNow. It returns early with the context's error or a fatal one.
+// with ArchiveNow and pending user checks. It returns early with the
+// context's error or a fatal one.
 func (r *Runtime) pauseServing(ctx context.Context, s pluginapi.Session, d time.Duration) error {
 	timer := time.NewTimer(d)
 	defer timer.Stop()
 	tick := time.NewTicker(250 * time.Millisecond)
 	defer tick.Stop()
 	for {
-		if e := r.serveArchives(ctx, s); fatal(e) {
+		if e := r.serveArchives(ctx, s, true); fatal(e) {
 			return e
 		}
 		select {

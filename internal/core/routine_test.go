@@ -250,3 +250,47 @@ func TestCheckReadsUnsavedThreadsFirst(t *testing.T) {
 		t.Fatalf("threads were read in the order %v, want %v", checks, want)
 	}
 }
+
+// A user scan must start during a background retry pause, rather than
+// waiting for the background scan to exhaust its retry patience.
+func TestCheckNowStartsDuringRetryPause(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		s := &fixtureSession{mode: "poll"}
+		s.remove.Store(true)
+		s.rootErrs.Store(1000)
+		r := makeRuntime(t, s, fixtureHooks{})
+		r.Workspace.PollInterval = time.Hour
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		done := make(chan struct{})
+		go func() { defer close(done); r.Run(ctx) }()
+		time.Sleep(time.Second)
+		synctest.Wait()
+		// The initial scan has read history and is now retrying its failed root.
+		if s.history.Load() != 1 || s.rootCalls.Load() == 0 {
+			t.Fatal("background scan did not reach its retry pause")
+		}
+		var userRoutine, userSweep bool
+		s.onHistory = func(ctx context.Context) {
+			userRoutine, userSweep = pluginapi.Routine(ctx), pluginapi.Sweep(ctx)
+		}
+		started := time.Now()
+		answered := make(chan CheckReport, 1)
+		go func() { answered <- r.CheckNow(ctx) }()
+		time.Sleep(2 * time.Second)
+		synctest.Wait()
+		select {
+		case report := <-answered:
+			if userRoutine || userSweep {
+				t.Errorf("user scan used background call budget: routine=%v sweep=%v", userRoutine, userSweep)
+			}
+			if report.Started.Sub(started) > time.Second || len(report.Channels) != 1 {
+				t.Fatalf("user scan did not start promptly: %+v", report)
+			}
+		default:
+			t.Error("Check now waited behind background retries")
+		}
+		cancel()
+		<-done
+	})
+}
