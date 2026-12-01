@@ -758,10 +758,37 @@ func (Hooks) Text(_ context.Context, m pluginapi.Message, users map[string]plugi
 }
 
 // said is everything a message says, as Text decides it, still written the
-// way the platform writes text (mentions as references). Text and Show both
-// start from it, so the saved-thread page shows each piece exactly once,
-// like the thread file does.
-func said(m pluginapi.Message) string {
+// way the platform writes text (mentions as references).
+func said(m pluginapi.Message) string { return say(m, false) }
+
+// shown is what said says, for a reader: the saved-thread page (Show) and
+// the thread file's Markdown and plain text (DocumentText) start from it, so
+// they show each piece exactly once, like Text does. It differs from said in
+// one case. When the message text is the very text the platform writes for
+// the blocks, said keeps the blocks and leaves the text out; but the blocks
+// are read without their styles, hold four spaces for each tab typed and
+// stand right at their code fences, while the text holds all of that as it
+// was sent. So shown keeps the text there and leaves those blocks out,
+// provided the text reads as the very words the blocks read as (see
+// sameWords): the platform writes some blocks in a form that does not read
+// back (a style inside a word, an escape typed out), and those stay as said
+// has them.
+func shown(m pluginapi.Message) string { return say(m, true) }
+
+// sameWords reports whether two texts show a reader the same words, spacing
+// and styles aside.
+func sameWords(a, b string) bool {
+	words := func(text string) string {
+		var out strings.Builder
+		for _, s := range formatted(text, nil) {
+			out.WriteString(strings.Join(strings.Fields(s.Text), ""))
+		}
+		return out.String()
+	}
+	return words(a) == words(b)
+}
+
+func say(m pluginapi.Message, reader bool) string {
 	_, texts, own, e := extract(m)
 	if text := str(m["text"]); text != "" {
 		// A text that is a piece of the blocks is left out only when every
@@ -771,7 +798,13 @@ func said(m pluginapi.Message) string {
 		// current name is), so it is not compared either.
 		_, known := written(m, false)
 		said := mentionPattern.ReplaceAllString(text, "<@$1>")
-		if e != nil || own == 0 || !known || !(repeats(said, texts[:own]) || writes(m, said)) {
+		switch {
+		case e != nil || own == 0 || !known:
+			texts = append([]string{text}, texts...)
+		case reader && writes(m, said) && sameWords(said, strings.Join(texts[:own], "\n")):
+			texts = append([]string{text}, texts[own:]...)
+		case repeats(said, texts[:own]) || writes(m, said):
+		default:
 			texts = append([]string{text}, texts...)
 		}
 	}
@@ -963,8 +996,9 @@ type Shown = struct {
 	Reactions      []ShownReaction
 }
 
-// Show describes a message for the saved-thread page. Its text is exactly
-// what Text shows (see said), so a message never shows a piece twice.
+// Show describes a message for the saved-thread page. Its text is what Text
+// shows, read for a reader (see shown), so a message never shows a piece
+// twice.
 func (Hooks) Show(ctx context.Context, m pluginapi.Message, users map[string]pluginapi.Message) (Shown, error) {
 	if e := ctx.Err(); e != nil {
 		return Shown{}, e
@@ -985,7 +1019,7 @@ func (Hooks) Show(ctx context.Context, m pluginapi.Message, users map[string]plu
 	isBot, _ := author["is_bot"].(bool)
 	v.App = isBot || str(m["bot_id"]) != "" && uid == "" || str(m["subtype"]) == "bot_message"
 	_, v.Edited = m["edited"].(map[string]any)
-	v.Spans = formatted(said(m), users)
+	v.Spans = formatted(shown(m), users)
 	files, _, _ := Content(m)
 	for _, f := range files {
 		fid := str(f["id"])

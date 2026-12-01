@@ -99,11 +99,17 @@ func (a *App) runAction(ctx context.Context, id string, req pluginapi.ActionRequ
 	}
 	switch req.Action {
 	case pluginapi.ActionExportThread:
-		return a.exportAction(ctx, entry, req)
+		res, e := a.exportAction(ctx, entry, req)
+		a.noteStepSave(id, req, e)
+		return res, e
 	case pluginapi.ActionArchiveThread:
-		return a.archiveAction(ctx, entry, req)
+		res, e := a.archiveAction(ctx, entry, req)
+		a.noteStepSave(id, req, e)
+		return res, e
 	case pluginapi.ActionSaveFile:
-		return a.saveFileAction(ctx, entry, req)
+		res, e := a.saveFileAction(ctx, entry, req)
+		a.noteStepSave(id, req, e)
+		return res, e
 	case pluginapi.ActionDeleteThread:
 		return a.deleteAction(ctx, entry, req)
 	case pluginapi.ActionSearchArchive:
