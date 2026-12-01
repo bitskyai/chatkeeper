@@ -28,8 +28,9 @@ type methodBudget struct {
 	sent  []time.Time
 	until time.Time
 	limit int
-	// learned is when limit was last lowered by a 429, or raised again.
-	learned time.Time
+	// learned is when limit was last lowered by a 429, or raised again;
+	// struck is when the last 429 was seen.
+	learned, struck time.Time
 	// spare is how many routine reads may be sent now, and earned when the
 	// last of them was earned (see paced).
 	spare  int
@@ -259,12 +260,20 @@ func (g *budgetGate) Observe(method string, retryAfter time.Duration) {
 	defer g.mu.Unlock()
 	m := g.method(method)
 	m.until = maxTime(m.until, g.clock.Now().Add(retryAfter))
-	if !specialMethod(method) {
+	// One 429 is answered by waiting as long as it asks. A second one within
+	// ten minutes says the pace itself is too high: the allowance is halved.
+	// (Halving on the first left capture at half speed after any single
+	// slow-down: with a dozen marked threads a check then no longer fits in
+	// its minute.)
+	now := g.clock.Now()
+	again := !m.struck.IsZero() && now.Before(m.struck.Add(relearnAfter*g.window))
+	m.struck = now
+	if again && !specialMethod(method) {
 		limit := m.limit
 		if limit == 0 {
 			limit = methodAllowance(method)
 		}
-		m.limit, m.learned = max(1, limit/2), g.clock.Now()
+		m.limit, m.learned = max(1, limit/2), now
 	}
 	g.signal()
 }

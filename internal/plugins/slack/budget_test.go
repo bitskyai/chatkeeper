@@ -72,10 +72,15 @@ func TestBudgetPriorityCancellationAndRetryAfter(t *testing.T) {
 	})
 }
 
-// A 429 reduces future throughput as well as pausing the current queue.
+// A 429 pauses the queue; a second one within ten minutes also reduces
+// future throughput. One alone does not: it is answered by its Retry-After.
 func TestBudgetLearnsLowerAllowance(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		g := newBudgetGate(realBudgetClock{})
+		g.Observe("users.list", 0)
+		if g.methods["users.list"].limit != 0 {
+			t.Fatal("a single 429 lowered the allowance")
+		}
 		g.Observe("users.list", 0)
 		for range 5 {
 			if err := g.Wait(context.Background(), "users.list", prioUser); err != nil {
@@ -302,10 +307,11 @@ func TestBudgetRefusesAWaitTheCallerCannotAfford(t *testing.T) {
 func TestBudgetRelearnsAllowance(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		g := newBudgetGate(realBudgetClock{})
-		g.Observe("reactions.get", 0)
-		g.Observe("reactions.get", 0)
+		for range 3 {
+			g.Observe("reactions.get", 0)
+		}
 		if got := g.methods["reactions.get"].limit; got != 6 {
-			t.Fatal("two 429s:", got)
+			t.Fatal("three 429s in a row:", got)
 		}
 		for _, want := range []int{6, 12, 24, 0} {
 			if err := g.Wait(context.Background(), "reactions.get", prioUser); err != nil {
