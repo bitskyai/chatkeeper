@@ -240,6 +240,10 @@ jobs:
         run: go run ./tools/acceptance/usability -fake -out acceptance/usability
         env:
           TMPDIR: /tmp
+          # The app's own log and the calls it made, against the synthetic
+          # workspace: why a task failed is in them, not in the pictures.
+          CK_HARNESS_APPLOG: ${{ github.workspace }}/acceptance/usability/app.log
+          CK_HARNESS_TRACE: ${{ github.workspace }}/acceptance/usability/calls.log
       - name: Upload usability evidence
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
