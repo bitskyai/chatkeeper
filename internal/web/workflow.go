@@ -374,6 +374,9 @@ func (a *App) pickWorkspace(w http.ResponseWriter, r *http.Request) *app.Running
 func back(r *http.Request, workspace string) string {
 	if u, e := url.Parse(r.Referer()); e == nil && strings.HasPrefix(u.Path, "/workflow") {
 		return "/workflow?" + url.Values{"workspace": {workspace}}.Encode()
+	} else if e == nil && u.Path == "/activity" {
+		// Activity keeps its filters; only they are read from the address.
+		return readActivityFilter(u.Query()).url(nil) + "#workspace-" + workspace
 	}
 	return "/#workspace-" + workspace
 }
