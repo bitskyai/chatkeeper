@@ -435,6 +435,11 @@ func (a *App) threadRun(ctx context.Context, running *app.Running, it *recentIte
 	if s := it.steps[stepNotify]; s != nil && s.Status == statusDone {
 		add(stepAt(s), "Marked it saved in "+platform, "")
 	}
+	// wait holds the choices of a thread still in its undo window.
+	var wait []fixAction
+	if rec.DeleteOff {
+		add(time.Time{}, deleteOffText(platform), "")
+	}
 	if s := it.steps[stepDelete]; s != nil && ws.Builtin() {
 		switch s.Status {
 		case statusDone:
@@ -449,6 +454,10 @@ func (a *App) threadRun(ctx context.Context, running *app.Running, it *recentIte
 			} else {
 				add(stepAt(s), "Will delete it from "+platform+" at "+time.Unix(s.Due, 0).Local().Format("3:04 PM")+" unless the reaction is removed", dueTip(s))
 			}
+			// Waiting in its undo window is not a problem, but the person
+			// may decide now: keep it, or delete it at once.
+			wait = append(wait, fix(fixAction{Label: "Keep in " + platform, Post: "/workflow/run", Action: runKeep, Channel: it.k.Channel, Root: it.k.RootTS, Secondary: true})...)
+			wait = append(wait, fix(fixAction{Label: "Delete now", Post: "/workflow/run", Action: runDeleteNow, Channel: it.k.Channel, Root: it.k.RootTS, Secondary: true})...)
 		case statusHeld, statusWaiting:
 			if s.Status == statusWaiting && !strings.Contains(s.Error, "delete-approval reaction") {
 				if c := deleteChip(platform, s, now); c.State == "kept" {
@@ -510,7 +519,12 @@ func (a *App) threadRun(ctx context.Context, running *app.Running, it *recentIte
 		lines = lines[len(lines)-6:]
 	}
 	row.Lines = lines
-	row.Open = row.Problem
+	// A schedule may have deleted the thread since (rec says so).
+	if rec.CanDeleteNow {
+		row.Fix = append(row.Fix, wait...)
+	}
+	// Problems and choices show without a click.
+	row.Open = row.Problem || len(row.Fix) > 0
 	return row
 }
 
