@@ -745,6 +745,24 @@ func (r *Runtime) backfill(ctx context.Context, s pluginapi.Session, trace *Chec
 		for k := range set {
 			pending = append(pending, k)
 		}
+		// A thread not saved yet comes first, the newest first: somebody
+		// just marked it and waits, while the saved ones are only read
+		// again. A paced plugin sends the later reads seconds apart, and in
+		// no order the new thread could be the last of a dozen.
+		slices.SortFunc(pending, func(a, b pluginapi.Key) int {
+			if archived[a] != archived[b] {
+				if archived[b] {
+					return -1
+				}
+				return 1
+			}
+			// Timestamps of one platform have one form; this is an order
+			// of reading only.
+			if len(a.RootTS) != len(b.RootTS) {
+				return len(b.RootTS) - len(a.RootTS)
+			}
+			return strings.Compare(b.RootTS, a.RootTS)
+		})
 		// A thread that already failed in an earlier check is not waited
 		// for: its trouble is not a passing one.
 		again, broken := map[pluginapi.Key]bool{}, map[pluginapi.Key]bool{}

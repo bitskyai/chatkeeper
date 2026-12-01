@@ -2,6 +2,7 @@ package core
 
 import (
 	"context"
+	"slices"
 	"sync"
 	"testing"
 	"testing/synctest"
@@ -190,5 +191,62 @@ func TestEventIsServedInsideACheck(t *testing.T) {
 		if routine[i] != want[i] {
 			t.Fatalf("read %d routine=%v: %v", i, routine[i], routine)
 		}
+	}
+}
+
+// A check reads the threads that are not saved yet before it reads the saved
+// ones again, the newest first. A paced plugin sends the later reads of a
+// check seconds apart; in no order, a thread somebody just marked could be
+// the last of a dozen and was saved a quarter of a minute late.
+func TestCheckReadsUnsavedThreadsFirst(t *testing.T) {
+	var mu sync.Mutex
+	var current []string
+	var checks [][]string
+	s := &fixtureSession{mode: "poll"}
+	// A thread is read more than once when it is saved; the order is that
+	// of the first read of each.
+	s.onRootKey = func(ts string) {
+		mu.Lock()
+		defer mu.Unlock()
+		if !slices.Contains(current, ts) {
+			current = append(current, ts)
+		}
+	}
+	next := func() {
+		mu.Lock()
+		defer mu.Unlock()
+		checks, current = append(checks, current), nil
+	}
+	synctest.Test(t, func(t *testing.T) {
+		r := makeRuntime(t, s, fixtureHooks{})
+		r.Workspace.PollInterval = time.Hour
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		done := make(chan struct{})
+		go func() { defer close(done); r.Run(ctx) }()
+		// The first check saves the one marked thread.
+		time.Sleep(time.Second)
+		synctest.Wait()
+		next()
+		// Three older threads are marked; the timer's next check finds them.
+		s.extra.Store([]string{"098.000001", "099.000001", "097.000001"})
+		r.SetSetupPolling(time.Now().Add(time.Minute))
+		for s.history.Load() < 2 {
+			time.Sleep(100 * time.Millisecond)
+		}
+		time.Sleep(time.Second)
+		synctest.Wait()
+		next()
+		cancel()
+		<-done
+	})
+	want := [][]string{
+		{"100.000001"},
+		// Those not saved yet, the newest first; then the saved one, though
+		// it is the newest of all.
+		{"099.000001", "098.000001", "097.000001", "100.000001"},
+	}
+	if len(checks) != 2 || !slices.Equal(checks[0], want[0]) || !slices.Equal(checks[1], want[1]) {
+		t.Fatalf("threads were read in the order %v, want %v", checks, want)
 	}
 }
