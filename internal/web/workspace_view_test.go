@@ -88,8 +88,7 @@ func TestUnknownNamesUseFriendlyFallback(t *testing.T) {
 	a := &App{}
 	report := &core.CheckReport{
 		Started: time.Unix(1800000000, 0), Finished: time.Unix(1800000001, 0),
-		Channels: []core.ChannelCheck{{ID: "CFIXTURE", Roots: []core.RootCheck{{RootTS: "zz", Result: "not archived"}}}},
-		Findings: []core.Finding{{Kind: "problem", Text: "Something in a channel", Channel: "CFIXTURE"}},
+		Channels: []core.ChannelCheck{{ID: "CFIXTURE", MemberKnown: true, Roots: []core.RootCheck{{RootTS: "zz", Result: "not archived"}}}},
 	}
 	v := a.newCheckView(t.Context(), nil, report, false, time.Time{})
 	if len(v.Channels) != 1 || v.Channels[0].Label != "a channel" || v.Channels[0].Title != "Channel id CFIXTURE" {
