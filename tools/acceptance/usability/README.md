@@ -9,6 +9,11 @@ go run ./tools/acceptance/usability -live -out DIR        # a real workspace, ab
 ```
 
 `NOT YET IMPLEMENTED` is incomplete acceptance, never a pass; `-strict` makes it fail the run.
+`DEFERRED` is a task the design postpones under an approved fallback. It is not
+a pass, does not fail a strict run, and the summary line and `report.md` show it
+with its reason. Only T22 uses it, while the app manifest lacks
+`team.billing:read` (live gate G1, design §4.5); once the scope is there, T22
+passes or fails.
 
 Each task's result is printed as it ends. `CK_HARNESS_TRACE=FILE` also writes
 one line per call the app makes (time, task, whose token, method; never a

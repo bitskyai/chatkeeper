@@ -10,6 +10,8 @@ import (
 	"os"
 	"strings"
 	"time"
+
+	"github.com/bitskyai/chatkeeper/internal/plugins/slack"
 )
 
 // The setup screens are rebuilt: Connect, and Your workflow with the
@@ -17,6 +19,9 @@ import (
 // are held to the redesign's words: "what works here" on Connect names
 // Workflow Builder, and the second screen is about the workflow.
 func init() { rebuiltPages["/setup"] = true }
+
+// planScope lets the app read the workspace's plan.
+const planScope = "team.billing:read"
 
 // tasksSetup registers T16 and T22 (the Connect screen and the update-the-app panel).
 func (h *harness) tasksSetup() {
@@ -77,28 +82,38 @@ func (h *harness) tasksSetup() {
 		if !ready {
 			return h.unavailable("Connect screen with a first token")
 		}
+		// ChatKeeper asks for the plan permission only once its own app
+		// does. Until live gate G1 of the design has passed, the manifest
+		// leaves it out (the fallback in §4.5): no workspace is told its
+		// plan is hidden, so there is nothing to fix yet. Once the scope
+		// is in the manifest, the task is asserted below.
+		asks := strings.Contains(slack.AppManifest, "- "+planScope+"\n")
 		// "ChatKeeper says it can't see your Slack plan. Fix it."
 		const says = "can't see your Slack plan"
 		_ = h.waitText(says, 5*time.Second)
-		if !strings.Contains(h.text(), says) {
-			// ChatKeeper asks for the plan permission only once its own
-			// app does (live gate G1 of the design); until then no
-			// workspace is told its plan is hidden.
-			return missing + ": ChatKeeper's app does not ask to read the plan yet (live gate G1)", nil
+		shown := strings.Contains(h.text(), says)
+		if !asks {
+			if shown {
+				return "", errors.New("the plan is said to be hidden, but ChatKeeper's app does not ask to read it")
+			}
+			return deferredPrefix + "live gate G1 not run; §4.5 fallback in effect", nil
 		}
 		if h.fake == nil {
 			return missing + ": needs a person to edit the app in Slack", nil
+		}
+		if !shown {
+			return "", errors.New("ChatKeeper's app asks to read the plan, but the screen does not say it can't see it")
 		}
 		if e := h.click("button", says); e != nil {
 			return "", e
 		}
 		text := h.text()
-		for _, want := range []string{"Update the ChatKeeper app", "Open App Manifest", "- team.billing:read", "Save Changes", "Open Install App", "Check again"} {
+		for _, want := range []string{"Update the ChatKeeper app", "Open App Manifest", "- " + planScope, "Save Changes", "Open Install App", "Check again"} {
 			if !strings.Contains(text, want) {
 				return "", fmt.Errorf("the panel lacks %q", want)
 			}
 		}
-		if strings.Count(text, "\n+") > 1 && strings.Count(text, "- team.billing:read") != 1 {
+		if strings.Count(text, "\n+") > 1 && strings.Count(text, "- "+planScope) != 1 {
 			return "", errors.New("the panel lists more than the one missing line")
 		}
 		for _, never := range []string{"one click", "tokens stay the same"} {
@@ -115,16 +130,23 @@ func (h *harness) tasksSetup() {
 		}
 		// The fake Slack app pages: the person adds the line, saves and
 		// reinstalls. From then on Slack lists the permission.
-		restore := h.grantScope("team.billing:read")
+		restore := h.grantScope(planScope)
 		defer restore()
 		if e := h.click("button", "Check again"); e != nil {
 			return "", e
 		}
+		// The screen already shows other ticks, so wait for the answer:
+		// the warning goes away.
+		for deadline := time.Now().Add(10 * time.Second); strings.Contains(h.text(), says); {
+			if time.Now().After(deadline) {
+				return "", errors.New("the plan is still said to be hidden")
+			}
+			if e := h.pause(250 * time.Millisecond); e != nil {
+				return "", e
+			}
+		}
 		if e := h.waitText("✓ ", 10*time.Second); e != nil {
 			return "", e
-		}
-		if strings.Contains(h.text(), says) {
-			return "", errors.New("the plan is still said to be hidden")
 		}
 		return "the panel names the one line to add; Check again confirms it", nil
 	})

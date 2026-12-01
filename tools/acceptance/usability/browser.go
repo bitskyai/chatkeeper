@@ -185,6 +185,8 @@ func (h *harness) task(id string, fn func() (string, error)) bool {
 		}
 	} else if strings.HasPrefix(detail, missing) {
 		r.Status = missing
+	} else if reason, ok := strings.CutPrefix(detail, deferredPrefix); ok {
+		r.Status, r.Detail = deferred, reason
 	} else if why := budget(r); why != "" {
 		r.Status = "FAIL"
 		r.Detail = why

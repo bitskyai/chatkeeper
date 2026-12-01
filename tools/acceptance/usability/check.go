@@ -15,6 +15,47 @@ import (
 
 const missing = "NOT YET IMPLEMENTED"
 
+// deferred is the outcome of a task the design itself postpones: it names
+// an approved fallback that is in effect, so it is neither a pass nor
+// missing work, and every summary shows it with its reason. A task asks for
+// it by returning a detail that starts with deferredPrefix. Only T22 does.
+const (
+	deferred       = "DEFERRED"
+	deferredPrefix = deferred + ": "
+)
+
+// tally counts the results that are not passes. deferrals holds one
+// "task: reason" per deferred task.
+type tally struct {
+	failed, incomplete int
+	deferrals          []string
+}
+
+func (r report) tally() (t tally) {
+	for _, v := range r.Results {
+		switch v.Status {
+		case "FAIL":
+			t.failed++
+		case missing:
+			t.incomplete++
+		case deferred:
+			t.deferrals = append(t.deferrals, v.ID+": "+redact(v.Detail))
+		}
+	}
+	return t
+}
+
+// fails says whether the run fails. A deferral never fails it.
+func (t tally) fails(strict bool) bool { return t.failed > 0 || (strict && t.incomplete > 0) }
+
+func (t tally) String() string {
+	s := fmt.Sprintf("%d failed, %d NOT YET IMPLEMENTED, %d DEFERRED", t.failed, t.incomplete, len(t.deferrals))
+	if len(t.deferrals) > 0 {
+		s += " (" + strings.Join(t.deferrals, "; ") + ")"
+	}
+	return s
+}
+
 type result struct {
 	ID          string   `json:"task"`
 	Status      string   `json:"status"`
@@ -183,7 +224,7 @@ func (r report) write(dir string) error {
 		return e
 	}
 	var md strings.Builder
-	fmt.Fprintf(&md, "# Usability acceptance (%s)\n\nNOT YET IMPLEMENTED is incomplete acceptance, never a pass. Live mode uses a disposable channel; synthetic results are not live proof.\n\n|Task|Result|Seconds|Clicks|Pastes|Typed|Screens|Evidence|\n|---|---|---:|---:|---:|---:|---:|---|\n", r.Mode)
+	fmt.Fprintf(&md, "# Usability acceptance (%s)\n\nNOT YET IMPLEMENTED is incomplete acceptance, never a pass. DEFERRED is a task the design postpones under an approved fallback: not a pass, listed with its reason, and it does not fail a strict run. Live mode uses a disposable channel; synthetic results are not live proof.\n\nSummary: %s\n\n|Task|Result|Seconds|Clicks|Pastes|Typed|Screens|Evidence|\n|---|---|---:|---:|---:|---:|---:|---|\n", r.Mode, strings.ReplaceAll(r.tally().String(), "|", "/"))
 	for _, v := range r.Results {
 		fmt.Fprintf(&md, "|%s|%s|%.2f|%d|%d|%d|%d|%s|\n", v.ID, v.Status, v.Seconds, v.Clicks, v.Pastes, v.Typed, v.Screens, strings.ReplaceAll(redact(v.Detail), "|", "/"))
 	}
