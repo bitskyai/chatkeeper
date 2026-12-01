@@ -3,6 +3,9 @@
 package main
 
 import (
+	"os"
+	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -103,5 +106,38 @@ func TestRedaction(t *testing.T) {
 	got := redact("xoxb-synthetic-token xoxp-synthetic-member xapp-synthetic-app")
 	if got != "[REDACTED] [REDACTED] [REDACTED]" {
 		t.Fatal("token redaction failed")
+	}
+}
+
+func TestTally(t *testing.T) {
+	r := report{Results: []result{{ID: "T1", Status: "PASS"}, {ID: "T22", Status: deferred, Detail: "gate not run"}}}
+	got := r.tally()
+	if got.fails(true) || got.fails(false) {
+		t.Fatal("a deferral must not fail a run")
+	}
+	if want := "0 failed, 0 NOT YET IMPLEMENTED, 1 DEFERRED (T22: gate not run)"; got.String() != want {
+		t.Fatalf("summary %q, want %q", got, want)
+	}
+	dir := t.TempDir()
+	if e := r.write(dir); e != nil {
+		t.Fatal(e)
+	}
+	md, e := os.ReadFile(filepath.Join(dir, "report.md"))
+	if e != nil {
+		t.Fatal(e)
+	}
+	for _, want := range []string{"Summary: " + got.String(), "|T22|DEFERRED|"} {
+		if !strings.Contains(string(md), want) {
+			t.Errorf("report.md lacks %q", want)
+		}
+	}
+
+	r.Results = append(r.Results, result{ID: "T2", Status: missing})
+	if got = r.tally(); got.incomplete != 1 || !got.fails(true) || got.fails(false) {
+		t.Fatalf("missing work fails a strict run only: %+v", got)
+	}
+	r.Results = append(r.Results, result{ID: "T3", Status: "FAIL"})
+	if got = r.tally(); got.failed != 1 || len(got.deferrals) != 1 || !got.fails(false) {
+		t.Fatalf("a failure always fails: %+v", got)
 	}
 }

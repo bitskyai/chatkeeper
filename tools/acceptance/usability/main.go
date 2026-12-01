@@ -152,17 +152,9 @@ func run() int {
 		fmt.Fprintln(os.Stderr, "could not write artifacts")
 		return 2
 	}
-	failed, incomplete := 0, 0
-	for _, r := range h.report.Results {
-		if r.Status == "FAIL" {
-			failed++
-		}
-		if r.Status == missing {
-			incomplete++
-		}
-	}
-	fmt.Printf("%s: %d failed, %d NOT YET IMPLEMENTED; report: %s\n", h.report.Mode, failed, incomplete, filepath.Join(*out, "report.md"))
-	if failed > 0 || (*strict && incomplete > 0) {
+	t := h.report.tally()
+	fmt.Printf("%s: %s; report: %s\n", h.report.Mode, t, filepath.Join(*out, "report.md"))
+	if t.fails(*strict) {
 		return 1
 	}
 	return 0
