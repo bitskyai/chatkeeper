@@ -130,7 +130,7 @@ func (h *harness) liveScenarios() {
 		if e := h.homePage(); e != nil {
 			return "", e
 		}
-		return "pre-install marked thread saved and retained", h.waitRow(h.baseline, "reacted before delete was turned on", 5*time.Second)
+		return "pre-install marked thread saved and retained", h.waitRow(h.baseline, "reacted before delete was turned on", refreshWait)
 	})
 	h.task("6.3-polling", func() (string, error) { return h.pollingScenario() })
 	h.task("6.3-crash", func() (string, error) { return h.defaultThread(true) })
@@ -216,7 +216,7 @@ func (h *harness) defaultThread(restart bool) (string, error) {
 	if e = h.waitRow(ref, "Saved", captureBudget); e != nil {
 		return "", e
 	}
-	if e = h.waitRow(ref, "Deleting in", 5*time.Second); e != nil {
+	if e = h.waitRow(ref, "Deleting in", refreshWait); e != nil {
 		return "", e
 	}
 	if e = h.marker(ref[0].TS, true); e != nil {

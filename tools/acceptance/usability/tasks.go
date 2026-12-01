@@ -101,7 +101,7 @@ func (h *harness) tasks() {
 		if e := h.clickRow(pending, "button", "Keep in Slack"); e != nil {
 			return "", e
 		}
-		return "pending delete cancelled", h.waitRow(pending, "Kept in Slack", 5*time.Second)
+		return "pending delete cancelled", h.waitRow(pending, "Kept in Slack", refreshWait)
 	})
 	_ = h.homePage()
 	h.task("T5", func() (string, error) {

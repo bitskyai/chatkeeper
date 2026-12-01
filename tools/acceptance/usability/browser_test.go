@@ -4,6 +4,7 @@ package main
 
 import (
 	"context"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -45,6 +46,18 @@ func TestBrowserEvidenceIsScoped(t *testing.T) {
 	}
 	if h.paste("Paste the tokens", "xoxp-synthetic") == nil {
 		t.Fatal("bot checkmark proved failed user token")
+	}
+}
+
+// refreshWait is only long enough while pageRefresh matches Home.
+func TestPageRefreshMatchesHome(t *testing.T) {
+	page, e := os.ReadFile("../../../internal/web/templates/pages/home.html")
+	if e != nil {
+		t.Fatal(e)
+	}
+	want := fmt.Sprintf(`id="workspaces" hx-get="/" hx-trigger="every %ds"`, int(pageRefresh/time.Second))
+	if !strings.Contains(string(page), want) {
+		t.Fatalf("Home does not refresh every %s", pageRefresh)
 	}
 }
 
