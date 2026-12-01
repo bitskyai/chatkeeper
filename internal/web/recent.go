@@ -52,6 +52,9 @@ type recentItem struct {
 	steps map[string]*stepState
 	// sched is what a batch schedule last did with the thread, if anything.
 	sched *scheduledOutcome
+	// stepSaved is the Workflow Builder step that saved the thread ("" when
+	// none did); such a thread shows no File or Delete that is not real.
+	stepSaved string
 }
 
 // recentItems lists the workspace's most recent threads, newest first.
@@ -107,6 +110,10 @@ func (a *App) recentItems(ctx context.Context, running *app.Running, limit int) 
 	}
 	list := make([]*recentItem, 0, len(items))
 	for _, it := range items {
+		if step := a.stepSavedBy(ws.ID, it.k); step != "" {
+			it.stepSaved = step
+			settleStepSaved(it.steps)
+		}
 		list = append(list, it)
 	}
 	sort.Slice(list, func(i, j int) bool {
@@ -139,8 +146,11 @@ func (a *App) recentRows(ctx context.Context, running *app.Running, limit int) [
 			row.Title = "“" + row.Title + "”"
 		}
 		row.Chips = append(row.Chips, recentChip{Text: "Saved ✓", State: "done", Tip: "Saved and checked in " + ws.Storage})
+		if it.stepSaved != "" {
+			row.Chips = append(row.Chips, recentChip{Text: stepSavedLine(it.stepSaved), State: "done", Tip: "A Workflow Builder step saved this thread; ChatKeeper's own workflow did not start on it"})
+		}
 		if ws.Builtin() {
-			if c, ok := fileChip(ws, it.steps[stepSave]); ok {
+			if c, ok := fileChip(ws, it.steps[stepSave]); ok && (it.stepSaved == "" || it.steps[stepSave] != nil) {
 				row.Chips = append(row.Chips, c)
 			}
 			if d := it.steps[stepDelete]; d != nil {
@@ -149,8 +159,6 @@ func (a *App) recentRows(ctx context.Context, running *app.Running, limit int) [
 				row.CanDeleteNow = d.Status == statusScheduled || d.Status == statusHeld
 				row.Retry = d.Status == statusFailed && d.Final
 				row.Deleted = d.Status == statusDone
-			} else if deleteOn(ws) && it.sched == nil {
-				row.Chips = append(row.Chips, recentChip{Text: "Deleting soon ⏳", State: "wait"})
 			} else if deleteIsOff(ws, it) {
 				row.DeleteOff = true
 				row.Chips = append(row.Chips, recentChip{Text: deleteOffText(platform), State: "kept", Tip: "Nothing is deleted while the Delete step is off"})
