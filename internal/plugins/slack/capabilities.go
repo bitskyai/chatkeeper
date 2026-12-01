@@ -21,6 +21,9 @@ const (
 	capHistory  = "old_history"
 	capPlan     = "plan"
 	capSlowDown = "slow_down"
+	// capChannels is reported only while the workflow cannot start because
+	// the app is in no channel.
+	capChannels = "channels"
 )
 
 // Runtime evidence is scoped to both credentials, so a rotated token must
@@ -86,6 +89,13 @@ func capabilities(_ context.Context, ws pluginapi.Workspace, env pluginapi.Env) 
 		return append(out, pluginapi.Capability{Key: capSave, State: pluginapi.CapabilityUnavailable, Why: "Slack no longer accepts ChatKeeper's token.", FixLabel: "Paste a new token", FixURL: paste})
 	case known:
 		out = append(out, pluginapi.Capability{Key: capSave, State: pluginapi.CapabilityOK})
+	}
+	if s.inNoChannel() {
+		name := "ChatKeeper"
+		if n := strings.TrimSpace(who.Name); n != "" && len(n) <= 80 && !strings.ContainsAny(n, "\r\n") {
+			name = n
+		}
+		out = append(out, pluginapi.Capability{Key: capChannels, State: pluginapi.CapabilityUnavailable, Why: "ChatKeeper isn't in any channel yet, so it can't see reactions there. In Slack, open a channel and type /invite @" + name + ".", FixLabel: "Pick channels", FixURL: link("/workflow", url.Values{"workspace": {ws.ID}, "open": {"channels"}})})
 	}
 
 	user := env.Credentials["cleanup_token"]
@@ -154,6 +164,29 @@ func capabilities(_ context.Context, ws pluginapi.Workspace, env pluginapi.Env) 
 		out = append(out, pluginapi.Capability{Key: capSlowDown, State: pluginapi.CapabilityLimited, Why: "This usually means ChatKeeper watches many channels without the App-Level Token.", FixLabel: "Make it instant", FixURL: addApp})
 	}
 	return out
+}
+
+// inNoChannel reports whether a workspace that watches every channel the app
+// is in has none to watch. It reads the stored channel list and the stored
+// health check and believes the one read last, so the answer changes as soon
+// as either sees the app in a channel. Unknown is false.
+func (s snapshot) inNoChannel() bool {
+	if !s.ws.AutoChannels {
+		return false
+	}
+	var list []pluginapi.Choice
+	var health healthFact
+	listed, checked := s.load(pluginapi.FactChannels, &list), s.load(pluginapi.FactHealth, &health)
+	none := !slices.ContainsFunc(list, func(ch pluginapi.Choice) bool { return ch.Group == "member" })
+	if listed && checked {
+		l, _, _ := s.record(pluginapi.FactChannels)
+		h, _, _ := s.record(pluginapi.FactHealth)
+		if h.FetchedAt.After(l.FetchedAt) {
+			return health.NoChannels
+		}
+		return none
+	}
+	return listed && none || checked && health.NoChannels
 }
 
 // every says a checking interval in words: "every 2 minutes".

@@ -263,7 +263,7 @@ Recent
 | Bot token rejected | "Slack no longer accepts ChatKeeper's token." | Paste a new token |
 | User token missing or revoked | "ChatKeeper can save threads but can't delete them." | Paste your token |
 | Installer lost admin | "You're no longer a Slack admin, so only your own messages can be deleted." | Ask an admin |
-| No channels | "ChatKeeper isn't in any channel yet." | Pick channels |
+| No channels | "ChatKeeper isn't in any channel yet, so it can't see reactions there. In Slack, open a channel and type /invite @ChatKeeper." (also the first thing Try it says, with the app's own name) | Pick channels |
 | Private channel unreadable with user token | "ChatKeeper can't delete in #name: you're not in that channel." | Fix (shows "join #name") |
 | Brake tripped | "23 threads are queued for deletion." | Delete them · Keep them all |
 | Delete failing repeatedly | "Slack refused to delete 'title' (reason in words)." | Try again |
