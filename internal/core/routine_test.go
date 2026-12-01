@@ -140,3 +140,48 @@ func TestCheckReadsAFailedThreadAgain(t *testing.T) {
 		}
 	})
 }
+
+// A reaction that arrives while a check of all channels is under way is
+// read between two of its threads, not after the whole check.
+func TestEventIsServedInsideACheck(t *testing.T) {
+	var mu sync.Mutex
+	var routine []bool
+	s := &fixtureSession{mode: "poll", roots: 3}
+	s.remove.Store(true)
+	synctest.Test(t, func(t *testing.T) {
+		r := makeRuntime(t, s, fixtureHooks{})
+		r.Workspace.PollInterval = time.Hour
+		sent := false
+		s.onRoot = func(ctx context.Context) {
+			mu.Lock()
+			routine = append(routine, pluginapi.Routine(ctx))
+			first := pluginapi.Routine(ctx) && !sent
+			sent = sent || first
+			mu.Unlock()
+			if first {
+				r.enqueue(pluginapi.Event{Channel: "CFIXTURE", RootTS: "100.000001", Kind: "reaction"})
+			}
+		}
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		done := make(chan struct{})
+		go func() { defer close(done); r.Run(ctx) }()
+		time.Sleep(time.Second)
+		r.SetSetupPolling(time.Now().Add(6 * time.Second))
+		time.Sleep(6 * time.Second)
+		synctest.Wait()
+		cancel()
+		<-done
+	})
+	mu.Lock()
+	defer mu.Unlock()
+	want := []bool{false, false, false, true, false, true, true}
+	if len(routine) != len(want) {
+		t.Fatalf("reads: %v", routine)
+	}
+	for i := range want {
+		if routine[i] != want[i] {
+			t.Fatalf("read %d routine=%v: %v", i, routine[i], routine)
+		}
+	}
+}

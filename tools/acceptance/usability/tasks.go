@@ -246,12 +246,13 @@ func (h *harness) tasks() {
 	h.tasksBuilder()
 }
 func (h *harness) rules() bool {
-	if strings.EqualFold(strings.TrimSpace(h.heading()), "Rules") {
+	// The page is called Workflow since the redesign (design 2).
+	if title := strings.TrimSpace(h.heading()); strings.EqualFold(title, "Rules") || strings.EqualFold(title, "Workflow") {
 		return true
 	}
 	// The dashboard opens a workspace's Rules page from its rule sentence
 	// with "Edit rule" (design §5); a link named Rules is accepted too.
-	for _, label := range []string{"Rules", "Edit rule"} {
+	for _, label := range []string{"Rules", "Edit rule", "Edit workflow"} {
 		if h.has("link", label) {
 			return h.click("link", label) == nil
 		}

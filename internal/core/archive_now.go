@@ -70,22 +70,40 @@ func (r *Runtime) archiveNow(ctx context.Context, s pluginapi.Session, req archi
 	return nil
 }
 
-// serveArchives captures the threads asked for with ArchiveNow while a check
-// of all channels is under way, between two of its threads. A deletion that
-// is due waits for such a capture; without this it waited for the whole
-// check, which a busy workspace or a paced plugin makes long. The request is
-// about one thread and is not routine, whatever the check is.
+// serveArchives does, while a check of all channels is under way and between
+// two of its threads, the work about one thread that somebody waits for: the
+// captures asked for with ArchiveNow (a deletion that is due waits for one)
+// and the events that arrived, such as a new reaction. Without this they
+// waited for the whole check, which a busy workspace or a paced plugin makes
+// long. None of it is routine, whatever the check is.
 func (r *Runtime) serveArchives(ctx context.Context, s pluginapi.Session) error {
+	asked := pluginapi.WithRoutine(ctx, false)
 	for {
 		select {
 		case req := <-r.archives:
-			if e := r.archiveNow(pluginapi.WithRoutine(ctx, false), s, req); fatal(e) {
+			if e := r.archiveNow(asked, s, req); fatal(e) {
 				return e
 			}
+			continue
 		default:
-			return nil
+		}
+		break
+	}
+	// Bounded, so a flood of events cannot keep the check from ending.
+	for range 32 {
+		event, ok := r.Queue.PopThread()
+		if !ok {
+			break
+		}
+		key := pluginapi.Key{Channel: event.Channel, RootTS: event.RootTS}
+		if !r.active[key.Channel] || event.Kind != "reaction" && !r.marked[key] {
+			continue
+		}
+		if _, e := r.refresh(asked, s, key, event.ItemTS); fatal(e) {
+			return e
 		}
 	}
+	return nil
 }
 
 // pauseServing waits d inside a check, still serving the captures asked for

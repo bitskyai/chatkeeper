@@ -93,6 +93,23 @@ func (q *Queue) Pop(ctx context.Context) (pluginapi.Event, error) {
 	}
 }
 
+// PopThread removes and returns the oldest pending event about one thread,
+// without waiting. A pending check of all channels stays queued.
+func (q *Queue) PopThread() (pluginapi.Event, bool) {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	for i, k := range q.order {
+		if k == (pendingKey{}) {
+			continue
+		}
+		v := q.pending[k]
+		q.order = append(q.order[:i], q.order[i+1:]...)
+		delete(q.pending, k)
+		return v, true
+	}
+	return pluginapi.Event{}, false
+}
+
 // Repairs returns bounded dropped-key hints plus a generation. Any overflow is
 // covered by a full history sweep and bounded reply hints. Beyond the hint bound,
 // reply-only triggers require another live event; root history cannot recover them.
