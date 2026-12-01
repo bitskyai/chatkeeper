@@ -93,6 +93,16 @@ func (h *harness) row(ref []message) string {
 	_ = h.eval(rowExpression(ref[0].Text), &text)
 	return text
 }
+
+// Home reloads its thread rows every pageRefresh, and a row can gain a chip a
+// moment after the one before it ("Saved" is shown before the delete is
+// scheduled). A wait of one interval or less can end just before the refresh
+// that shows the chip, so the shortest wait for a row covers two and a margin.
+const (
+	pageRefresh = 5 * time.Second
+	refreshWait = 2*pageRefresh + 5*time.Second
+)
+
 func (h *harness) waitRow(ref []message, words string, d time.Duration) error {
 	deadline := time.Now().Add(d)
 	for time.Now().Before(deadline) {
