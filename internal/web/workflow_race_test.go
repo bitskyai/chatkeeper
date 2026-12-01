@@ -175,7 +175,8 @@ func TestWorkflowStepWaitsForOtherDelete(t *testing.T) {
 
 type memberAll struct{}
 
-func (memberAll) Member(context.Context, string, string) (bool, error) { return true, nil }
+func (memberAll) Member(context.Context, string, string) (bool, error)    { return true, nil }
+func (memberAll) MemberNow(context.Context, string, string) (bool, error) { return true, nil }
 
 // A step never waits for ever: past its patience it says so plainly.
 func TestWorkflowStepPatienceEnds(t *testing.T) {

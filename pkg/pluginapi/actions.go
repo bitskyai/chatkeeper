@@ -163,8 +163,12 @@ type ActionRequest struct {
 // ActionAccess reports channel membership from the platform. Errors mean
 // "unknown" and callers must deny.
 type ActionAccess interface {
-	// Member reports whether user is a member of channel.
+	// Member reports whether user is a member of channel. The answer may be
+	// remembered for a short time.
 	Member(ctx context.Context, user, channel string) (bool, error)
+	// MemberNow is Member asked of the platform now, never a remembered
+	// answer.
+	MemberNow(ctx context.Context, user, channel string) (bool, error)
 }
 
 // ConfirmError is returned to the plugin (through ActionComplete) when an

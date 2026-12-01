@@ -147,4 +147,5 @@ func TestRevalidateDeletionUnknownWorkspace(t *testing.T) {
 // memberAccess reports every user as a member of every channel.
 type memberAccess struct{}
 
-func (memberAccess) Member(context.Context, string, string) (bool, error) { return true, nil }
+func (memberAccess) Member(context.Context, string, string) (bool, error)    { return true, nil }
+func (memberAccess) MemberNow(context.Context, string, string) (bool, error) { return true, nil }

@@ -146,6 +146,7 @@ type channelAccess struct {
 	req    pluginapi.ActionRequest
 	ws     pluginapi.Workspace
 	member map[string]bool
+	fresh  bool // ask the platform now, never a remembered answer
 }
 
 func newChannelAccess(ws pluginapi.Workspace, req pluginapi.ActionRequest) *channelAccess {
@@ -166,7 +167,11 @@ func (c *channelAccess) readable(ctx context.Context, channel string) (bool, err
 	if v, ok := c.member[channel]; ok {
 		return v, nil
 	}
-	m, e := c.req.Access.Member(ctx, c.req.VerifiedActor, channel)
+	ask := c.req.Access.Member
+	if c.fresh {
+		ask = c.req.Access.MemberNow
+	}
+	m, e := ask(ctx, c.req.VerifiedActor, channel)
 	if e != nil {
 		return false, e
 	}
@@ -187,6 +192,18 @@ func confirmReader(req pluginapi.ActionRequest, prompt string) error {
 // requireReadable admits a thread step on channel only for a confirmed
 // person who is a member of it, asking the step's person to confirm first.
 func requireReadable(ctx context.Context, ws pluginapi.Workspace, req pluginapi.ActionRequest) error {
+	return requireMember(ctx, newChannelAccess(ws, req))
+}
+
+// requireReadableNow is requireReadable on a membership read now.
+func requireReadableNow(ctx context.Context, ws pluginapi.Workspace, req pluginapi.ActionRequest) error {
+	c := newChannelAccess(ws, req)
+	c.fresh = true
+	return requireMember(ctx, c)
+}
+
+func requireMember(ctx context.Context, c *channelAccess) error {
+	ws, req := c.ws, c.req
 	if !configured(ws, req.Thread.Channel) {
 		return core.ErrNotCaptured
 	}
@@ -196,7 +213,7 @@ func requireReadable(ctx context.Context, ws pluginapi.Workspace, req pluginapi.
 	if req.VerifiedActor == "" {
 		return confirmReader(req, "let this workflow read this thread, from a conversation you are a member of")
 	}
-	ok, e := newChannelAccess(ws, req).readable(ctx, req.Thread.Channel)
+	ok, e := c.readable(ctx, req.Thread.Channel)
 	switch {
 	case e != nil:
 		return errAccessUnknown
@@ -206,75 +223,136 @@ func requireReadable(ctx context.Context, ws pluginapi.Workspace, req pluginapi.
 	return nil
 }
 
+// stepEntry is the workspace's current configuration, as long as it still
+// runs workflow steps.
+func (a *App) stepEntry(id string) (config.Entry, error) {
+	cur, ok := a.Manager.Entry(id)
+	if !ok {
+		return config.Entry{}, errors.New("this ChatKeeper workspace is not running; check Settings")
+	}
+	if !cur.Workspace.WorkflowSteps {
+		return config.Entry{}, errStepsOff
+	}
+	return cur, nil
+}
+
+var errStepsOff = errors.New("workflow steps were turned off in ChatKeeper while this step was running; it returned nothing")
+
+var errNotOwner = errors.New("only the archive owners set in ChatKeeper can archive")
+
+// archiveOwner admits the confirmed person under the archive trigger.
+func archiveOwner(ws pluginapi.Workspace, req pluginapi.ActionRequest) error {
+	if ws.Trigger.Who == "owner" && !slices.Contains(ws.Trigger.Owners, req.VerifiedActor) {
+		return errNotOwner
+	}
+	return nil
+}
+
+// reauthorize repeats, under the settings and the membership of this moment,
+// every check that admitted a read step. It returns the current
+// configuration. Asking the platform takes time, so the settings are read
+// once more after its answer.
+func (a *App) reauthorize(ctx context.Context, id string, req pluginapi.ActionRequest) (config.Entry, error) {
+	cur, e := a.stepEntry(id)
+	if e != nil {
+		return cur, e
+	}
+	if e := requireReadableNow(ctx, cur.Workspace, req); e != nil {
+		if ctx.Err() != nil {
+			e = ctx.Err()
+		}
+		return cur, e
+	}
+	if cur, e = a.stepEntry(id); e != nil {
+		return cur, e
+	}
+	if !configured(cur.Workspace, req.Thread.Channel) {
+		return cur, core.ErrNotCaptured
+	}
+	return cur, archiveOwner(cur.Workspace, req)
+}
+
 // archiveThread captures the thread now (the step is the trigger) and builds
 // its export from the stored, verified archive. A capture that ChatKeeper
 // itself cut off (a deletion pauses capture) is taken again when capture is
 // back; a thread ChatKeeper deleted meanwhile is exported from its saved
 // copy. Waiting holds no lock: it never delays a deletion.
-func (a *App) archiveThread(ctx context.Context, entry config.Entry, req pluginapi.ActionRequest) (export.Thread, error) {
+//
+// Reading, waiting and building take time in which access can be revoked or
+// steps turned off, so nothing leaves here, on any path, without
+// reauthorize. The returned configuration is the one it was admitted under.
+func (a *App) archiveThread(ctx context.Context, entry config.Entry, req pluginapi.ActionRequest) (export.Thread, config.Entry, error) {
 	id := entry.Workspace.ID
+	none := func(e error) (export.Thread, config.Entry, error) { return export.Thread{}, config.Entry{}, e }
 	if e := validThread(req.Thread); e != nil {
-		return export.Thread{}, e
+		return none(e)
 	}
+	if e := requireReadable(ctx, entry.Workspace, req); e != nil {
+		return none(e)
+	}
+	// requireReadable only admits a confirmed person.
+	if e := archiveOwner(entry.Workspace, req); e != nil {
+		return none(e)
+	}
+	snap, fromCopy, e := a.readThread(ctx, entry, req)
+	if e != nil {
+		return none(e)
+	}
+	t, buildErr := export.Build(ctx, id, snap, entry.Plugin.Content(), a.archiveURL(id, req.Thread), time.Now())
+	if entry, e = a.reauthorize(ctx, id, req); e != nil {
+		return none(e)
+	}
+	if buildErr != nil && fromCopy && ctx.Err() == nil {
+		return none(fmt.Errorf("this thread was already deleted from %s after it was saved; nothing else to do", entry.Plugin.Manifest().Name))
+	}
+	if buildErr != nil {
+		return none(errors.New("ChatKeeper could not read the archived thread"))
+	}
+	return t, entry, nil
+}
+
+// readThread captures the thread, waiting while ChatKeeper itself holds
+// capture back. fromCopy: the snapshot is the saved copy of a thread being
+// deleted. The caller authorizes before and after.
+func (a *App) readThread(ctx context.Context, entry config.Entry, req pluginapi.ActionRequest) (snap *pluginapi.Snapshot, fromCopy bool, err error) {
+	id := entry.Workspace.ID
 	deadline := time.Now().Add(stepPatience)
-	var snap *pluginapi.Snapshot
-	fromCopy := false
-	for snap == nil {
-		// Checked again after every wait: the settings may have changed.
+	for {
 		ws := entry.Workspace
-		if e := requireReadable(ctx, ws, req); e != nil {
-			return export.Thread{}, e
-		}
-		// requireReadable only admits a confirmed person.
-		if ws.Trigger.Who == "owner" && !slices.Contains(ws.Trigger.Owners, req.VerifiedActor) {
-			return export.Thread{}, errors.New("only the archive owners set in ChatKeeper can archive")
-		}
-		got, e := a.Manager.ArchiveNow(ctx, id, req.Thread)
+		snap, e := a.Manager.ArchiveNow(ctx, id, req.Thread)
 		if e == nil {
-			snap = got
-			break
+			return snap, false, nil
 		}
 		if snap = deletedCopy(ctx, ws, req.Thread, true); snap != nil {
-			fromCopy = true
-			break
+			return snap, true, nil
 		}
 		if !errors.Is(e, core.ErrInterrupted) {
-			return export.Thread{}, e
+			return nil, false, e
 		}
 		if !a.waitForCapture(ctx, ws, req.Thread, deadline) {
 			// A long deletion that already started removing this thread is
 			// bound to its saved copy, which is complete.
 			if snap = deletedCopy(ctx, ws, req.Thread, false); snap != nil {
-				fromCopy = true
-				break
+				return snap, true, nil
 			}
 			if e := ctx.Err(); e != nil {
-				return export.Thread{}, e
+				return nil, false, e
 			}
-			return export.Thread{}, errStepWaited
+			return nil, false, errStepWaited
 		}
-		cur, ok := a.Manager.Entry(id)
-		if !ok {
-			return export.Thread{}, errors.New("this ChatKeeper workspace is not running; check Settings")
+		// Do not even read the thread again for someone no longer admitted.
+		if entry, e = a.reauthorize(ctx, id, req); e != nil {
+			return nil, false, e
 		}
-		if !cur.Workspace.WorkflowSteps {
-			return export.Thread{}, errors.New("workflow steps were turned off in ChatKeeper; nothing was done")
-		}
-		entry = cur
 	}
-	t, e := export.Build(ctx, id, snap, entry.Plugin.Content(), a.archiveURL(id, req.Thread), time.Now())
-	if e != nil && fromCopy && ctx.Err() == nil {
-		return export.Thread{}, fmt.Errorf("this thread was already deleted from %s after it was saved; nothing else to do", entry.Plugin.Manifest().Name)
-	}
-	if e != nil {
-		return export.Thread{}, errors.New("ChatKeeper could not read the archived thread")
-	}
-	return t, nil
 }
 
 // stepPatience is how long a step waits for a deletion (or a restart of
-// capture) to end. It stays under actionTimeout and the platform's own limit.
-var stepPatience = 5 * time.Minute
+// capture) to end. Slack documents no deadline for an app's own steps, but
+// the step's token expires 15 minutes after issue
+// (https://docs.slack.dev/authentication/tokens#wfb), up to 10 of which may
+// already have gone by on the confirmation.
+var stepPatience = 45 * time.Second
 
 const stepPoll = 250 * time.Millisecond
 
@@ -418,7 +496,7 @@ func (a *App) saveFileAction(ctx context.Context, entry config.Entry, req plugin
 			sub = sub[:80]
 		}
 	}
-	t, e := a.archiveThread(ctx, entry, req)
+	t, entry, e := a.archiveThread(ctx, entry, req)
 	if e != nil {
 		return pluginapi.ActionResult{}, e
 	}
@@ -534,7 +612,7 @@ func suggestedName(t export.Thread) string {
 }
 
 func (a *App) archiveAction(ctx context.Context, entry config.Entry, req pluginapi.ActionRequest) (pluginapi.ActionResult, error) {
-	t, e := a.archiveThread(ctx, entry, req)
+	t, entry, e := a.archiveThread(ctx, entry, req)
 	if e != nil {
 		return pluginapi.ActionResult{}, e
 	}
@@ -568,7 +646,7 @@ func (a *App) exportAction(ctx context.Context, entry config.Entry, req pluginap
 	if !slices.Contains([]string{pluginapi.FormatAll, pluginapi.FormatJSON, pluginapi.FormatMarkdown, pluginapi.FormatText}, format) {
 		return pluginapi.ActionResult{}, errors.New("format must be all, json, markdown or text")
 	}
-	t, e := a.archiveThread(ctx, entry, req)
+	t, entry, e := a.archiveThread(ctx, entry, req)
 	if e != nil {
 		return pluginapi.ActionResult{}, e
 	}
@@ -633,18 +711,34 @@ func (a *App) deleteAction(ctx context.Context, entry config.Entry, req pluginap
 	// The settings may have been reloaded while the person confirmed:
 	// deleteArchivedThread revalidates every deletion setting against entry
 	// right before deleting.
-	outputs, e := a.deleteArchivedThread(ctx, entry, k, "Workflow step", nil)
+	//
+	// Waiting and checking take time: membership, then every setting, is
+	// checked again right before anything is deleted or an answer given.
+	again := func() error {
+		if e := requireReadableNow(ctx, ws, req); e != nil {
+			return e
+		}
+		return a.revalidateDeletion(ws)
+	}
+	guarded := false
+	guard := func(*pluginapi.Snapshot) error {
+		guarded = true
+		return again()
+	}
+	outputs, e := a.deleteArchivedThread(ctx, entry, k, "Workflow step", guard)
 	// Another deletion is running: wait for it, then pass every gate anew.
 	// If it deleted this thread, that reports it as already cleaned.
 	for deadline := time.Now().Add(stepPatience); errors.Is(e, errCleanupBusy) && a.stepPause(ctx, deadline); {
-		if cur, ok := a.Manager.Entry(ws.ID); !ok || !cur.Workspace.WorkflowSteps {
-			e = errWorkflowChanged
+		if e = a.revalidateDeletion(ws); e != nil {
 			break
 		}
-		if e := requireReadable(ctx, ws, req); e != nil {
-			return pluginapi.ActionResult{}, e
+		outputs, e = a.deleteArchivedThread(ctx, entry, k, "Workflow step", guard)
+	}
+	if !guarded {
+		// Nothing was deleted: the answer itself needs the same checks.
+		if changed := again(); changed != nil {
+			e = changed
 		}
-		outputs, e = a.deleteArchivedThread(ctx, entry, k, "Workflow step", nil)
 	}
 	if errors.Is(e, errWorkflowChanged) {
 		return pluginapi.ActionResult{}, errors.New("the workflow settings changed; nothing deleted, run the workflow again")

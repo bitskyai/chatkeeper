@@ -689,6 +689,14 @@ func (a *stepAccess) Member(ctx context.Context, user, channel string) (bool, er
 		return v.v[user], nil
 	}
 	a.mu.Unlock()
+	return a.MemberNow(ctx, user, channel)
+}
+
+// MemberNow is Member without the cache; its answer refreshes the cache.
+func (a *stepAccess) MemberNow(ctx context.Context, user, channel string) (bool, error) {
+	if !id(user, "user") || !id(channel, "channel") {
+		return false, nil
+	}
 	c, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
 	members, cursor := map[string]bool{}, ""
