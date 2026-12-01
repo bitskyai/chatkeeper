@@ -78,8 +78,25 @@ func (h actionHost) Dispatch(req pluginapi.ActionRequest, complete pluginapi.Act
 		slog.Info("workflow step result", "workspace", h.id, "action", req.Action, "channel", req.Thread.Channel, "root", req.Thread.RootTS, "status", status, "error", errText(err))
 		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 		defer cancel()
-		complete(ctx, result, err)
+		complete(ctx, result, plainStepError(err))
 	}()
+}
+
+// plainStepError keeps a step that ChatKeeper itself cut off (it is closing,
+// or the step ran out of time) from showing a Go error in the platform.
+func plainStepError(e error) error {
+	if e == nil {
+		return nil
+	}
+	if _, ok := pluginapi.NeedsConfirmation(e); ok {
+		return e
+	}
+	if m := e.Error(); errors.Is(e, context.Canceled) || strings.Contains(m, context.Canceled.Error()) {
+		return errors.New("ChatKeeper stopped before this step finished; run the workflow again")
+	} else if errors.Is(e, context.DeadlineExceeded) || strings.Contains(m, context.DeadlineExceeded.Error()) {
+		return errors.New("this step took too long; run the workflow again")
+	}
+	return e
 }
 
 func errText(e error) string {
@@ -190,28 +207,137 @@ func requireReadable(ctx context.Context, ws pluginapi.Workspace, req pluginapi.
 }
 
 // archiveThread captures the thread now (the step is the trigger) and builds
-// its export from the stored, verified archive.
+// its export from the stored, verified archive. A capture that ChatKeeper
+// itself cut off (a deletion pauses capture) is taken again when capture is
+// back; a thread ChatKeeper deleted meanwhile is exported from its saved
+// copy. Waiting holds no lock: it never delays a deletion.
 func (a *App) archiveThread(ctx context.Context, entry config.Entry, req pluginapi.ActionRequest) (export.Thread, error) {
-	ws := entry.Workspace
+	id := entry.Workspace.ID
 	if e := validThread(req.Thread); e != nil {
 		return export.Thread{}, e
 	}
-	if e := requireReadable(ctx, ws, req); e != nil {
-		return export.Thread{}, e
+	deadline := time.Now().Add(stepPatience)
+	var snap *pluginapi.Snapshot
+	fromCopy := false
+	for snap == nil {
+		// Checked again after every wait: the settings may have changed.
+		ws := entry.Workspace
+		if e := requireReadable(ctx, ws, req); e != nil {
+			return export.Thread{}, e
+		}
+		// requireReadable only admits a confirmed person.
+		if ws.Trigger.Who == "owner" && !slices.Contains(ws.Trigger.Owners, req.VerifiedActor) {
+			return export.Thread{}, errors.New("only the archive owners set in ChatKeeper can archive")
+		}
+		got, e := a.Manager.ArchiveNow(ctx, id, req.Thread)
+		if e == nil {
+			snap = got
+			break
+		}
+		if snap = deletedCopy(ctx, ws, req.Thread, true); snap != nil {
+			fromCopy = true
+			break
+		}
+		if !errors.Is(e, core.ErrInterrupted) {
+			return export.Thread{}, e
+		}
+		if !a.waitForCapture(ctx, ws, req.Thread, deadline) {
+			// A long deletion that already started removing this thread is
+			// bound to its saved copy, which is complete.
+			if snap = deletedCopy(ctx, ws, req.Thread, false); snap != nil {
+				fromCopy = true
+				break
+			}
+			if e := ctx.Err(); e != nil {
+				return export.Thread{}, e
+			}
+			return export.Thread{}, errStepWaited
+		}
+		cur, ok := a.Manager.Entry(id)
+		if !ok {
+			return export.Thread{}, errors.New("this ChatKeeper workspace is not running; check Settings")
+		}
+		if !cur.Workspace.WorkflowSteps {
+			return export.Thread{}, errors.New("workflow steps were turned off in ChatKeeper; nothing was done")
+		}
+		entry = cur
 	}
-	// requireReadable only admits a confirmed person.
-	if ws.Trigger.Who == "owner" && !slices.Contains(ws.Trigger.Owners, req.VerifiedActor) {
-		return export.Thread{}, errors.New("only the archive owners set in ChatKeeper can archive")
+	t, e := export.Build(ctx, id, snap, entry.Plugin.Content(), a.archiveURL(id, req.Thread), time.Now())
+	if e != nil && fromCopy && ctx.Err() == nil {
+		return export.Thread{}, fmt.Errorf("this thread was already deleted from %s after it was saved; nothing else to do", entry.Plugin.Manifest().Name)
 	}
-	snap, e := a.Manager.ArchiveNow(ctx, ws.ID, req.Thread)
-	if e != nil {
-		return export.Thread{}, e
-	}
-	t, e := export.Build(ctx, ws.ID, snap, entry.Plugin.Content(), a.archiveURL(ws.ID, req.Thread), time.Now())
 	if e != nil {
 		return export.Thread{}, errors.New("ChatKeeper could not read the archived thread")
 	}
 	return t, nil
+}
+
+// stepPatience is how long a step waits for a deletion (or a restart of
+// capture) to end. It stays under actionTimeout and the platform's own limit.
+var stepPatience = 5 * time.Minute
+
+const stepPoll = 250 * time.Millisecond
+
+var errStepWaited = errors.New("ChatKeeper was busy deleting other threads; run the workflow again in a few minutes")
+
+// waitForCapture waits until capture of ws runs again or k is wholly deleted.
+// False: neither happened before the deadline or the end of ctx.
+func (a *App) waitForCapture(ctx context.Context, ws pluginapi.Workspace, k pluginapi.Key, deadline time.Time) bool {
+	for a.stepPause(ctx, deadline) {
+		if deletedCopy(ctx, ws, k, true) != nil {
+			return true
+		}
+		if a.Manager.IsSuspended(ws.ID) {
+			continue
+		}
+		running, found := false, false
+		for _, r := range a.Manager.List() {
+			if r.Entry.Workspace.ID == ws.ID {
+				found = true
+				// Anything but a start under way is for ArchiveNow to report.
+				state := r.Runtime.Health().State
+				running = r.Paused || state != "" && state != "starting" && state != "stopped"
+			}
+		}
+		if running || !found {
+			return true
+		}
+	}
+	return false
+}
+
+// stepPause waits one poll interval; false at the deadline or ctx's end.
+func (a *App) stepPause(ctx context.Context, deadline time.Time) bool {
+	if !time.Now().Before(deadline) {
+		return false
+	}
+	t := time.NewTimer(stepPoll)
+	defer t.Stop()
+	select {
+	case <-ctx.Done():
+		return false
+	case <-t.C:
+		return true
+	}
+}
+
+// deletedCopy is the saved copy of a thread ChatKeeper deleted from the
+// source: every message of it, or (whole false) at least one. Nil otherwise.
+func deletedCopy(ctx context.Context, ws pluginapi.Workspace, k pluginapi.Key, whole bool) *pluginapi.Snapshot {
+	snap, e := readSnapshot(ctx, ws, k)
+	if e != nil || snap == nil || len(snap.Messages) == 0 {
+		return nil
+	}
+	n := 0
+	for _, m := range snap.Messages {
+		if ts, _ := m["ts"].(string); snap.SourceDeletedAt[ts] != "" {
+			n++
+		}
+	}
+	if n == 0 || whole && n < len(snap.Messages) {
+		return nil
+	}
+	return snap
 }
 
 // exportDir is the workspace's export folder.
@@ -508,6 +634,18 @@ func (a *App) deleteAction(ctx context.Context, entry config.Entry, req pluginap
 	// deleteArchivedThread revalidates every deletion setting against entry
 	// right before deleting.
 	outputs, e := a.deleteArchivedThread(ctx, entry, k, "Workflow step", nil)
+	// Another deletion is running: wait for it, then pass every gate anew.
+	// If it deleted this thread, that reports it as already cleaned.
+	for deadline := time.Now().Add(stepPatience); errors.Is(e, errCleanupBusy) && a.stepPause(ctx, deadline); {
+		if cur, ok := a.Manager.Entry(ws.ID); !ok || !cur.Workspace.WorkflowSteps {
+			e = errWorkflowChanged
+			break
+		}
+		if e := requireReadable(ctx, ws, req); e != nil {
+			return pluginapi.ActionResult{}, e
+		}
+		outputs, e = a.deleteArchivedThread(ctx, entry, k, "Workflow step", nil)
+	}
 	if errors.Is(e, errWorkflowChanged) {
 		return pluginapi.ActionResult{}, errors.New("the workflow settings changed; nothing deleted, run the workflow again")
 	}
@@ -519,6 +657,8 @@ func (a *App) deleteAction(ctx context.Context, entry config.Entry, req pluginap
 	}
 	return pluginapi.ActionResult{Outputs: outputs}, nil
 }
+
+var errCleanupBusy = errors.New("another cleanup is running; run the workflow again when it finishes")
 
 // deleteArchivedThread deletes one archived thread from the source through
 // every cleanup gate: cleanup enabled, one cleanup at a time, capture
@@ -541,7 +681,7 @@ func (a *App) deleteArchivedThread(ctx context.Context, entry config.Entry, k pl
 		return nil, errors.New("cannot start cleanup")
 	}
 	if runID == 0 {
-		return nil, errors.New("another cleanup is running; run the workflow again when it finishes")
+		return nil, errCleanupBusy
 	}
 	report := cleanup.Report{Workspace: ws.ID, Reason: label + ": cannot suspend capture"}
 	defer func() {

@@ -345,9 +345,10 @@ func (s *Session) functionExecuted(ctx context.Context, raw pluginapi.Message) {
 		stepFailures.Store(run, stepFailure{at: time.Now()})
 		if root == "" {
 			var e error
-			// A deleted message has no thread to read; delete only acts on an
-			// archived root under this key, so it may proceed unresolved.
-			if root, e = s.threadRoot(ctx, channel, ts); e != nil && req.Action == pluginapi.ActionDeleteThread {
+			// A deleted message has no thread to read. A saved thread is kept
+			// under its root, so the steps may proceed unresolved: they act
+			// only on a root, never on a reply taken for one.
+			if root, e = s.threadRoot(ctx, channel, ts); e != nil && (req.Action == pluginapi.ActionDeleteThread || messageGone(e)) {
 				root = ts
 			} else if e != nil {
 				fail("ChatKeeper could not read that message. Invite the app to the channel with /invite @ChatKeeper.")
@@ -364,6 +365,16 @@ func (s *Session) functionExecuted(ctx context.Context, raw pluginapi.Message) {
 		meta.workflow = ev.WorkflowRun
 	}
 	s.actions.Dispatch(req, s.confirming(req, meta, complete))
+}
+
+// messageGone reports that Slack no longer has the message, as opposed to
+// not letting the app read it.
+func messageGone(e error) bool {
+	var api apiError
+	if errors.As(e, &api) {
+		return api.code == "thread_not_found" || api.code == "message_not_found"
+	}
+	return errors.Is(e, pluginapi.ErrInvalid)
 }
 
 // stepCompleter reports a step result with the execution's function-scoped
