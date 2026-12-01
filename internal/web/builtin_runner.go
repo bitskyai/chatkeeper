@@ -336,6 +336,26 @@ func fail(s *stepState, e error, now time.Time) {
 	s.Due = now.Add(builtinBackoff[s.Attempts-1]).Unix()
 }
 
+// dueUnix is the first whole second not before t. Due times are stored in
+// whole seconds: rounding one down would end the undo window up to a second
+// early.
+func dueUnix(t time.Time) int64 {
+	u := t.Unix()
+	if t.Nanosecond() > 0 {
+		u++
+	}
+	return u
+}
+
+// ceilSeconds is d in whole seconds, never less than d.
+func ceilSeconds(d time.Duration) int64 {
+	n := int64(d / time.Second)
+	if d%time.Second > 0 {
+		n++
+	}
+	return n
+}
+
 // ready reports whether a pending or failed step may run now.
 func ready(s *stepState, now time.Time) bool {
 	switch s.Status {
@@ -617,7 +637,7 @@ func (a *App) deleteStep(ctx context.Context, entry config.Entry, k pluginapi.Ke
 			s.Status, s.Due, s.Error = statusHeld, 0, heldReason
 			return
 		}
-		s.Status, s.Due, s.Error = statusScheduled, now.Add(ws.Workflow.Delete.Undo).Unix(), ""
+		s.Status, s.Due, s.Error = statusScheduled, dueUnix(now.Add(ws.Workflow.Delete.Undo)), ""
 		if ws.Workflow.Delete.Undo > 0 {
 			a.setMarker(ctx, entry, k, s, true)
 			return
@@ -697,7 +717,7 @@ func (a *App) deleteStep(ctx context.Context, entry config.Entry, k pluginapi.Ke
 		// new epoch has by then carried it, or kept it with the reason).
 		s.Status, s.Error = statusScheduled, ""
 		if cur, ok := a.Manager.Entry(ws.ID); ok {
-			s.Due += int64((cur.Workspace.Workflow.Delete.Undo - ws.Workflow.Delete.Undo) / time.Second)
+			s.Due += ceilSeconds(cur.Workspace.Workflow.Delete.Undo - ws.Workflow.Delete.Undo)
 			if s.Due > now.Unix() && cur.Workspace.Workflow.Delete.Undo > 0 {
 				a.setMarker(ctx, cur, k, s, true)
 			}
