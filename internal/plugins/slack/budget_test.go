@@ -254,6 +254,62 @@ func TestBudgetRoutineCheckLeavesAReserve(t *testing.T) {
 	})
 }
 
+// The check that is waited for (the first after a start, the one after a
+// change to the workflow) keeps no pace but leaves the same fifth: it took
+// all 25 reads, and a thread marked in the minute after ChatKeeper started
+// was refused and not saved until the next minute.
+func TestBudgetWaitedForCheckLeavesAReserve(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		g := newBudgetGate(realBudgetClock{})
+		first := pluginapi.WithSweep(pluginapi.WithRoutine(context.Background(), false), true)
+		asked := pluginapi.WithSweep(first, false)
+		if priorityOf(first) != prioCapture || !pluginapi.Sweep(first) || pluginapi.Sweep(asked) || pluginapi.Sweep(context.Background()) {
+			t.Fatal("the first check is a check of every channel, and not background work")
+		}
+		if !pluginapi.Sweep(pluginapi.WithRoutine(context.Background(), true)) {
+			t.Fatal("the routine check is a check of every channel")
+		}
+		start := time.Now()
+		for _, method := range []string{"conversations.replies", "reactions.get"} {
+			// Its share goes at once: nothing is paced.
+			for range 20 {
+				if err := g.Wait(first, method, priorityOf(first)); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if time.Since(start) != 0 {
+				t.Fatal("the check that is waited for was paced:", time.Since(start))
+			}
+			step, cancel := context.WithTimeout(first, 30*time.Second)
+			if err := g.Wait(step, method, priorityOf(step)); !errors.Is(err, errRateLimited) {
+				t.Fatal("the check took the reserve:", err)
+			}
+			cancel()
+			// A new reaction, read inside the check and after it.
+			for _, ctx := range []context.Context{asked, context.Background()} {
+				for range 2 {
+					if err := g.Wait(ctx, method, priorityOf(ctx)); err != nil {
+						t.Fatal(err)
+					}
+				}
+			}
+			if time.Since(start) != 0 {
+				t.Fatal("a thread's read waited:", time.Since(start))
+			}
+		}
+		// A minute later its share is there again.
+		time.Sleep(time.Minute)
+		for range 20 {
+			if err := g.Wait(first, "reactions.get", priorityOf(first)); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if time.Since(start) != time.Minute {
+			t.Fatal("the next minute's share waited:", time.Since(start)-time.Minute)
+		}
+	})
+}
+
 // The setup screens and a workspace's start read lists and identities a few
 // times in a row; those are not the routine check's reads and keep no pace.
 func TestBudgetDoesNotPaceListsAndIdentity(t *testing.T) {

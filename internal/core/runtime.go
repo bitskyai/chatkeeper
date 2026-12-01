@@ -1016,7 +1016,9 @@ func (r *Runtime) runOnce(ctx context.Context) error {
 			// A check started by the timer, or by the plugin after a lost
 			// connection, is routine: the plugin may pace it. The first of
 			// a session and a repair are not.
-			_, e = r.Backfill(pluginapi.WithRoutine(child, !r.promptSweep.Swap(false)), s)
+			// Either kind reads every marked thread again and leaves the
+			// plugin's reserve to the work about one thread.
+			_, e = r.Backfill(pluginapi.WithSweep(pluginapi.WithRoutine(child, !r.promptSweep.Swap(false)), true), s)
 		} else {
 			key := pluginapi.Key{Channel: event.Channel, RootTS: event.RootTS}
 			if !r.active[key.Channel] || event.Kind != "reaction" && !r.marked[key] {

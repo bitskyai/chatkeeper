@@ -15,6 +15,9 @@ type budgetRequest struct {
 	// routine: the call belongs to the check of every channel the host
 	// started on its timer (pluginapi.WithRoutine).
 	routine bool
+	// sweep: the call belongs to a check of every channel, routine or
+	// waited for (pluginapi.WithSweep).
+	sweep bool
 }
 
 func (r *budgetRequest) priority() priority {
@@ -132,6 +135,7 @@ func (g *budgetGate) Wait(ctx context.Context, method string, p priority) error 
 	m := g.method(method)
 	r := &budgetRequest{p: p}
 	r.routine = pluginapi.Routine(ctx)
+	r.sweep = pluginapi.Sweep(ctx)
 	if fp, ok := ctx.Value(flightPriorityKey{}).(*flightPriority); ok {
 		r.flight = fp
 		fp.mu.Lock()
@@ -191,10 +195,20 @@ func (g *budgetGate) Wait(ctx context.Context, method string, p priority) error 
 		} else if len(m.sent) >= allowance {
 			next = maxTime(next, m.sent[0].Add(g.window))
 		}
-		// The routine check of every channel reads every marked thread
-		// again, so it is what uses an allowance up. It keeps a fifth of it
-		// back for the work somebody waits for (a new reaction, a deletion
-		// that is due), and it is spread over the minute: a few reads go
+		// A check of every channel reads every marked thread again, so it
+		// is what uses an allowance up. It keeps a fifth of it back for the
+		// work about one thread that somebody waits for (a new reaction, a
+		// deletion that is due). That holds for the check that is waited
+		// for too (the first of a session, the one after a change to the
+		// workflow): it took all of the allowance, and a thread marked in
+		// the minute after ChatKeeper started was not saved until the next.
+		if r.sweep && paced(method) {
+			share := routineShare(allowance)
+			if n := len(m.sent); n >= share {
+				next = maxTime(next, m.sent[n-share].Add(g.window))
+			}
+		}
+		// The routine check is also spread over the minute: a few reads go
 		// together, then one at a time at an even pace. A whole minute's
 		// allowance at once made the next read wait up to a minute: longer
 		// than a capture step may take, so capture was restarted instead of
@@ -202,9 +216,6 @@ func (g *budgetGate) Wait(ctx context.Context, method string, p priority) error 
 		routine := r.routine && paced(method)
 		if routine {
 			share := routineShare(allowance)
-			if n := len(m.sent); n >= share {
-				next = maxTime(next, m.sent[n-share].Add(g.window))
-			}
 			together := max(1, share*2/5)
 			pace := g.window / time.Duration(max(1, share-together))
 			if m.earned.IsZero() {
@@ -279,12 +290,14 @@ func (g *budgetGate) Observe(method string, retryAfter time.Duration) {
 }
 
 // paced names the reads capture makes for every thread on every check of
-// all channels, the calls that use an allowance up. The routine check
-// (pluginapi.WithRoutine) leaves a fifth of the allowance alone (5 of 25)
-// and keeps a pace: two fifths of its share may go together (8 of 20), the
-// rest one at a time (every 5 seconds). What somebody waits for (a new
-// reaction, a deletion that is due, the first check after a change to the
-// workflow) is sent as it comes, up to the allowance.
+// all channels, the calls that use an allowance up. Every such check
+// (pluginapi.WithSweep) leaves a fifth of the allowance alone (5 of 25).
+// The routine one (pluginapi.WithRoutine) also keeps a pace: two fifths of
+// its share may go together (8 of 20), the rest one at a time (every 5
+// seconds); the check that is waited for (the first of a session, the one
+// after a change to the workflow) sends its share as it comes. The work
+// about one thread that somebody waits for (a new reaction, a deletion that
+// is due) is sent as it comes, up to the allowance.
 func paced(method string) bool {
 	switch method {
 	case "conversations.history", "conversations.replies", "reactions.get", "chat.getPermalink":

@@ -77,7 +77,7 @@ func (r *Runtime) archiveNow(ctx context.Context, s pluginapi.Session, req archi
 // waited for the whole check, which a busy workspace or a paced plugin makes
 // long. None of it is routine, whatever the check is.
 func (r *Runtime) serveArchives(ctx context.Context, s pluginapi.Session) error {
-	asked := pluginapi.WithRoutine(ctx, false)
+	asked := pluginapi.WithSweep(pluginapi.WithRoutine(ctx, false), false)
 	for {
 		select {
 		case req := <-r.archives:

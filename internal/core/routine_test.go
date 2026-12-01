@@ -48,7 +48,7 @@ func TestTimerChecksAreRoutineAndTheFirstIsNot(t *testing.T) {
 // is not routine: it does not wait for the whole check.
 func TestArchiveNowIsServedInsideACheck(t *testing.T) {
 	var mu sync.Mutex
-	var calls []bool
+	var calls, sweeps []bool
 	asked := false
 	s := &fixtureSession{mode: "poll", roots: 3}
 	s.remove.Store(true)
@@ -60,6 +60,7 @@ func TestArchiveNowIsServedInsideACheck(t *testing.T) {
 			routine := pluginapi.Routine(ctx)
 			mu.Lock()
 			calls = append(calls, routine)
+			sweeps = append(sweeps, pluginapi.Sweep(ctx))
 			first := routine && !asked
 			asked = asked || first
 			mu.Unlock()
@@ -97,9 +98,15 @@ func TestArchiveNowIsServedInsideACheck(t *testing.T) {
 	if len(calls) != len(want) {
 		t.Fatalf("reads: %v", calls)
 	}
+	// Every read of a check, routine or not, is marked as one; the thread
+	// asked for is not, so a plugin's reserve is there for it.
+	part := []bool{true, true, true, true, false, true, true}
 	for i := range want {
 		if calls[i] != want[i] {
 			t.Fatalf("read %d routine=%v: %v", i, calls[i], calls)
+		}
+		if sweeps[i] != part[i] {
+			t.Fatalf("read %d part of a check=%v: %v", i, sweeps[i], sweeps)
 		}
 	}
 }
