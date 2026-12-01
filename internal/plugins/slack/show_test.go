@@ -25,8 +25,25 @@ func plain(spans []Span) string {
 	return b.String()
 }
 
-// Show starts from exactly the text Text shows, so every captured message
-// keeps the exact-once rule of the thread file (#71, #77, #79) on the page.
+// squeezed is what a reader sees without its spacing, which is all that may
+// differ between a text and the blocks parsed from it (a tab, a line break
+// at a code fence). A person is shown by the name the text holds beside the
+// mention when the saved thread does not know them; that name is set aside.
+func squeezed(spans []Span) string {
+	var words []Span
+	for _, s := range spans {
+		if s.Kind == "mention" {
+			s.Text = "@"
+		}
+		words = append(words, s)
+	}
+	return strings.Join(strings.Fields(strings.NewReplacer("[", " ", "]", " ").Replace(plain(words))), "")
+}
+
+// Show starts from the text Text shows, so every captured message keeps the
+// exact-once rule of the thread file (#71, #77, #79) on the page. Where the
+// message text is what the platform writes for the blocks, Show reads the
+// text (see shown) and Text the blocks: the same words, once.
 func TestShowUsesTheTextShownOnce(t *testing.T) {
 	users := map[string]pluginapi.Message{}
 	for _, c := range capturedMessages(t) {
@@ -44,8 +61,11 @@ func TestShowUsesTheTextShownOnce(t *testing.T) {
 		if e != nil {
 			t.Fatal(c.Case, e)
 		}
-		if want := formatted(said(m), users); !reflect.DeepEqual(v.Spans, want) {
-			t.Fatalf("%s: Show does not render said(m)", c.Case)
+		if want := formatted(shown(m), users); !reflect.DeepEqual(v.Spans, want) {
+			t.Fatalf("%s: Show does not render shown(m)", c.Case)
+		}
+		if got, want := squeezed(v.Spans), squeezed(formatted(said(m), users)); got != want {
+			t.Errorf("%s: Show reads %q, Text reads %q", c.Case, got, want)
 		}
 		for _, s := range v.Spans {
 			if s.Kind == "link" && !strings.HasPrefix(s.URL, "http") && !strings.HasPrefix(s.URL, "mailto:") {

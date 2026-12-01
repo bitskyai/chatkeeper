@@ -38,6 +38,28 @@ type Message struct {
 	SourceDeletedAt string     `json:"source_deleted_at,omitempty"`
 	// OmittedReactions counts reactions left out to fit a size limit.
 	OmittedReactions int `json:"omitted_reactions,omitempty"`
+	// Markdown and Plain are the text as the Markdown and plain text
+	// renderings write it, when the platform provides them (see
+	// pluginapi.DocumentText); empty means Text is used. The JSON document
+	// keeps Text alone.
+	Markdown string `json:"-"`
+	Plain    string `json:"-"`
+}
+
+// markdown is the message's text in a Markdown document.
+func (m Message) markdown() string {
+	if m.Markdown != "" {
+		return m.Markdown
+	}
+	return m.Text
+}
+
+// plain is the message's text in a plain text document.
+func (m Message) plain() string {
+	if m.Plain != "" {
+		return m.Plain
+	}
+	return m.Text
 }
 
 // Person is a participant: everyone who wrote a message, in order of first message.
@@ -80,6 +102,17 @@ type Thread struct {
 	OmittedParticipants int `json:"omitted_participants,omitempty"`
 	OmittedFiles        int `json:"omitted_files,omitempty"`
 	OmittedGaps         int `json:"omitted_gaps,omitempty"`
+	// PlainTitle is the title in plain words, for the Markdown and plain
+	// text renderings; empty means Title is used.
+	PlainTitle string `json:"-"`
+}
+
+// heading is the title the Markdown and plain text renderings show.
+func (t Thread) heading() string {
+	if t.PlainTitle != "" {
+		return t.PlainTitle
+	}
+	return t.Title
 }
 
 // Build reads a verified snapshot through the platform's content hooks.
@@ -88,6 +121,7 @@ func Build(ctx context.Context, workspace string, snap *pluginapi.Snapshot, cont
 	t := Thread{Schema: Schema, Platform: m.Platform, Workspace: workspace, TeamID: m.TeamID, Channel: m.Channel, RootTS: m.RootTS, Permalink: m.Permalink, ArchiveLink: archiveLink, ExportedAt: now.UTC().Format(time.RFC3339), Participants: []Person{}, Messages: []Message{}, Files: []File{}}
 	seen := map[string]bool{}
 	renderer, _ := content.(pluginapi.ReactionRenderer)
+	document, _ := content.(pluginapi.DocumentText)
 	for i, raw := range snap.Messages {
 		text, e := content.Text(ctx, raw, snap.Users)
 		if e != nil {
@@ -106,6 +140,12 @@ func Build(ctx context.Context, workspace string, snap *pluginapi.Snapshot, cont
 		ts, _ := raw["ts"].(string)
 		deleted, _ := raw["source_deleted_at"].(string)
 		msg := Message{TS: ts, Time: tsTime(ts), Root: i == 0, AuthorID: uid, Author: author, Text: text, Reactions: []Reaction{}, SourceDeletedAt: deleted}
+		if document != nil {
+			// A rendering that fails leaves the text as the platform wrote it.
+			if md, plain, e := document.DocumentText(ctx, raw, snap.Users); e == nil {
+				msg.Markdown, msg.Plain = md, plain
+			}
+		}
 		if renderer != nil {
 			if views, e := renderer.Reactions(ctx, raw); e == nil {
 				for _, v := range views {
@@ -123,7 +163,9 @@ func Build(ctx context.Context, workspace string, snap *pluginapi.Snapshot, cont
 			t.Participants = append(t.Participants, Person{ID: uid, Name: author})
 		}
 		if t.Title == "" {
-			t.Title = Title(text)
+			if t.Title = Title(text); t.Title != "" && msg.Plain != "" {
+				t.PlainTitle = Title(msg.Plain)
+			}
 		}
 	}
 	t.MessageCount = len(t.Messages)
@@ -196,10 +238,11 @@ func reactionLine(rs []Reaction) string {
 	return strings.Join(parts, "  ")
 }
 
-// Markdown renders a readable document; message text is kept as written.
+// Markdown renders a readable document. Message text is written as Markdown
+// when the platform provides it and kept as the platform wrote it otherwise.
 func (t Thread) Markdown() string {
 	var b strings.Builder
-	title := t.Title
+	title := t.heading()
 	if title == "" {
 		title = "Thread " + t.RootTS
 	}
@@ -216,7 +259,7 @@ func (t Thread) Markdown() string {
 	}
 	fmt.Fprintf(&b, "- Exported: %s\n", t.ExportedAt)
 	for _, m := range t.Messages {
-		fmt.Fprintf(&b, "\n### %s\n\n%s\n", m.heading(), m.Text)
+		fmt.Fprintf(&b, "\n### %s\n\n%s\n", m.heading(), m.markdown())
 		if len(m.Reactions) > 0 {
 			fmt.Fprintf(&b, "\n%s\n", reactionLine(m.Reactions))
 		}
@@ -240,8 +283,8 @@ func (t Thread) Markdown() string {
 // Text renders plain text with one block per message.
 func (t Thread) Text() string {
 	var b strings.Builder
-	if t.Title != "" {
-		fmt.Fprintf(&b, "%s\n", t.Title)
+	if title := t.heading(); title != "" {
+		fmt.Fprintf(&b, "%s\n", title)
 	}
 	fmt.Fprintf(&b, "%d messages", t.MessageCount)
 	if t.Permalink != "" {
@@ -249,7 +292,7 @@ func (t Thread) Text() string {
 	}
 	b.WriteString("\n")
 	for _, m := range t.Messages {
-		fmt.Fprintf(&b, "\n[%s]\n%s\n", m.heading(), m.Text)
+		fmt.Fprintf(&b, "\n[%s]\n%s\n", m.heading(), m.plain())
 		if len(m.Reactions) > 0 {
 			fmt.Fprintf(&b, "%s\n", reactionLine(m.Reactions))
 		}
@@ -330,9 +373,12 @@ func Fit(t Thread, limit int, render func(Thread) string) (out string, truncated
 		d.Messages = append([]Message{}, c.Messages...)
 		for i := range d.Messages {
 			d.Messages[i].Text = shorten(c.Messages[i].Text, budget)
+			d.Messages[i].Markdown = closeFence(shorten(c.Messages[i].Markdown, budget))
+			d.Messages[i].Plain = shorten(c.Messages[i].Plain, budget)
 			d.Messages[i].Author = shorten(c.Messages[i].Author, budget)
 		}
 		d.Title, d.Permalink = shorten(c.Title, budget), shorten(c.Permalink, budget)
+		d.PlainTitle = shorten(c.PlainTitle, budget)
 		if s := render(d); len(s) <= limit {
 			return s, true
 		}
@@ -342,8 +388,9 @@ func Fit(t Thread, limit int, render func(Thread) string) (out string, truncated
 	d.Messages = append([]Message{}, c.Messages...)
 	for i := range d.Messages {
 		d.Messages[i].Text, d.Messages[i].Author = "", ""
+		d.Messages[i].Markdown, d.Messages[i].Plain = "", ""
 	}
-	d.Title, d.Permalink, d.ArchiveLink = "", "", shorten(c.ArchiveLink, 200)
+	d.Title, d.PlainTitle, d.Permalink, d.ArchiveLink = "", "", "", shorten(c.ArchiveLink, 200)
 	if s := render(d); len(s) <= limit {
 		return s, true
 	} else if !isJSON {
@@ -400,6 +447,25 @@ func cut(t Thread, keep, total int) Thread {
 	c.Truncated = true
 	c.OmittedMessages = total - keep
 	return c
+}
+
+// closeFence closes a code fence that shortening left open, so the rest of a
+// Markdown document is not read as code.
+func closeFence(s string) string {
+	fence := ""
+	for _, line := range strings.Split(s, "\n") {
+		ticks := len(line) - len(strings.TrimLeft(line, "`"))
+		switch {
+		case fence == "" && ticks >= 3:
+			fence = line[:ticks]
+		case fence != "" && ticks >= len(fence) && strings.TrimSpace(line[ticks:]) == "":
+			fence = ""
+		}
+	}
+	if fence != "" {
+		return s + "\n" + fence
+	}
+	return s
 }
 
 // shorten cuts s to at most n bytes on a rune boundary, marking the cut.
