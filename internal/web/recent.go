@@ -29,6 +29,11 @@ type recentRow struct {
 	ChannelID, Root string
 	// Pending: the delete has not happened yet and can still be kept.
 	Pending bool
+	// CanDeleteNow: the delete is in its undo window or paused by the
+	// brake, so it can also be done at once.
+	CanDeleteNow bool
+	// DeleteOff: the thread stayed in the platform because nothing deletes.
+	DeleteOff bool
 	// Retry: the delete failed for good and can be tried again.
 	Retry bool
 	// Deleted: the thread is gone from the platform; only the saved copy remains.
@@ -141,10 +146,14 @@ func (a *App) recentRows(ctx context.Context, running *app.Running, limit int) [
 			if d := it.steps[stepDelete]; d != nil {
 				row.Chips = append(row.Chips, deleteChip(platform, d, now))
 				row.Pending = d.Status == statusScheduled || d.Status == statusHeld || d.Status == statusFailed && !d.Final
+				row.CanDeleteNow = d.Status == statusScheduled || d.Status == statusHeld
 				row.Retry = d.Status == statusFailed && d.Final
 				row.Deleted = d.Status == statusDone
 			} else if deleteOn(ws) && it.sched == nil {
 				row.Chips = append(row.Chips, recentChip{Text: "Deleting soon ⏳", State: "wait"})
+			} else if deleteIsOff(ws, it) {
+				row.DeleteOff = true
+				row.Chips = append(row.Chips, recentChip{Text: deleteOffText(platform), State: "kept", Tip: "Nothing is deleted while the Delete step is off"})
 			}
 		}
 		// The batch schedule's result, unless the Delete step already
@@ -156,7 +165,7 @@ func (a *App) recentRows(ctx context.Context, running *app.Running, limit int) [
 					if gone {
 						// Deleted after the step gave up or kept it.
 						row.Chips[len(row.Chips)-1] = c
-						row.Pending, row.Retry = false, false
+						row.Pending, row.CanDeleteNow, row.Retry = false, false, false
 					}
 				} else {
 					row.Chips = append(row.Chips, c)
@@ -168,6 +177,18 @@ func (a *App) recentRows(ctx context.Context, running *app.Running, limit int) [
 	}
 	return out
 }
+
+// deleteIsOff reports whether a saved thread stayed in the platform simply
+// because nothing deletes: the built-in workflow with its Delete step off,
+// no delete schedule, and no delete ever decided for this thread. Once
+// Delete is turned on the thread gets a delete step state (kept, with its
+// own reason), so this is read from the settings and never stored.
+func deleteIsOff(ws pluginapi.Workspace, it *recentItem) bool {
+	return ws.Builtin() && !deleteOn(ws) && !scheduleOn(ws) && it.steps[stepDelete] == nil && it.sched == nil
+}
+
+// deleteOffText is the chip and Activity line of such a thread.
+func deleteOffText(platform string) string { return "Kept in " + platform + ": Delete is off" }
 
 func fileChip(ws pluginapi.Workspace, s *stepState) (recentChip, bool) {
 	if s == nil {
