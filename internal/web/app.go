@@ -241,6 +241,7 @@ func NewApp(o Options) (*App, error) {
 	a.Manager.OnScanned = a.deleteScanned
 	a.Manager.OnView = a.deleteView
 	a.Manager.OnMarked = a.deleteMarked
+	a.Manager.OnChannels = a.deleteChannels
 	a.Manager.Unbaselined = a.deleteUnbaselined
 	a.Manager.OnCapture = func(wid string, k pluginapi.Key) {
 		_, _ = a.db.Exec("INSERT OR IGNORE INTO events(workspace,channel,root,at) VALUES(?,?,?,?)", wid, k.Channel, k.RootTS, time.Now().Unix())

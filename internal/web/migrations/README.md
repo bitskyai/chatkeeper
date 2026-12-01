@@ -10,5 +10,5 @@ Reserved for the redesign (docs/design/v2-non-technical.md, section 4.1):
 |---|---|
 | `013-snapshots.sql` | PR 1b (not used: it shipped without a migration) |
 
-`013-delete-epoch-clock.sql` took the number instead, so `014` is the next
+`013-delete-heads.sql` took the number instead, so `014` is the next
 one.

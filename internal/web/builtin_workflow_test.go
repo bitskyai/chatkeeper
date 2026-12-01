@@ -25,6 +25,9 @@ import (
 
 const builtinRoot = "1000000000.000001"
 
+// builtinHead is later than every thread the tests place next to builtinRoot.
+const builtinHead = "1000000000.999999"
+
 var builtinKey = pluginapi.Key{Channel: "CFIXTURE", RootTS: builtinRoot}
 
 // builtinFixture runs a desktop app on the fake source over Socket Mode with
@@ -50,6 +53,11 @@ type builtinFixture struct {
 	// root is the thread's first message; builtinRoot unless a test sets it
 	// before the app starts.
 	root string
+	// head is the newest message of the channel when ChatKeeper asks for
+	// it under a delete rule. "" is the later of root and builtinHead: the
+	// thread, and every other thread a test says the channel holds,
+	// already existed.
+	head string
 }
 
 func newBuiltinFixture(t *testing.T, workflow string) *builtinFixture {
@@ -122,8 +130,16 @@ func newBuiltinFixtureWith(t *testing.T, workflow string, before func(*builtinFi
 	}
 	f.fake.Overrides["conversations.history"] = func(w http.ResponseWriter, r *http.Request) {
 		f.mu.Lock()
-		listed := f.history
+		listed, head := f.history, f.head
+		if head == "" {
+			head = max(f.root, builtinHead)
+		}
 		f.mu.Unlock()
+		if r.ParseForm(); r.FormValue("latest") != "" {
+			// The newest message of the channel, asked for by the delete rule.
+			json.NewEncoder(w).Encode(map[string]any{"ok": true, "messages": []any{map[string]any{"ts": head, "user": "UBOT", "text": "newest"}}})
+			return
+		}
 		if listed && !gone() {
 			json.NewEncoder(w).Encode(map[string]any{"ok": true, "messages": []any{msg()}})
 			return

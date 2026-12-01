@@ -27,11 +27,12 @@ import (
 // thread carrying just the approval is not archived by that scan: the scan
 // reports it and it joins the baseline before the channel arms (with
 // approvals anywhere in the thread, only a scan that read reply reactions
-// arms). A thread provably posted after the epoch began is the exception:
-// it cannot carry an older reaction, so it never joins the baseline and is
-// deleted as in an armed channel (delete_fresh.go). Installs that deleted
-// before this gate
-// existed start armed (migration 008) with no known capture view; the first
+// arms). A thread the platform's own order proves was posted after the epoch
+// began is the exception: it cannot carry an older reaction, so it never
+// joins the baseline and is deleted as in an armed channel; one that may
+// have been marked after the rule, without proof, waits for a person
+// (delete_fresh.go). Installs that deleted before this gate existed start
+// armed (migration 008) with no known capture view; the first
 // capture view reported starts a fresh epoch for them (see deleteView).
 //
 // Brake. When more than deleteBrakeLimit threads are waiting to be deleted
@@ -42,13 +43,10 @@ var deleteBrakeLimit = 20
 
 const (
 	keptBefore = "kept: reacted before delete was turned on"
-	// keptChecking is Gate 8 for a thread that was not marked before the
-	// rule as far as ChatKeeper can tell, but not provably after it either.
-	keptChecking = "kept: marked while ChatKeeper was still checking this channel after the rule changed"
-	keptAll      = "kept: you chose Keep them all"
-	keptOne      = "kept: you chose to keep it"
-	keptRule     = "kept: the delete rule or capture mode changed before it was deleted"
-	keptOff      = "kept: Delete was turned off before it was deleted"
+	keptAll    = "kept: you chose Keep them all"
+	keptOne    = "kept: you chose to keep it"
+	keptRule   = "kept: the delete rule or capture mode changed before it was deleted"
+	keptOff    = "kept: Delete was turned off before it was deleted"
 	// Why a delete pending under the rule before is not carried into the
 	// new one (carryDecision).
 	keptChannel       = "kept: this channel is no longer included in the rule"
@@ -107,7 +105,8 @@ func newEpochID() string {
 }
 
 // startEpochLocked starts a new epoch for ws: every channel is unarmed and
-// the reading of the platform's clock is forgotten (delete_fresh.go). In
+// the newest messages read under the epoch before are forgotten
+// (delete_fresh.go). In
 // the same transaction every delete pending under the epoch before it is
 // either carried into the new one on its original authorization or kept
 // with the reason (carryTx), and carry records of older epochs go. A crash
@@ -134,11 +133,13 @@ func (a *App) startEpochLocked(ws pluginapi.Workspace, sig, view string) (epochS
 	if _, e = tx.Exec("DELETE FROM delete_carried WHERE workspace=? AND epoch<>?", ws.ID, ep.id); e != nil {
 		return epochState{}, e
 	}
-	if _, e = tx.Exec("DELETE FROM delete_armed WHERE workspace=?", ws.ID); e != nil {
-		return epochState{}, e
+	for _, table := range []string{"delete_armed", "delete_heads"} {
+		if _, e = tx.Exec("DELETE FROM "+table+" WHERE workspace=?", ws.ID); e != nil {
+			return epochState{}, e
+		}
 	}
 	if _, e = tx.Exec(`INSERT INTO delete_epochs(workspace,signature,since,all_armed,id,view,rule) VALUES(?,?,?,0,?,?,?)
-		ON CONFLICT(workspace) DO UPDATE SET signature=excluded.signature, since=excluded.since, all_armed=0, id=excluded.id, view=excluded.view, rule=excluded.rule, platform_since=0`,
+		ON CONFLICT(workspace) DO UPDATE SET signature=excluded.signature, since=excluded.since, all_armed=0, id=excluded.id, view=excluded.view, rule=excluded.rule`,
 		ws.ID, sig, now, ep.id, view, deleteRuleJSON(ws)); e != nil {
 		return epochState{}, e
 	}
@@ -148,7 +149,7 @@ func (a *App) startEpochLocked(ws pluginapi.Workspace, sig, view string) (epochS
 // forgetEpochLocked drops the workspace's epoch, its armed channels and its
 // carry records: nothing is carried across Delete being off.
 func (a *App) forgetEpochLocked(wid string) error {
-	for _, table := range []string{"delete_epochs", "delete_armed", "delete_carried"} {
+	for _, table := range []string{"delete_epochs", "delete_armed", "delete_carried", "delete_heads"} {
 		if _, e := a.db.Exec("DELETE FROM "+table+" WHERE workspace=?", wid); e != nil {
 			return e
 		}
@@ -212,7 +213,8 @@ func (a *App) deleteArchived(wid string, k pluginapi.Key) {
 	if !ok {
 		return
 	}
-	a.readEpochClock(wid)
+	// For the threads posted from now on: this one already exists.
+	a.readHead(wid, k.Channel)
 	a.epochMu.Lock()
 	defer a.epochMu.Unlock()
 	// A new archive of a baselined thread makes every worker that read an
@@ -249,7 +251,7 @@ func (a *App) deleteArchived(wid string, k pluginapi.Key) {
 		return
 	}
 	// Nor is a thread posted after the rule: it has no older reaction.
-	if a.postedAfterRule(wid, k) {
+	if a.newThread(wid, k) {
 		return
 	}
 	if _, e = a.db.Exec("INSERT OR IGNORE INTO delete_baseline(workspace,channel,root,at) VALUES(?,?,?,?)", wid, k.Channel, k.RootTS, a.builtin.now().Unix()); e != nil {
@@ -296,30 +298,21 @@ func (a *App) deleteView(ws pluginapi.Workspace, view string) {
 	if !ok || epochSignature(ws) != epochSignature(cur.Workspace) {
 		return
 	}
-	a.syncView(cur.Workspace, view)
-	// As early as this goroutine sees the epoch: threads posted after this
-	// reading are known to be newer than the rule (delete_fresh.go).
-	a.readEpochClock(ws.ID)
-}
-
-// syncView records view with the epoch of ws (the current settings), or
-// starts a new epoch when the view may not be adopted.
-func (a *App) syncView(ws pluginapi.Workspace, view string) {
 	a.epochMu.Lock()
 	defer a.epochMu.Unlock()
-	ep, on, e := a.syncEpochLocked(ws)
+	ep, on, e := a.syncEpochLocked(cur.Workspace)
 	if e != nil || !on || ep.view == view {
 		return
 	}
 	var keep bool
-	if keep, e = a.keepArmingLocked(ws.ID, ep, ws); e != nil {
+	if keep, e = a.keepArmingLocked(ws.ID, ep, cur.Workspace); e != nil {
 		slog.Warn("delete capture view not recorded", "workspace", ws.ID, "error", errText(e))
 		return
 	}
 	if keep {
 		_, e = a.db.Exec("UPDATE delete_epochs SET view=? WHERE workspace=?", view, ws.ID)
 	} else {
-		_, e = a.startEpochLocked(ws, epochSignature(ws), view)
+		_, e = a.startEpochLocked(cur.Workspace, epochSignature(cur.Workspace), view)
 		if e == nil {
 			slog.Info("capture mode changed; only waiting deletes approved on the first message stay", "workspace", ws.ID, "view", view)
 		}
@@ -432,7 +425,7 @@ func (a *App) baselineApprovedLocked(wid, channel, epoch string, keys []pluginap
 	old := make([]pluginapi.Key, 0, len(keys))
 	for _, k := range keys {
 		// A thread posted after the rule has no older approval.
-		if k.Channel == channel && !a.postedAfterRule(wid, k) {
+		if k.Channel == channel && !a.newThread(wid, k) {
 			old = append(old, k)
 		}
 	}
@@ -496,8 +489,18 @@ func consumeBaselineTx(tx interface {
 // same archive (carryApproved). A thread posted after the epoch began
 // passes without either: no reaction on it is older than the rule
 // (delete_fresh.go). A delete from another epoch is checked again under
-// the current rule (errWorkflowChanged).
+// the current rule (errWorkflowChanged). A delete with nothing recorded
+// against it whose channel is still unread is not proven either way: it is
+// called off and a person is asked (errUnproven).
 func (a *App) deleteAllowedNow(ws pluginapi.Workspace, k pluginapi.Key, epoch string) error {
+	return a.deleteGate(ws, k, epoch, false)
+}
+
+// deleteGate is deleteAllowedNow; confirmed says a person chose Delete now
+// for this thread when ChatKeeper asked (statusConfirm) under this epoch,
+// which stands in for the proof that its approval is new and for nothing
+// else.
+func (a *App) deleteGate(ws pluginapi.Workspace, k pluginapi.Key, epoch string, confirmed bool) error {
 	a.epochMu.Lock()
 	defer a.epochMu.Unlock()
 	ep, on, e := a.syncEpochLocked(ws)
@@ -507,7 +510,7 @@ func (a *App) deleteAllowedNow(ws pluginapi.Workspace, k pluginapi.Key, epoch st
 	if !on || ep.id != epoch {
 		return errWorkflowChanged
 	}
-	if a.postedAfterRule(ws.ID, k) {
+	if confirmed || a.newThread(ws.ID, k) {
 		return nil
 	}
 	if base, e := a.hasBaseline(ws.ID, k); e != nil || base {
@@ -527,7 +530,7 @@ func (a *App) deleteAllowedNow(ws pluginapi.Workspace, k pluginapi.Key, epoch st
 	}
 	// Scheduled in this epoch with nothing recorded against it, and its
 	// channel has still not been read completely.
-	return &errKept{reason: keptChecking}
+	return errUnproven
 }
 
 // pendingDelete selects the runs whose delete will still happen without a
@@ -637,7 +640,9 @@ const (
 )
 
 // pendingDeleteAction keeps one thread in the source, or deletes it now instead of
-// at the end of its undo window (every gate still applies).
+// at the end of its undo window (every gate still applies). Delete now on a
+// thread that waits for a person (statusConfirm) is that person's answer,
+// under the rule in force now.
 func (a *App) pendingDeleteAction(ctx context.Context, wid string, k pluginapi.Key, action string) error {
 	a.builtin.mu.Lock()
 	entry, ok := a.Manager.Entry(wid)
@@ -657,6 +662,13 @@ func (a *App) pendingDeleteAction(ctx context.Context, wid string, k pluginapi.K
 		*s = stepState{Status: statusSkipped, Error: keptOne, At: now.Unix()}
 	case action == runDeleteNow && (s.Status == statusScheduled || s.Status == statusHeld):
 		s.Status, s.Due, s.Error, s.Released = statusScheduled, now.Unix(), "", true
+	case action == runDeleteNow && s.Status == statusConfirm:
+		ep, on, e := a.syncEpoch(entry.Workspace)
+		if e != nil || !on {
+			a.builtin.mu.Unlock()
+			return errors.New("this thread's delete can no longer be changed")
+		}
+		*s = stepState{Status: statusScheduled, Due: now.Unix(), Released: true, Confirmed: true, Epoch: ep.id}
 	case action == runRetry && s.Status == statusFailed && s.Final:
 		s.Status, s.Due, s.Error, s.Final, s.Attempts = statusScheduled, now.Unix(), "", false, 0
 	default:

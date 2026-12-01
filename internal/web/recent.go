@@ -145,8 +145,8 @@ func (a *App) recentRows(ctx context.Context, running *app.Running, limit int) [
 			}
 			if d := it.steps[stepDelete]; d != nil {
 				row.Chips = append(row.Chips, deleteChip(platform, d, now))
-				row.Pending = d.Status == statusScheduled || d.Status == statusHeld || d.Status == statusFailed && !d.Final
-				row.CanDeleteNow = d.Status == statusScheduled || d.Status == statusHeld
+				row.Pending = d.Status == statusScheduled || d.Status == statusHeld || d.Status == statusConfirm || d.Status == statusFailed && !d.Final
+				row.CanDeleteNow = d.Status == statusScheduled || d.Status == statusHeld || d.Status == statusConfirm
 				row.Retry = d.Status == statusFailed && d.Final
 				row.Deleted = d.Status == statusDone
 			} else if deleteOn(ws) && it.sched == nil {
@@ -218,8 +218,6 @@ func keptWhy(reason string) string {
 	switch {
 	case reason == keptBefore:
 		return "reacted before delete was turned on"
-	case reason == keptChecking:
-		return "it was marked while ChatKeeper was still checking this channel after the rule changed"
 	case reason == keptAll:
 		return "you chose Keep them all"
 	case reason == keptOne:
@@ -277,6 +275,8 @@ func deleteChip(platform string, s *stepState, now time.Time) recentChip {
 		return recentChip{Text: "Deleting in " + timeLeft(time.Unix(s.Due, 0).Sub(now)) + " ⏳", State: "wait", Tip: dueTip(s)}
 	case statusHeld:
 		return recentChip{Text: "Waiting for your decision ⏳", State: "wait", Tip: "Too many threads were queued for deletion at once"}
+	case statusConfirm:
+		return recentChip{Text: "Waiting for you: keep or delete? ⏳", State: "wait", Tip: "ChatKeeper cannot tell whether it was marked before or after Delete was turned on"}
 	case statusSkipped:
 		return recentChip{Text: "Kept in " + platform + ": " + keptWhy(s.Error), State: "kept"}
 	case statusFailed:

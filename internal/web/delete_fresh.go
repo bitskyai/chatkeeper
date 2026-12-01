@@ -2,45 +2,54 @@ package web
 
 import (
 	"context"
+	"errors"
 	"log/slog"
 	"time"
 
 	"github.com/bitskyai/chatkeeper/pkg/pluginapi"
 )
 
-// Threads posted after the rule. Gate 8 keeps every approved thread found
-// in a channel that capture has not read completely under the current rule
-// yet, because nothing says when a reaction was made. That read can take
-// minutes, and a thread somebody posts and marks meanwhile is exactly what
-// the rule is for. One thing does say enough: a message cannot carry a
-// reaction older than itself, so a thread whose first message was posted
-// after the epoch began has only reactions made under the current rule,
-// and is treated as in an armed channel.
+// Threads marked while their channel is still being read. Gate 8 keeps
+// every approved thread found in a channel that capture has not read
+// completely under the current rule yet, because nothing says when a
+// reaction was made. That read can take minutes, and a thread somebody
+// posts and marks meanwhile is exactly what the rule is for.
 //
-// "After the epoch began" is decided on the platform's clock alone, never
-// by comparing it with this computer's: once an epoch exists, the host asks
-// the plugin for the platform's time (pluginapi.Clock) and stores the answer
-// with the epoch (delete_epochs.platform_since). The request is sent after
-// the epoch began, so the answer is not earlier than the platform's time at
-// that moment; a later answer only makes fewer threads count as new. The
-// local clock is used as well, in the safe direction only: the stored time
-// is the later of the two. A thread is new when its first message was
-// posted more than newThreadMargin after the stored time; the margin covers
-// the platform's own servers disagreeing with each other.
+// Posted after the rule: proven by the platform's own order, no clock. Once
+// an epoch exists, the host asks the plugin for the newest message of each
+// channel it reads (pluginapi.ChannelOrder) and stores the answer with the
+// epoch (delete_heads). The request is sent after the epoch began, so every
+// thread that existed when the epoch began is in that channel no later than
+// the stored message. A thread posted after it therefore did not exist when
+// the epoch began; a message cannot carry a reaction older than itself, so
+// every reaction on it was made under the current rule, and it is treated
+// as in an armed channel. Only two message ids of one channel are ever
+// compared: this computer's clock, the platform's clock and the difference
+// between them play no part. A later reading only makes fewer threads new.
+// Without a reading for the channel (not this platform, the request failed
+// or was not made yet) no thread is new.
 //
-// Without a reading (no clock on this platform, the request failed, or it
-// has not been made yet) no thread is new and Gate 8 is what it was.
+// Not proven either way: the thread is not deleted and not silently kept.
+// When a live event showed it being marked while its channel was unread, or
+// it was posted since the epoch began by this computer's clock, its delete
+// waits for a person (statusConfirm): Keep or Delete now, on Activity. That
+// evidence only chooses between asking and keeping; it deletes nothing.
 
-// newThreadMargin is how much later than the epoch's clock reading a
-// thread's first message must have been posted.
-const newThreadMargin = 5 * time.Second
-
-// clockRetry is the least time between two attempts to read the platform's
-// clock for the same workspace.
-const clockRetry = 30 * time.Second
+// headRetry is the least time between two attempts to read the newest
+// message of the same channel; headBudget bounds the attempts of one scan.
+const (
+	headRetry  = 30 * time.Second
+	headBudget = 15 * time.Second
+)
 
 // markLimit bounds the remembered live marks.
 const markLimit = 4096
+
+// askReason is the delete step of a thread that waits for a person.
+const askReason = "waiting for you: ChatKeeper cannot tell whether this thread was marked before or after delete was turned on"
+
+// errUnproven calls a due delete off and asks a person instead.
+var errUnproven = errors.New(askReason)
 
 type markKey struct {
 	ws string
@@ -49,92 +58,121 @@ type markKey struct {
 
 // freshState is guarded by App.epochMu.
 type freshState struct {
-	// tried is when the platform's clock was last asked for, per workspace.
-	tried map[string]time.Time
+	// tried is when the newest message of a channel (the key's Channel)
+	// was last asked for.
+	tried map[markKey]time.Time
 	// marks names the epoch in which a live event said a reaction of the
 	// rule was added to a thread whose channel was not armed.
 	marks map[markKey]string
 }
 
-func (a *App) platformClock(wid string) (pluginapi.Clock, bool) {
+func (a *App) channelOrder(wid string) (pluginapi.ChannelOrder, bool) {
 	entry, ok := a.Manager.Entry(wid)
 	if !ok {
 		return nil, false
 	}
-	clock, ok := entry.Plugin.(pluginapi.Clock)
-	return clock, ok
+	order, ok := entry.Plugin.(pluginapi.ChannelOrder)
+	return order, ok
 }
 
-// readEpochClock stores a reading of the platform's clock with the current
-// epoch of wid if it has none and a channel may still be unarmed. It runs
-// on the capture goroutine, outside epochMu, and gives up after a short
-// timeout; a failed attempt is repeated no sooner than clockRetry later.
-func (a *App) readEpochClock(wid string) {
-	entry, ok := a.Manager.Entry(wid)
-	if !ok {
+// deleteChannels runs on the capture goroutine at the start of each scan,
+// before any channel is read: the earlier a channel's newest message is
+// known, the fewer threads have to wait for a person.
+func (a *App) deleteChannels(ws pluginapi.Workspace, channels []string) {
+	cur, ok := a.Manager.Entry(ws.ID)
+	if !ok || epochSignature(ws) != epochSignature(cur.Workspace) {
 		return
 	}
-	clock, ok := entry.Plugin.(pluginapi.Clock)
+	deadline := time.Now().Add(headBudget)
+	for _, channel := range channels {
+		if a.ctx.Err() != nil || time.Now().After(deadline) || !a.readHead(ws.ID, channel) {
+			return
+		}
+	}
+}
+
+// readHead stores the newest message of channel with the current epoch of
+// wid, if that epoch has none for it and the channel is not armed. It runs
+// outside epochMu and gives up after a short timeout; a failed attempt is
+// repeated no sooner than headRetry later. It returns false when the
+// platform did not answer.
+func (a *App) readHead(wid, channel string) bool {
+	entry, ok := a.Manager.Entry(wid)
 	if !ok {
-		return
+		return true
+	}
+	order, ok := entry.Plugin.(pluginapi.ChannelOrder)
+	if !ok {
+		return true
 	}
 	var id string
 	var all bool
-	var mark int64
+	key := markKey{ws: wid, k: pluginapi.Key{Channel: channel}}
 	a.epochMu.Lock()
-	e := a.db.QueryRow("SELECT id, all_armed, platform_since FROM delete_epochs WHERE workspace=?", wid).Scan(&id, &all, &mark)
-	tried := time.Now()
-	skip := e != nil || id == "" || all || mark != 0 || tried.Before(a.fresh.tried[wid].Add(clockRetry))
+	e := a.db.QueryRow("SELECT id, all_armed FROM delete_epochs WHERE workspace=?", wid).Scan(&id, &all)
+	skip := e != nil || id == "" || all || time.Now().Before(a.fresh.tried[key].Add(headRetry))
+	if !skip {
+		var n int
+		e = a.db.QueryRow(`SELECT (SELECT count(*) FROM delete_armed WHERE workspace=?1 AND channel=?2)
+			+ (SELECT count(*) FROM delete_heads WHERE workspace=?1 AND channel=?2 AND epoch=?3)`, wid, channel, id).Scan(&n)
+		skip = e != nil || n > 0
+	}
 	if !skip {
 		if a.fresh.tried == nil {
-			a.fresh.tried = map[string]time.Time{}
+			a.fresh.tried = map[markKey]time.Time{}
 		}
-		a.fresh.tried[wid] = tried
+		a.fresh.tried[key] = time.Now()
 	}
 	a.epochMu.Unlock()
 	if skip {
-		return
+		return true
 	}
 	// The epoch row exists: the request below is sent after it began.
 	ctx, cancel := context.WithTimeout(a.ctx, 10*time.Second)
-	at, e := clock.PlatformNow(ctx, entry.Workspace, pluginapi.Env{Credentials: entry.Credentials, HTTP: a.opts.HTTP})
+	newest, e := order.Newest(ctx, entry.Workspace, pluginapi.Env{Credentials: entry.Credentials, HTTP: a.opts.HTTP}, channel)
 	cancel()
-	if e != nil || at.IsZero() {
-		slog.Info("platform clock not read; threads marked while a channel is being checked stay kept", "workspace", wid, "error", errText(e))
-		return
+	if e != nil {
+		slog.Info("newest message not read; threads marked while this channel is being checked wait for a person", "workspace", wid, "channel", channel, "error", errText(e))
+		return false
 	}
-	if local := a.builtin.now(); local.After(at) {
-		at = local
+	var micro int64
+	if !newest.IsZero() {
+		micro = newest.UnixMicro()
 	}
 	a.epochMu.Lock()
 	defer a.epochMu.Unlock()
-	if _, e = a.db.Exec("UPDATE delete_epochs SET platform_since=? WHERE workspace=? AND id=? AND platform_since=0", dueUnix(at), wid, id); e != nil {
-		slog.Warn("platform clock not recorded", "workspace", wid, "error", errText(e))
-		return
+	// Only for the epoch the request was sent under, and only once.
+	if _, e = a.db.Exec(`INSERT INTO delete_heads(workspace,channel,epoch,newest)
+		SELECT ?1,?2,?3,?4 WHERE EXISTS (SELECT 1 FROM delete_epochs WHERE workspace=?1 AND id=?3)
+		ON CONFLICT(workspace,channel) DO UPDATE SET epoch=excluded.epoch, newest=excluded.newest WHERE delete_heads.epoch<>excluded.epoch`,
+		wid, channel, id, micro); e != nil {
+		slog.Warn("newest message not recorded", "workspace", wid, "error", errText(e))
 	}
-	delete(a.fresh.tried, wid)
+	return true
 }
 
-// postedAfterRule reports whether thread k of wid was provably posted after
-// the current delete epoch began: every reaction on it was then made under
-// the current rule. It reads one row and takes no lock; it must not be
-// called inside a transaction.
-func (a *App) postedAfterRule(wid string, k pluginapi.Key) bool {
-	clock, ok := a.platformClock(wid)
+// newThread reports whether thread k of wid was provably posted after the
+// current delete epoch began: it is later in its channel than the newest
+// message read under that epoch, so every reaction on it was made under the
+// current rule. It reads one row and takes no lock; it must not be called
+// inside a transaction.
+func (a *App) newThread(wid string, k pluginapi.Key) bool {
+	order, ok := a.channelOrder(wid)
 	if !ok {
 		return false
 	}
-	var mark int64
-	if e := a.db.QueryRow("SELECT platform_since FROM delete_epochs WHERE workspace=?", wid).Scan(&mark); e != nil || mark <= 0 {
+	var newest int64
+	if e := a.db.QueryRow(`SELECT h.newest FROM delete_heads h JOIN delete_epochs e ON e.workspace=h.workspace AND e.id=h.epoch
+		WHERE h.workspace=? AND h.channel=?`, wid, k.Channel).Scan(&newest); e != nil {
 		return false
 	}
-	posted, ok := clock.Posted(k)
-	return ok && posted.After(time.Unix(mark, 0).Add(newThreadMargin))
+	posted, ok := order.Posted(k)
+	return ok && posted.UnixMicro() > newest
 }
 
 // deleteMarked remembers that a live event said a reaction of the rule was
-// just added to thread k while its channel was not armed. It only words why
-// the thread is kept (keptReason); it lets nothing be deleted.
+// just added to thread k while its channel was not armed. It lets nothing
+// be deleted: it only makes Gate 8 ask a person (askPerson).
 func (a *App) deleteMarked(ws pluginapi.Workspace, k pluginapi.Key, _ string) {
 	a.epochMu.Lock()
 	defer a.epochMu.Unlock()
@@ -155,25 +193,24 @@ func (a *App) deleteMarked(ws pluginapi.Workspace, k pluginapi.Key, _ string) {
 	a.fresh.marks[markKey{ws.ID, k}] = id
 }
 
-// keptReason says why Gate 8 keeps thread k. A thread seen being marked by
-// a live event while its channel was not armed, or one posted since the
-// epoch began (by this computer's clock: this only chooses the words), was
-// not marked before the rule; ChatKeeper just could not prove it.
-func (a *App) keptReason(wid string, k pluginapi.Key) string {
+// askPerson reports whether a thread Gate 8 would keep may well have been
+// marked after the rule: a live event showed it being marked while its
+// channel was not armed, or it was posted since the epoch began by this
+// computer's clock. Then a person decides. It also returns the epoch.
+func (a *App) askPerson(wid string, k pluginapi.Key) (epoch string, ask bool) {
 	a.epochMu.Lock()
 	defer a.epochMu.Unlock()
-	var id string
 	var since int64
-	if e := a.db.QueryRow("SELECT id, since FROM delete_epochs WHERE workspace=?", wid).Scan(&id, &since); e != nil || id == "" {
-		return keptBefore
+	if e := a.db.QueryRow("SELECT id, since FROM delete_epochs WHERE workspace=?", wid).Scan(&epoch, &since); e != nil || epoch == "" {
+		return "", false
 	}
-	if a.fresh.marks[markKey{wid, k}] == id {
-		return keptChecking
+	if a.fresh.marks[markKey{wid, k}] == epoch {
+		return epoch, true
 	}
-	if clock, ok := a.platformClock(wid); ok {
-		if posted, ok := clock.Posted(k); ok && !posted.Before(time.Unix(since, 0)) {
-			return keptChecking
+	if order, ok := a.channelOrder(wid); ok {
+		if posted, ok := order.Posted(k); ok && !posted.Before(time.Unix(since, 0)) {
+			return epoch, true
 		}
 	}
-	return keptBefore
+	return epoch, false
 }

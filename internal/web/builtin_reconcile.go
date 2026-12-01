@@ -97,7 +97,7 @@ func (a *App) builtinReconcile(ctx context.Context, entry config.Entry) error {
 // removes their undo-window markers. The caller holds builtin.mu.
 func (a *App) cancelPendingDeletes(ctx context.Context, entry config.Entry, epoch string, older bool, reason string) error {
 	wid := entry.Workspace.ID
-	q := "SELECT channel,root FROM builtin_workflow_runs WHERE workspace=? AND (" + pendingDelete + " OR coalesce(json_extract(state,'$.steps.delete.marked'),0)<>0)"
+	q := "SELECT channel,root FROM builtin_workflow_runs WHERE workspace=? AND (" + pendingDelete + " OR json_extract(state,'$.steps.delete.status')='" + statusConfirm + "' OR coalesce(json_extract(state,'$.steps.delete.marked'),0)<>0)"
 	args := []any{wid}
 	if older {
 		q += " AND coalesce(json_extract(state,'$.steps.delete.epoch'),'')<>?"
@@ -123,7 +123,7 @@ func (a *App) cancelPendingDeletes(ctx context.Context, entry config.Entry, epoc
 		}
 		s := run.Steps[stepDelete]
 		a.setMarker(ctx, entry, k, s, false)
-		if s.Status == statusScheduled || s.Status == statusHeld || s.Status == statusFailed && !s.Final {
+		if s.Status == statusScheduled || s.Status == statusHeld || s.Status == statusConfirm || s.Status == statusFailed && !s.Final {
 			*s = stepState{Status: statusSkipped, Error: reason, At: now.Unix()}
 		}
 		if e := a.saveRun(wid, k, run, now); e != nil {

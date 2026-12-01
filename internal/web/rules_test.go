@@ -315,7 +315,7 @@ func TestRecentChipsInWords(t *testing.T) {
 		{stepState{Status: statusScheduled, Due: now.Add(45 * time.Second).Unix()}, "Deleting in 45 seconds ⏳"},
 		{stepState{Status: statusScheduled, Due: now.Add(8 * time.Minute).Unix()}, "Deleting in 8 min ⏳"},
 		{stepState{Status: statusSkipped, Error: keptBefore}, "Kept in Slack: reacted before delete was turned on"},
-		{stepState{Status: statusSkipped, Error: keptChecking}, "Kept in Slack: it was marked while ChatKeeper was still checking this channel after the rule changed"},
+		{stepState{Status: statusConfirm, Error: askReason}, "Waiting for you: keep or delete? ⏳"},
 		{stepState{Status: statusSkipped, Error: keptOne}, "Kept in Slack: you chose to keep it"},
 		{stepState{Status: statusWaiting, Error: errDeleteCancelled.Error()}, "Kept in Slack: the reaction was removed"},
 		{stepState{Status: statusWaiting, Error: "archive reaction removed; delete cancelled"}, "Kept in Slack: the reaction was removed"},

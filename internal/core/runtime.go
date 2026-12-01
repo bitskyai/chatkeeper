@@ -9,6 +9,7 @@ import (
 	"github.com/bitskyai/chatkeeper/internal/storage"
 	"github.com/bitskyai/chatkeeper/pkg/pluginapi"
 	"log/slog"
+	"maps"
 	"slices"
 	"sort"
 	"strings"
@@ -43,6 +44,9 @@ type Runtime struct {
 	// approvals when approvals anywhere in the thread count. Nil means
 	// never.
 	Unbaselined func(channel string) bool
+	// OnChannels runs on the capture goroutine at the start of each scan,
+	// with the channels it is about to read and before it reads any.
+	OnChannels func(channels []string)
 	// OnMarked runs when a live event says reaction was just added to
 	// thread k, before the thread is read. It must not block.
 	OnMarked func(k pluginapi.Key, reaction string)
@@ -526,6 +530,9 @@ func (r *Runtime) backfill(ctx context.Context, s pluginapi.Session, trace *Chec
 		}
 	}
 	r.polled.Store(int64(len(r.active)))
+	if r.OnChannels != nil {
+		r.OnChannels(slices.Sorted(maps.Keys(r.active)))
+	}
 	keys, e := r.Store.Keys(ctx)
 	if e != nil {
 		return 0, e

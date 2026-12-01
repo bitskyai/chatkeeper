@@ -49,6 +49,10 @@ const (
 	statusScheduled = "scheduled"
 	// statusHeld is a due delete paused by the brake.
 	statusHeld = "held"
+	// statusConfirm is a delete that waits for a person: nothing proves
+	// the thread was marked after the rule, nor before it (delete_fresh.go).
+	// Only Keep or Delete now moves it; the brake's choices leave it alone.
+	statusConfirm = "confirm"
 )
 
 // builtinTick is how often due deletes and retries are checked: how late a
@@ -124,6 +128,8 @@ type stepState struct {
 	Marked bool `json:"marked,omitempty"`
 	// Released: a person let this delete through the brake.
 	Released bool `json:"released,omitempty"`
+	// Confirmed: a person chose Delete now when asked (statusConfirm).
+	Confirmed bool `json:"confirmed,omitempty"`
 	// Epoch is the delete epoch the delete was scheduled under, or carried
 	// into when the rule changed (delete_carry.go); it only runs in that
 	// epoch.
@@ -428,23 +434,36 @@ func (a *App) builtinProcess(ctx context.Context, it builtinItem) {
 	//
 	// A thread posted after the rule began cannot carry an older reaction
 	// (delete_fresh.go): a row recorded for it protects nothing and goes.
-	fresh := base && a.postedAfterRule(ws.ID, k)
+	// One that may have been marked after the rule waits for a person
+	// instead of being kept without a word; the run state then protects
+	// it as the row did.
+	fresh := base && a.newThread(ws.ID, k)
 	kept := base && !fresh && matched && approved(ws, snap.Messages)
 	drop := base && (kept || fresh || len(snap.Manifest.Gaps) == 0)
 	if kept {
-		why := a.keptReason(ws.ID, k)
+		epoch, ask := a.askPerson(ws.ID, k)
 		if run == nil {
 			run = &runState{Steps: map[string]*stepState{}}
 		}
-		if d := run.Steps[stepDelete]; d == nil || d.Status != statusDone && d.Status != statusSkipped {
+		d := run.Steps[stepDelete]
+		switch {
+		case d != nil && (d.Status == statusConfirm || d.Confirmed):
+			// With a person already, or answered by one.
+			ask = true
+		case d != nil && (d.Status == statusDone || d.Status == statusSkipped):
+		default:
 			if d != nil {
 				a.setMarker(ctx, entry, k, d, false)
 			}
-			run.Steps[stepDelete] = &stepState{Status: statusSkipped, Error: why, At: now.Unix()}
+			if ask {
+				run.Steps[stepDelete] = &stepState{Status: statusConfirm, Error: askReason, Epoch: epoch, At: now.Unix()}
+			} else {
+				run.Steps[stepDelete] = &stepState{Status: statusSkipped, Error: keptBefore, At: now.Unix()}
+			}
 			logStep(ws.ID, k, stepDelete, run.Steps[stepDelete])
 		}
-		if n := run.Steps[stepNotify]; n == nil || n.Status != statusDone {
-			run.Steps[stepNotify] = &stepState{Status: statusSkipped, Error: why, At: now.Unix()}
+		if n := run.Steps[stepNotify]; !ask && (n == nil || n.Status != statusDone) {
+			run.Steps[stepNotify] = &stepState{Status: statusSkipped, Error: keptBefore, At: now.Unix()}
 		}
 	}
 	if run == nil || run.Steps[stepDelete] != nil && run.Steps[stepDelete].Status == statusDone {
@@ -586,9 +605,9 @@ func (a *App) deleteStep(ctx context.Context, entry config.Entry, k pluginapi.Ke
 	// off calls the delete off: the marker goes, the reason stays.
 	off := func(status, reason string) {
 		a.setMarker(ctx, entry, k, s, false)
-		s.Status, s.Due, s.Error, s.Released = status, 0, reason, false
+		s.Status, s.Due, s.Error, s.Released, s.Confirmed = status, 0, reason, false, false
 	}
-	if s.Status == statusSkipped || s.Status == statusDone {
+	if s.Status == statusSkipped || s.Status == statusDone || s.Status == statusConfirm {
 		return
 	}
 	// A delete carried across a rule change is held to its carry
@@ -691,7 +710,7 @@ func (a *App) deleteStep(ctx context.Context, entry config.Entry, k pluginapi.Ke
 		}
 		// The due refresh above may have started a new epoch or put the
 		// thread in the baseline: check again, under the epoch lock.
-		if e := a.deleteAllowedNow(cur.Workspace, k, s.Epoch); e != nil {
+		if e := a.deleteGate(cur.Workspace, k, s.Epoch, s.Confirmed); e != nil {
 			return e
 		}
 		// The carry authorization, on the archive the deletion is bound
@@ -730,6 +749,11 @@ func (a *App) deleteStep(ctx context.Context, entry config.Entry, k pluginapi.Ke
 		return
 	case errors.Is(e, errDeleteCancelled) || errors.Is(e, errWorkflowChanged):
 		off(statusWaiting, e.Error())
+		return
+	case errors.Is(e, errUnproven):
+		// Not deleted, not kept without a word: a person decides.
+		off(statusConfirm, askReason)
+		s.At = now.Unix()
 		return
 	case errors.As(e, &kept):
 		// All or nothing: the whole thread stays, with the reason.

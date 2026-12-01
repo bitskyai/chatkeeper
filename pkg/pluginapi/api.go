@@ -266,9 +266,10 @@ type Root struct {
 //
 // Reaction, when set, names a reaction of the workspace's rule (its trigger
 // or delete approval) that a live event says was just added to the thread.
-// The host uses it only to word why a thread was kept (it was marked while
-// its channel was still being checked); it never authorizes anything, and
-// the runtime drops it before the hint is queued.
+// It never authorizes anything: the host uses it only to ask a person about
+// a thread it would otherwise keep without a word (it was marked while its
+// channel was still being checked), and the runtime drops it before the
+// hint is queued.
 type Event struct{ Channel, RootTS, Kind, ItemTS, Reaction string }
 
 // EventChannel is the Event kind for a renamed (or otherwise changed) channel.

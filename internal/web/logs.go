@@ -458,6 +458,12 @@ func (a *App) threadRun(ctx context.Context, running *app.Running, it *recentIte
 			// may decide now: keep it, or delete it at once.
 			wait = append(wait, fix(fixAction{Label: "Keep in " + platform, Post: "/workflow/run", Action: runKeep, Channel: it.k.Channel, Root: it.k.RootTS, Secondary: true})...)
 			wait = append(wait, fix(fixAction{Label: "Delete now", Post: "/workflow/run", Action: runDeleteNow, Channel: it.k.Channel, Root: it.k.RootTS, Secondary: true})...)
+		case statusConfirm:
+			row.Problem = true
+			row.Why = "Waiting for you: ChatKeeper cannot tell whether this thread was marked before or after Delete was turned on, so it has not deleted it. Your saved copy is safe."
+			row.Fix = fix(fixAction{Label: "Keep in " + platform, Post: "/workflow/run", Action: runKeep, Channel: it.k.Channel, Root: it.k.RootTS})
+			row.Fix = append(row.Fix, fix(fixAction{Label: "Delete now", Post: "/workflow/run", Action: runDeleteNow, Channel: it.k.Channel, Root: it.k.RootTS})...)
+			add(stepAt(s), row.Why, "")
 		case statusHeld, statusWaiting:
 			if s.Status == statusWaiting && !strings.Contains(s.Error, "delete-approval reaction") {
 				if c := deleteChip(platform, s, now); c.State == "kept" {
