@@ -259,6 +259,10 @@ func (a *App) problems(running *app.Running, p probeState, csrf string, works []
 			fixAction{Label: "Delete them", Post: "/workflow/brake", Action: brakeDelete},
 			fixAction{Label: "Keep them all", Post: "/workflow/brake", Action: brakeKeep, Secondary: true})
 	}
+	if n := a.waitingCount(ws.ID); n > 0 {
+		add(core.Plural(n, "thread is", "threads are")+" waiting for your OK.",
+			fixAction{Label: "Review", URL: activityFilter{Workspace: ws.ID, Waiting: true}.url(nil) + "#workspace-" + ws.ID})
+	}
 	if k, ok := a.failingDelete(ws.ID); ok {
 		title := a.rootTitle(a.ctx, running, k)
 		if title == "" {

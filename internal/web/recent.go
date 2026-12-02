@@ -95,6 +95,56 @@ func (a *App) recentItems(ctx context.Context, running *app.Running, limit int) 
 			}
 		}
 	}
+	list := a.settleItems(running, items)
+	sort.Slice(list, func(i, j int) bool {
+		if !list[i].at.Equal(list[j].at) {
+			return list[i].at.After(list[j].at)
+		}
+		return list[i].k.RootTS > list[j].k.RootTS
+	})
+	if len(list) > limit {
+		list = list[:limit]
+	}
+	return list
+}
+
+// itemsFor reads exactly the threads keys, in that order, however long ago
+// they ran: Activity's queue of threads waiting for a person.
+func (a *App) itemsFor(running *app.Running, keys []pluginapi.Key) []*recentItem {
+	ws := running.Entry.Workspace
+	items := map[pluginapi.Key]*recentItem{}
+	for _, k := range keys {
+		var raw string
+		var updated int64
+		if a.db.QueryRow("SELECT state,updated FROM builtin_workflow_runs WHERE workspace=? AND channel=? AND root=?", ws.ID, k.Channel, k.RootTS).Scan(&raw, &updated) != nil {
+			continue
+		}
+		var st runState
+		if json.Unmarshal([]byte(raw), &st) != nil {
+			continue
+		}
+		it := &recentItem{k: k, at: time.Unix(updated, 0), steps: st.Steps}
+		if running.Store != nil {
+			if modified, _ := running.Store.Modified(k); modified.After(it.at) {
+				it.at = modified
+			}
+		}
+		items[k] = it
+	}
+	a.settleItems(running, items)
+	out := make([]*recentItem, 0, len(items))
+	for _, k := range keys {
+		if it := items[k]; it != nil {
+			out = append(out, it)
+		}
+	}
+	return out
+}
+
+// settleItems adds what the batch schedule and Workflow Builder steps did
+// to items, and lists them.
+func (a *App) settleItems(running *app.Running, items map[pluginapi.Key]*recentItem) []*recentItem {
+	ws := running.Entry.Workspace
 	// A thread the schedule deleted, kept or failed on is news from then.
 	if _, outcomes := a.scheduled(ws.ID); len(outcomes) > 0 {
 		for k, o := range outcomes {
@@ -116,74 +166,70 @@ func (a *App) recentItems(ctx context.Context, running *app.Running, limit int) 
 		}
 		list = append(list, it)
 	}
-	sort.Slice(list, func(i, j int) bool {
-		if !list[i].at.Equal(list[j].at) {
-			return list[i].at.After(list[j].at)
-		}
-		return list[i].k.RootTS > list[j].k.RootTS
-	})
-	if len(list) > limit {
-		list = list[:limit]
-	}
 	return list
 }
 
 // recentRows prepares the last limit threads for the dashboard and Rules.
 func (a *App) recentRows(ctx context.Context, running *app.Running, limit int) []recentRow {
-	ws := running.Entry.Workspace
-	platform := running.Entry.Plugin.Manifest().Name
 	now := time.Now()
 	out := []recentRow{}
 	for _, it := range a.recentItems(ctx, running, limit) {
-		row := recentRow{URL: viewURL(ws.ID, it.k), Channel: channelLabel(running, it.k.Channel), When: at(it.at, now), ChannelID: it.k.Channel, Root: it.k.RootTS}
-		row.Title = a.rootTitle(ctx, running, it.k)
-		if row.Title == "" {
-			row.Title = "A thread"
-			if t := postedAt(it.k.RootTS); !t.IsZero() {
-				row.Title = "A thread from " + t.Local().Format("2 Jan 15:04")
-			}
-		} else {
-			row.Title = "“" + row.Title + "”"
-		}
-		row.Chips = append(row.Chips, recentChip{Text: "Saved ✓", State: "done", Tip: "Saved and checked in " + ws.Storage})
-		if it.stepSaved != "" {
-			row.Chips = append(row.Chips, recentChip{Text: stepSavedLine(it.stepSaved), State: "done", Tip: "A Workflow Builder step saved this thread; ChatKeeper's own workflow did not start on it"})
-		}
-		if ws.Builtin() {
-			if c, ok := fileChip(ws, it.steps[stepSave]); ok && (it.stepSaved == "" || it.steps[stepSave] != nil) {
-				row.Chips = append(row.Chips, c)
-			}
-			if d := it.steps[stepDelete]; d != nil {
-				row.Chips = append(row.Chips, deleteChip(platform, d, now))
-				row.Pending = d.Status == statusScheduled || d.Status == statusHeld || d.Status == statusConfirm || d.Status == statusFailed && !d.Final
-				row.CanDeleteNow = d.Status == statusScheduled || d.Status == statusHeld || d.Status == statusConfirm
-				row.Retry = d.Status == statusFailed && d.Final
-				row.Deleted = d.Status == statusDone
-			} else if deleteIsOff(ws, it) {
-				row.DeleteOff = true
-				row.Chips = append(row.Chips, recentChip{Text: deleteOffText(platform), State: "kept", Tip: "Nothing is deleted while the Delete step is off"})
-			}
-		}
-		// The batch schedule's result, unless the Delete step already
-		// says the thread is gone.
-		if it.sched != nil && !row.Deleted {
-			if c, ok := scheduledChip(platform, it.sched, scheduleOn(ws)); ok {
-				gone := it.sched.kind == schedDeleted || it.sched.kind == schedCleaned
-				if d := it.steps[stepDelete]; d != nil && ws.Builtin() {
-					if gone {
-						// Deleted after the step gave up or kept it.
-						row.Chips[len(row.Chips)-1] = c
-						row.Pending, row.CanDeleteNow, row.Retry = false, false, false
-					}
-				} else {
-					row.Chips = append(row.Chips, c)
-				}
-				row.Deleted = gone
-			}
-		}
-		out = append(out, row)
+		out = append(out, a.recentRow(ctx, running, it, now))
 	}
 	return out
+}
+
+// recentRow is one thread's title, channel and chips.
+func (a *App) recentRow(ctx context.Context, running *app.Running, it *recentItem, now time.Time) recentRow {
+	ws := running.Entry.Workspace
+	platform := running.Entry.Plugin.Manifest().Name
+	row := recentRow{URL: viewURL(ws.ID, it.k), Channel: channelLabel(running, it.k.Channel), When: at(it.at, now), ChannelID: it.k.Channel, Root: it.k.RootTS}
+	row.Title = a.rootTitle(ctx, running, it.k)
+	if row.Title == "" {
+		row.Title = "A thread"
+		if t := postedAt(it.k.RootTS); !t.IsZero() {
+			row.Title = "A thread from " + t.Local().Format("2 Jan 15:04")
+		}
+	} else {
+		row.Title = "“" + row.Title + "”"
+	}
+	row.Chips = append(row.Chips, recentChip{Text: "Saved ✓", State: "done", Tip: "Saved and checked in " + ws.Storage})
+	if it.stepSaved != "" {
+		row.Chips = append(row.Chips, recentChip{Text: stepSavedLine(it.stepSaved), State: "done", Tip: "A Workflow Builder step saved this thread; ChatKeeper's own workflow did not start on it"})
+	}
+	if ws.Builtin() {
+		if c, ok := fileChip(ws, it.steps[stepSave]); ok && (it.stepSaved == "" || it.steps[stepSave] != nil) {
+			row.Chips = append(row.Chips, c)
+		}
+		if d := it.steps[stepDelete]; d != nil {
+			row.Chips = append(row.Chips, deleteChip(platform, d, now))
+			row.Pending = d.Status == statusScheduled || d.Status == statusHeld || d.Status == statusConfirm || d.Status == statusFailed && !d.Final
+			row.CanDeleteNow = d.Status == statusScheduled || d.Status == statusHeld || d.Status == statusConfirm
+			row.Retry = d.Status == statusFailed && d.Final
+			row.Deleted = d.Status == statusDone
+		} else if deleteIsOff(ws, it) {
+			row.DeleteOff = true
+			row.Chips = append(row.Chips, recentChip{Text: deleteOffText(platform), State: "kept", Tip: "Nothing is deleted while the Delete step is off"})
+		}
+	}
+	// The batch schedule's result, unless the Delete step already
+	// says the thread is gone.
+	if it.sched != nil && !row.Deleted {
+		if c, ok := scheduledChip(platform, it.sched, scheduleOn(ws)); ok {
+			gone := it.sched.kind == schedDeleted || it.sched.kind == schedCleaned
+			if d := it.steps[stepDelete]; d != nil && ws.Builtin() {
+				if gone {
+					// Deleted after the step gave up or kept it.
+					row.Chips[len(row.Chips)-1] = c
+					row.Pending, row.CanDeleteNow, row.Retry = false, false, false
+				}
+			} else {
+				row.Chips = append(row.Chips, c)
+			}
+			row.Deleted = gone
+		}
+	}
+	return row
 }
 
 // deleteIsOff reports whether a saved thread stayed in the platform simply

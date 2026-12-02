@@ -103,6 +103,7 @@ func TestRunActionReturnsToActivity(t *testing.T) {
 		"http://127.0.0.1/activity?download=1":              "/activity#workspace-fixture",
 		"http://127.0.0.1/activity?lines=1&filter=x&when=x": "/activity#workspace-fixture",
 		"http://127.0.0.1/activity?show=problems":           "/activity?show=problems#workspace-fixture",
+		"http://127.0.0.1/activity?show=waiting&page=3&q=x": "/activity?page=3&show=waiting#workspace-fixture",
 	} {
 		r := httptest.NewRequest("POST", "http://127.0.0.1/workflow/run", nil)
 		if referer != "" {

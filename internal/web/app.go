@@ -139,6 +139,7 @@ type workspaceRow struct {
 	Paused                                     bool
 	Fields                                     []field
 	Activity                                   []activityRow
+	Waiting                                    *waitingView
 	Check                                      *checkView
 	Upgrades                                   []pluginapi.Link
 	Runs                                       []runRow

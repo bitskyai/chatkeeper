@@ -692,3 +692,125 @@ func (a *App) finalDelete(wid string, k pluginapi.Key) (bool, error) {
  AND json_extract(state,'$.steps.delete.status')='failed' AND json_extract(state,'$.steps.delete.final')=1`, wid, k.Channel, k.RootTS).Scan(&n)
 	return n > 0, e
 }
+
+// The threads waiting for a person (statusConfirm) form one queue, read
+// from the database in full rather than from Activity's recent runs: a
+// first install may ask about many threads at once, and none may be lost
+// below the most recent ones. Home says how many there are; Activity lists
+// them all, a page at a time, with Keep all.
+const waitingFilter = "workspace=? AND json_extract(state,'$.steps.delete.status')='" + statusConfirm + "'"
+
+// waitingPageSize is how many waiting threads one Activity page lists.
+const waitingPageSize = 25
+
+// waitingCount is how many threads of ws wait for a person.
+func (a *App) waitingCount(wid string) int {
+	var n int
+	if e := a.db.QueryRow("SELECT count(*) FROM builtin_workflow_runs WHERE "+waitingFilter, wid).Scan(&n); e != nil {
+		return 0
+	}
+	return n
+}
+
+// waitingKeys lists the waiting threads of ws, newest first, limit from
+// offset; a negative limit lists them all.
+func (a *App) waitingKeys(wid string, offset, limit int) ([]pluginapi.Key, error) {
+	rows, e := a.db.Query("SELECT channel,root FROM builtin_workflow_runs WHERE "+waitingFilter+" ORDER BY updated DESC, channel, root LIMIT ? OFFSET ?", wid, limit, offset)
+	if e != nil {
+		return nil, e
+	}
+	defer rows.Close()
+	keys := []pluginapi.Key{}
+	for rows.Next() {
+		var k pluginapi.Key
+		if e := rows.Scan(&k.Channel, &k.RootTS); e != nil {
+			return nil, e
+		}
+		keys = append(keys, k)
+	}
+	return keys, rows.Err()
+}
+
+// Decisions on every waiting thread at once.
+const (
+	waitingKeep   = "keep_all"
+	waitingDelete = "delete_all"
+)
+
+// decideWaiting answers every thread of ws that waits for a person.
+// waitingKeep keeps them all. waitingDelete is the person's answer for
+// each, under the rule in force now, but never more than the brake allows
+// at once: with the other queued deletes it counts past deleteBrakeLimit,
+// or the brake is already on, and every one is paused (statusHeld) until
+// the person chooses Delete them or Keep them all. It returns how many
+// threads it changed.
+func (a *App) decideWaiting(ctx context.Context, wid, decision string) (int, error) {
+	if decision != waitingKeep && decision != waitingDelete {
+		return 0, errors.New("unknown decision")
+	}
+	a.builtin.mu.Lock()
+	entry, ok := a.Manager.Entry(wid)
+	if !ok {
+		a.builtin.mu.Unlock()
+		return 0, errors.New("unknown workspace")
+	}
+	keys, e := a.waitingKeys(wid, 0, -1)
+	if e != nil || len(keys) == 0 {
+		a.builtin.mu.Unlock()
+		return 0, e
+	}
+	now := a.builtin.now()
+	var ep epochState
+	hold := false
+	if decision == waitingDelete {
+		var on bool
+		if ep, on, e = a.syncEpoch(entry.Workspace); e != nil || !on {
+			a.builtin.mu.Unlock()
+			return 0, errors.New("these threads' deletes can no longer be changed")
+		}
+		queued, e := a.queuedDeletes(wid, pluginapi.Key{})
+		if e != nil {
+			a.builtin.mu.Unlock()
+			return 0, e
+		}
+		if tripped, _ := a.brake(wid); tripped || queued+len(keys) > deleteBrakeLimit {
+			hold = true
+			a.tripBrake(wid, queued+len(keys))
+		}
+	}
+	changed := []pluginapi.Key{}
+	for _, k := range keys {
+		run, e := a.loadRun(wid, k)
+		if e != nil || run == nil {
+			continue
+		}
+		s := run.Steps[stepDelete]
+		if s == nil || s.Status != statusConfirm {
+			continue
+		}
+		switch {
+		case decision == waitingKeep:
+			a.setMarker(ctx, entry, k, s, false)
+			*s = stepState{Status: statusSkipped, Error: keptAll, At: now.Unix()}
+		case hold:
+			*s = stepState{Status: statusHeld, Error: heldReason, Confirmed: true, Epoch: ep.id, At: now.Unix()}
+		default:
+			// Not released: the brake still counts and stops them.
+			*s = stepState{Status: statusScheduled, Due: now.Unix(), Confirmed: true, Epoch: ep.id}
+		}
+		if e := a.saveRun(wid, k, run, now); e != nil {
+			a.builtin.mu.Unlock()
+			return len(changed), e
+		}
+		logStep(wid, k, stepDelete, s)
+		changed = append(changed, k)
+	}
+	a.builtin.mu.Unlock()
+	slog.Info("waiting threads decided", "workspace", wid, "decision", decision, "threads", len(changed), "paused", hold)
+	if decision == waitingDelete && !hold {
+		for _, k := range changed {
+			a.builtin.enqueue(builtinItem{ws: wid, k: k})
+		}
+	}
+	return len(changed), nil
+}

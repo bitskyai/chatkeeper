@@ -348,7 +348,7 @@ Today
 [Check now]                         ▸ Technical log   [Download for support]
 ```
 
-- Unit = one thread run (grouped), newest first, plus system events (started, paused, slowed down, token problem). Filters: workspace (only when there are two), All / Problems only, date, text.
+- Unit = one thread run (grouped), newest first, plus system events (started, paused, slowed down, token problem). Filters: workspace (only when there are two), All / Problems only / Waiting for your OK, date, text. Waiting for your OK lists every thread whose delete waits for the person, read from the whole queue rather than the recent runs, 25 to a page, newest first, each with Keep and Delete now; Keep all keeps the whole queue in one click, and Delete all goes through the brake (more than 20 at once pause until the person chooses Delete them). Home says how many are waiting and links there.
 - Every problem has the cause in words and one fix button; the same sentences as Home.
 - "Technical log" (collapsed) is today's raw view with level filter; tokens redacted as today.
 
