@@ -206,8 +206,26 @@ func (f *workflowFixture) runAs(user, callback string, inputs map[string]any) sl
 	}
 	id := f.start(callback, in)
 	nonce, ts := f.confirmNext(user)
-	f.click(user, "chatkeeper_step_confirm", nonce, ts)
+	f.confirm(user, nonce, ts, func() bool { _, done := f.completed(id); return done })
 	return f.wait(id)
+}
+
+// confirm clicks Confirm until it took effect. The fake shows a confirmation
+// message a moment before ChatKeeper has read Slack's answer to posting it,
+// and a click in that moment names a message it does not know yet. Clicking
+// a used button does nothing.
+func (f *workflowFixture) confirm(user, nonce, ts string, took func() bool) {
+	f.t.Helper()
+	for deadline := time.Now().Add(20 * time.Second); time.Now().Before(deadline); {
+		f.click(user, "chatkeeper_step_confirm", nonce, ts)
+		for i := 0; i < 25; i++ {
+			if took() {
+				return
+			}
+			time.Sleep(20 * time.Millisecond)
+		}
+	}
+	f.t.Fatal("confirmation click never took effect")
 }
 
 // click delivers a block_actions interaction as Slack would.

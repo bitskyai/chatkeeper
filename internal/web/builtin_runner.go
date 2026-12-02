@@ -707,7 +707,7 @@ func (a *App) deleteStep(ctx context.Context, entry config.Entry, k pluginapi.Ke
 		}
 		return a.saveExact(ctx, cur, k, run, locked, now)
 	}
-	out, e := a.deleteArchivedThread(ctx, entry, k, "Built-in workflow", guard)
+	out, e := a.deleteArchivedThread(ctx, entry, k, "Built-in workflow", guard, nil)
 	var kept *errKept
 	switch {
 	case errors.Is(e, errWorkflowChanged) && a.ruleMovedOn(ws, s):

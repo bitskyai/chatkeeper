@@ -481,11 +481,13 @@ func (m *Manager) CheckNow(ctx context.Context, id string) core.CheckReport {
 }
 
 // ArchiveNow captures one thread on request through the workspace's runtime.
+// A capture cut off or held back by ChatKeeper itself (SuspendCapture, a
+// reload) fails with core.ErrInterrupted.
 func (m *Manager) ArchiveNow(ctx context.Context, id string, k pluginapi.Key) (*pluginapi.Snapshot, error) {
 	m.reloadMu.Lock()
 	if m.suspended[id] > 0 {
 		m.reloadMu.Unlock()
-		return nil, errors.New("capture is paused while cleanup runs; try again when it finishes")
+		return nil, core.Interrupted("capture is paused while cleanup runs; try again when it finishes")
 	}
 	if m.paused[id] {
 		m.reloadMu.Unlock()
@@ -498,6 +500,17 @@ func (m *Manager) ArchiveNow(ctx context.Context, id string, k pluginapi.Key) (*
 	if r == nil {
 		return nil, errors.New("this workspace is not running; check ChatKeeper Settings")
 	}
+	// A request the runtime had not taken when it stopped is never answered
+	// by it: stop waiting with it.
+	ctx, cancel := context.WithCancelCause(ctx)
+	defer cancel(nil)
+	go func() {
+		select {
+		case <-r.done:
+			cancel(core.Interrupted("capture was paused before this thread was read; try again shortly"))
+		case <-ctx.Done():
+		}
+	}()
 	return r.Runtime.ArchiveNow(ctx, k)
 }
 

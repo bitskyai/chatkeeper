@@ -105,6 +105,8 @@ func TestPlainStepError(t *testing.T) {
 		fmt.Errorf("%w (state: starting); try again shortly", core.ErrCaptureNotRunning),
 		fmt.Errorf("wrapped: %w", errWorkflowChanged),
 		sayErr(wordsDeleteOff), errors.New("panic"),
+		errStepsOff, errNotOwner, errStepWaited, errCleanupBusy, core.ErrInterrupted,
+		stoppedDeleting(errWorkflowChanged, 1), stoppedDeleting(errStepsOff, 2),
 	}
 	for _, e := range known {
 		got := plainStepError(e)
@@ -153,7 +155,7 @@ func TestEveryStepErrorHasItsOwnSentence(t *testing.T) {
 	sentinels := []error{
 		core.ErrNotCaptured, core.ErrSourceMissing, core.ErrCaptureNotRunning, core.ErrCaptureNoResponse,
 		core.ErrArchiveTimeout, core.ErrCaptureFailed, errWorkflowChanged,
-		context.DeadlineExceeded, context.Canceled,
+		context.DeadlineExceeded, context.Canceled, core.ErrInterrupted,
 	}
 	for _, e := range sentinels {
 		got := plainStepError(fmt.Errorf("step: %w", e)).Error()

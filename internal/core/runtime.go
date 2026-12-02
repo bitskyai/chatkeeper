@@ -63,8 +63,11 @@ type Runtime struct {
 	setupPollUntil                    time.Time
 	checks                            chan checkRequest
 	archives                          chan archiveRequest
-	activity                          []Activity
-	realtimeUp, warnedNoLive          bool
+	// channelsRead is set once a check has filled active; like active it
+	// belongs to the capture goroutine.
+	channelsRead             bool
+	activity                 []Activity
+	realtimeUp, warnedNoLive bool
 	// failures remembers the last reported cause per thread so a persistent
 	// failure is logged and shown once per change, not on every poll.
 	failures map[pluginapi.Key]string
@@ -500,6 +503,7 @@ func (r *Runtime) backfill(ctx context.Context, s pluginapi.Session, trace *Chec
 	}
 	r.noteView(caps)
 	if !caps.ReadHistory {
+		r.channelsRead = true
 		// Nothing older can be read, so nothing older can match later.
 		if r.OnScanned != nil {
 			r.OnScanned("", viewOf(caps), Scan{})
@@ -522,6 +526,7 @@ func (r *Runtime) backfill(ctx context.Context, s pluginapi.Session, trace *Chec
 			r.active[ch] = true
 		}
 	}
+	r.channelsRead = true
 	r.polled.Store(int64(len(r.active)))
 	keys, e := r.Store.Keys(ctx)
 	if e != nil {

@@ -180,7 +180,7 @@ func plainStepError(err error) error {
 		return sayErr(wordsNotCaptured)
 	case errors.Is(err, core.ErrSourceMissing):
 		return sayErr(wordsSourceMissing)
-	case errors.Is(err, core.ErrCaptureNotRunning), errors.Is(err, core.ErrCaptureNoResponse):
+	case errors.Is(err, core.ErrCaptureNotRunning), errors.Is(err, core.ErrCaptureNoResponse), errors.Is(err, core.ErrInterrupted):
 		return sayErr(wordsCaptureBusy)
 	case errors.Is(err, core.ErrArchiveTimeout), errors.Is(err, context.DeadlineExceeded), errors.Is(err, context.Canceled):
 		return sayErr(wordsTooSlow)

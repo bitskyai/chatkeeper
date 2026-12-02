@@ -29,6 +29,22 @@ type captureFailure struct{ cause string }
 func (e captureFailure) Error() string        { return e.cause }
 func (e captureFailure) Is(target error) bool { return target == ErrCaptureFailed }
 
+// ErrInterrupted reports (errors.Is) a capture the source never refused:
+// capture stopped, or had not started, for a reason of ChatKeeper's own, such
+// as a deletion pausing it or changed settings. The same request may succeed
+// once capture runs again.
+var ErrInterrupted = errors.New("capture was interrupted")
+
+type interrupted string
+
+func (e interrupted) Error() string        { return string(e) }
+func (e interrupted) Is(target error) bool { return target == ErrInterrupted }
+
+// Interrupted is an ErrInterrupted with its own sentence.
+func Interrupted(message string) error { return interrupted(message) }
+
+var errStopped = Interrupted("ChatKeeper paused capture before this thread was read; try again shortly")
+
 type archiveRequest struct {
 	ctx  context.Context
 	key  pluginapi.Key
@@ -44,42 +60,74 @@ type archiveResult struct {
 // boundaries, content validation and storage verification still apply. It
 // returns the stored snapshot.
 func (r *Runtime) ArchiveNow(ctx context.Context, k pluginapi.Key) (*pluginapi.Snapshot, error) {
-	if h := r.Health(); r.archives == nil || h.State != "running" {
+	switch h := r.Health(); {
+	case r.archives == nil:
+		return nil, fmt.Errorf("%w; try again shortly", ErrCaptureNotRunning)
+	case h.State == "running":
+	case h.State == "" || h.State == "starting" || h.State == "stopped":
+		return nil, fmt.Errorf("%w: %w", ErrCaptureNotRunning, Interrupted("state: "+h.State+"; try again shortly"))
+	default:
 		return nil, fmt.Errorf("%w (state: %s); try again shortly", ErrCaptureNotRunning, h.State)
 	}
 	req := archiveRequest{ctx: ctx, key: k, done: make(chan archiveResult, 1)}
 	select {
 	case r.archives <- req:
 	case <-ctx.Done():
+		if e := context.Cause(ctx); errors.Is(e, ErrInterrupted) {
+			return nil, e
+		}
 		return nil, ErrCaptureNoResponse
 	}
 	select {
 	case res := <-req.done:
 		return res.snapshot, res.err
 	case <-ctx.Done():
+		// The capture may have ended in the same moment.
+		select {
+		case res := <-req.done:
+			return res.snapshot, res.err
+		default:
+		}
+		if e := context.Cause(ctx); errors.Is(e, ErrInterrupted) {
+			return nil, e
+		}
 		return nil, ErrArchiveTimeout
 	}
 }
 
 func (r *Runtime) archiveNow(ctx context.Context, s pluginapi.Session, req archiveRequest) error {
 	k := req.key
+	if !r.channelsRead {
+		// A session that just started: its first check names the channels.
+		req.done <- archiveResult{err: errStopped}
+		return nil
+	}
 	if !r.active[k.Channel] {
 		req.done <- archiveResult{err: ErrNotCaptured}
 		return nil
 	}
 	if req.ctx.Err() != nil {
-		req.done <- archiveResult{err: req.ctx.Err()}
+		req.done <- archiveResult{err: ErrArchiveTimeout}
 		return nil
 	}
 	changed, e := r.captureWith(ctx, s, k, "", true)
 	r.noteResult(ctx, k, changed, e)
 	if e != nil {
+		// A stopping runtime (a deletion pausing capture, a reload) cancels
+		// ctx: not the thread's failure, and no error to show anyone.
+		if ctx.Err() != nil {
+			req.done <- archiveResult{err: errStopped}
+			return e
+		}
 		req.done <- archiveResult{err: captureFailure{cause: r.Cause(e)}}
 		return e
 	}
 	snap, e := r.Store.Read(ctx, k)
 	if e == nil && (snap == nil || len(snap.Messages) == 0) {
 		e = ErrSourceMissing
+	}
+	if e != nil && ctx.Err() != nil {
+		e = errStopped
 	}
 	req.done <- archiveResult{snapshot: snap, err: e}
 	return nil

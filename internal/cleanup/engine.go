@@ -89,29 +89,31 @@ func validProgress(j *journal, targets []string) bool {
 // Run performs no driver calls during preview. Network calls never hold archive locks.
 func Run(ctx context.Context, w pluginapi.Workspace, s *storage.Folder, d pluginapi.CleanupDriver, apply bool, progress ...func(Report)) Report {
 	slog.Info("cleanup step", "workspace", w.ID, "apply", apply)
-	return run(ctx, w, s, d, apply, nil, nil, progress...)
+	return run(ctx, w, s, d, apply, nil, nil, nil, progress...)
 }
 
 // RunThread previews one archived thread (no driver calls) with every gate of Run.
 func RunThread(ctx context.Context, w pluginapi.Workspace, s *storage.Folder, k pluginapi.Key) Report {
 	slog.Info("cleanup step", "workspace", w.ID, "apply", false, "channel", k.Channel, "root", k.RootTS)
-	return run(ctx, w, s, nil, false, nil, &k)
+	return run(ctx, w, s, nil, false, nil, &k, nil)
 }
 
-// ApplyBoundThread deletes one thread, refusing any proof absent from its preview.
-func ApplyBoundThread(ctx context.Context, w pluginapi.Workspace, s *storage.Folder, d pluginapi.CleanupDriver, k pluginapi.Key, preview Report, progress func(Report)) Report {
+// ApplyBoundThread deletes one thread, refusing any proof absent from its
+// preview. admit, when set, is asked again right before every delete request
+// (including each rate-limit retry); an error from it deletes nothing more.
+func ApplyBoundThread(ctx context.Context, w pluginapi.Workspace, s *storage.Folder, d pluginapi.CleanupDriver, k pluginapi.Key, preview Report, admit func() error, progress func(Report)) Report {
 	slog.Info("cleanup step", "workspace", w.ID, "apply", true, "channel", k.Channel, "root", k.RootTS)
-	return run(ctx, w, s, d, true, &preview, &k, progress)
+	return run(ctx, w, s, d, true, &preview, &k, admit, progress)
 }
 
 // ApplyBound refuses any snapshot proof absent from the approved offline preview.
 func ApplyBound(ctx context.Context, w pluginapi.Workspace, s *storage.Folder, d pluginapi.CleanupDriver, preview Report) Report {
-	return run(ctx, w, s, d, true, &preview, nil)
+	return run(ctx, w, s, d, true, &preview, nil, nil)
 }
 func ApplyBoundProgress(ctx context.Context, w pluginapi.Workspace, s *storage.Folder, d pluginapi.CleanupDriver, preview Report, progress func(Report)) Report {
-	return run(ctx, w, s, d, true, &preview, nil, progress)
+	return run(ctx, w, s, d, true, &preview, nil, nil, progress)
 }
-func run(ctx context.Context, w pluginapi.Workspace, s *storage.Folder, d pluginapi.CleanupDriver, apply bool, expected *Report, only *pluginapi.Key, progress ...func(Report)) Report {
+func run(ctx context.Context, w pluginapi.Workspace, s *storage.Folder, d pluginapi.CleanupDriver, apply bool, expected *Report, only *pluginapi.Key, admit func() error, progress ...func(Report)) Report {
 	r := Report{Workspace: w.ID, Enabled: w.Cleanup.Enabled, Applied: w.Cleanup.Enabled && apply, Threads: []Thread{}}
 	if !w.Cleanup.Enabled {
 		r.Reason = "cleanup disabled"
@@ -134,7 +136,7 @@ func run(ctx context.Context, w pluginapi.Workspace, s *storage.Folder, d plugin
 		e = s.WithCleanup(ctx, func(v *storage.CleanupView) error {
 			if expected != nil {
 				fresh := Thread{Channel: k.Channel, RootTS: k.RootTS, Status: "blocked", Results: []Result{}}
-				if e := runThread(ctx, w, k, v, nil, false, &fresh); e != nil {
+				if e := runThread(ctx, w, k, v, nil, false, &fresh, nil); e != nil {
 					return e
 				}
 				approved := false
@@ -153,7 +155,7 @@ func run(ctx context.Context, w pluginapi.Workspace, s *storage.Folder, d plugin
 					return nil
 				}
 			}
-			return runThread(ctx, w, k, v, d, apply, &t, func() {
+			return runThread(ctx, w, k, v, d, apply, &t, admit, func() {
 				partial := r
 				partial.Threads = append(append([]Thread{}, r.Threads...), t)
 				for _, notify := range progress {
@@ -207,7 +209,7 @@ func run(ctx context.Context, w pluginapi.Workspace, s *storage.Folder, d plugin
 	}
 	return r
 }
-func runThread(ctx context.Context, w pluginapi.Workspace, k pluginapi.Key, v *storage.CleanupView, d pluginapi.CleanupDriver, apply bool, t *Thread, progress ...func()) (runErr error) {
+func runThread(ctx context.Context, w pluginapi.Workspace, k pluginapi.Key, v *storage.CleanupView, d pluginapi.CleanupDriver, apply bool, t *Thread, admit func() error, progress ...func()) (runErr error) {
 	defer func() {
 		if recover() != nil {
 			runErr = errors.New("cleanup driver or storage operation panicked")
@@ -444,6 +446,11 @@ func runThread(ctx context.Context, w pluginapi.Workspace, k pluginapi.Key, v *s
 			}
 			if reason != "" {
 				return errors.New(reason)
+			}
+			if admit != nil {
+				if e = admit(); e != nil {
+					return e
+				}
 			}
 			fresh, e = v.Read(ctx, k)
 			if e != nil || fresh == nil || hash(fresh.Documents["manifest.json"]) != j.Proof {
