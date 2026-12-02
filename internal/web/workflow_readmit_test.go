@@ -214,3 +214,23 @@ func TestWorkflowSearchReadmittedAfterSearching(t *testing.T) {
 		})
 	}
 }
+
+// Punctuation and search operators are words; text with no letter or digit
+// gets a plain sentence, not a search error.
+func TestWorkflowSearchPlainWords(t *testing.T) {
+	f := newWorkflowFixture(t, true)
+	wantSaved(t, f.runAs("UOWNER", pluginapi.ActionArchiveThread, map[string]any{"message_link": raceLink}))
+	run := func(q string) (pluginapi.ActionResult, error) {
+		return f.a.runAction(f.a.ctx, "fixture", pluginapi.ActionRequest{Action: pluginapi.ActionSearchArchive, Query: q, Actor: "UOWNER", VerifiedActor: "UOWNER", Access: staleAccess{now: func() bool { return true }}})
+	}
+	for _, q := range []string{"Deploy OR", "NEAR(Deploy", "^Deploy", "text:Deploy", `"Deploy`, "Deploy*"} {
+		if _, err := run(q); err != nil {
+			t.Fatalf("%q: %v", q, err)
+		}
+	}
+	for _, q := range []string{`"`, "* ( )", "^"} {
+		if _, err := run(q); err == nil || !strings.Contains(err.Error(), "nothing to search for") {
+			t.Fatalf("%q: %v", q, err)
+		}
+	}
+}

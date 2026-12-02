@@ -19,7 +19,7 @@ func TestTextQueryWithSyntaxCharactersFindsThread(t *testing.T) {
 		t.Fatal(e)
 	}
 	v.Documents = nil
-	v.Messages[0]["text"] = `see https://example.test/archives/C000/p1700000000000100 for Q4: plan, the foo-bar "quote" a AND (x) note`
+	v.Messages[0]["text"] = `see https://example.test/archives/C000/p1700000000000100 for Q4: plan, the foo-bar "quote" a AND (x) note x² Cafe\u0301 naïve`
 	if _, e := st.Save(ctx, k, *v); e != nil {
 		t.Fatal(e)
 	}
@@ -33,8 +33,10 @@ func TestTextQueryWithSyntaxCharactersFindsThread(t *testing.T) {
 		"foo-bar",
 		"a AND",
 		"(x",
-		"archive OR reply", // valid FTS5 keeps its meaning
-		"arch*",
+		"foo-bar plan",
+		"plan^",
+		"note*",
+		"x² café",
 		"東京",
 	} {
 		p, e := s.Search(ctx, Query{Q: q, Text: true})
@@ -42,7 +44,7 @@ func TestTextQueryWithSyntaxCharactersFindsThread(t *testing.T) {
 			t.Fatalf("%q: %+v %v", q, p, e)
 		}
 	}
-	for _, q := range []string{"https://example.test/archives/C999", "Q5: plan"} {
+	for _, q := range []string{"https://example.test/archives/C999", "Q5: plan", "plan OR zzzmissing", "plan NEAR zzzmissing", "arch*", "body:zzz", "body:note", "^plan zzzmissing", "NOT plan"} {
 		p, e := s.Search(ctx, Query{Q: q, Text: true})
 		if e != nil || len(p.Results) != 0 {
 			t.Fatalf("%q matched: %+v %v", q, p, e)
@@ -50,7 +52,7 @@ func TestTextQueryWithSyntaxCharactersFindsThread(t *testing.T) {
 	}
 	// Nothing to search for is still an unreadable search.
 	for _, q := range []string{`"`, "*", "(", ": -"} {
-		if _, e := s.Search(ctx, Query{Q: q, Text: true}); !errors.Is(e, ErrQuery) {
+		if _, e := s.Search(ctx, Query{Q: q, Text: true}); !errors.Is(e, ErrNoWords) || !errors.Is(e, ErrQuery) {
 			t.Fatalf("%q: %v", q, e)
 		}
 	}

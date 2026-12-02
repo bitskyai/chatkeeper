@@ -54,8 +54,8 @@ type Query struct {
 	To        string `json:"to,omitempty"`
 	Limit     int    `json:"limit,omitempty"`
 	After     string `json:"after,omitempty"`
-	// Text marks Q as words someone typed rather than FTS5 syntax: when Q
-	// does not parse as FTS5, each word is matched literally instead.
+	// Text marks Q as plain words someone typed, never FTS5 syntax: each word
+	// is quoted and all must match (OR, NEAR, ^, col: and * are just text).
 	Text bool `json:"text,omitempty"`
 }
 type Hit struct {
