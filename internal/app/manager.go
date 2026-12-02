@@ -23,12 +23,16 @@ type SecretResolver interface {
 	Get(string) (string, string, error)
 }
 type Running struct {
-	Entry            config.Entry
-	Runtime          *core.Runtime
-	Store            *storage.Folder
-	cancel           context.CancelFunc
-	done             chan struct{}
-	fingerprint      [32]byte
+	Entry       config.Entry
+	Runtime     *core.Runtime
+	Store       *storage.Folder
+	cancel      context.CancelFunc
+	done        chan struct{}
+	fingerprint [32]byte
+	// settings fingerprints the workspace and its credentials only, so a
+	// runtime can take over from one stopped by a pause or a suspension
+	// (carry.go).
+	settings         [32]byte
 	Paused           bool
 	Suspended        bool
 	SuspensionReason string
@@ -74,7 +78,13 @@ type Manager struct {
 	suspended map[string]int
 	// standby holds, per workspace, the session that keeps actions arriving
 	// while capture is suspended (standby.go); reloadMu guards it.
-	standby    map[string]*standby
+	standby map[string]*standby
+	// carry holds what a stopped runtime knew, for the next one of the
+	// same workspace (carry.go); reloadMu guards it.
+	carry map[string]carried
+	// held keeps, per workspace, the events that arrived while no runtime
+	// ran (carry.go); mu guards it.
+	held       map[string]*held
 	paused     map[string]bool
 	watched    [2]os.FileInfo
 	retry      bool
@@ -83,7 +93,7 @@ type Manager struct {
 }
 
 func New(ctx context.Context, path string, secrets SecretResolver, client *http.Client) *Manager {
-	return &Manager{ctx: ctx, Path: path, Secrets: secrets, HTTP: client, running: map[string]*Running{}, paused: map[string]bool{}, suspended: map[string]int{}, standby: map[string]*standby{}}
+	return &Manager{ctx: ctx, Path: path, Secrets: secrets, HTTP: client, running: map[string]*Running{}, paused: map[string]bool{}, suspended: map[string]int{}, standby: map[string]*standby{}, carry: map[string]carried{}, held: map[string]*held{}}
 }
 func (m *Manager) Generation() int { m.mu.Lock(); defer m.mu.Unlock(); return m.generation }
 func (m *Manager) List() []*Running {
@@ -178,6 +188,11 @@ func (m *Manager) reload() (err error) {
 			S bool
 		}{entry.Workspace, entry.Credentials, m.paused[entry.Workspace.ID], m.suspended[entry.Workspace.ID] > 0})
 		fp := sha256.Sum256(b)
+		b, _ = json.Marshal(struct {
+			W pluginapi.Workspace
+			C map[string]string
+		}{entry.Workspace, entry.Credentials})
+		settings := sha256.Sum256(b)
 		if prior := current[entry.Workspace.ID]; prior != nil && prior.fingerprint == fp {
 			next[entry.Workspace.ID] = prior
 			continue
@@ -190,7 +205,7 @@ func (m *Manager) reload() (err error) {
 			m.setError("Cannot open archive; running configuration retained")
 			return errors.New("cannot open archive")
 		}
-		r := &Running{Entry: entry, Store: store, cancel: func() {}, done: make(chan struct{}), fingerprint: fp, Paused: m.paused[entry.Workspace.ID], Suspended: m.suspended[entry.Workspace.ID] > 0}
+		r := &Running{Entry: entry, Store: store, cancel: func() {}, done: make(chan struct{}), fingerprint: fp, settings: settings, Paused: m.paused[entry.Workspace.ID], Suspended: m.suspended[entry.Workspace.ID] > 0}
 		if r.Suspended {
 			r.SuspensionReason = "cleanup running"
 		}
@@ -299,6 +314,18 @@ func (m *Manager) reload() (err error) {
 	for id, r := range current {
 		if next[id] != r {
 			m.stop(r)
+			m.keep(id, r)
+		}
+	}
+	for _, r := range opened {
+		if !r.Paused && !r.Suspended {
+			m.resume(r)
+		}
+	}
+	for id := range m.carry {
+		// Kept only for a runtime that is to come.
+		if n := next[id]; n == nil || !n.Paused && !n.Suspended {
+			delete(m.carry, id)
 		}
 	}
 	for _, r := range opened {

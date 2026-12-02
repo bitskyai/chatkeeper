@@ -172,15 +172,42 @@ func (r *Runtime) serveArchives(ctx context.Context, s pluginapi.Session, serveC
 		if !ok {
 			break
 		}
-		key := pluginapi.Key{Channel: event.Channel, RootTS: event.RootTS}
-		if !r.active[key.Channel] || event.Kind != "reaction" && !r.marked[key] {
-			continue
-		}
-		if _, e := r.refresh(asked, s, key, event.ItemTS); fatal(e) {
+		if _, e := r.handle(asked, s, event); fatal(e) {
 			return e
 		}
 	}
 	return nil
+}
+
+// callServing makes a read of a check of all channels, which may wait long
+// when the platform asks to, off the capture goroutine, and meanwhile serves
+// on it what serveArchives serves, a new reaction among them: a check after
+// a restart must not hold back live events (#148). fn touches no capture
+// state. It needs the channels read (r.active) first. fn bounds and
+// contains its own calls to the plugin (Call).
+func callServing[T any](ctx context.Context, r *Runtime, s pluginapi.Session, serveChecks bool, fn func(context.Context) (T, error)) (T, error) {
+	type result struct {
+		v T
+		e error
+	}
+	done := make(chan result, 1)
+	go func() {
+		v, e := fn(ctx)
+		done <- result{v, e}
+	}()
+	tick := time.NewTicker(50 * time.Millisecond)
+	defer tick.Stop()
+	for {
+		select {
+		case res := <-done:
+			return res.v, res.e
+		case <-tick.C:
+			if e := r.serveArchives(ctx, s, serveChecks); fatal(e) {
+				var zero T
+				return zero, e
+			}
+		}
+	}
 }
 
 // pauseServing waits d inside a check, still serving the captures asked for

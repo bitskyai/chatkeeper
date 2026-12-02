@@ -15,9 +15,10 @@ import (
 // the live connection actions arrive on. An action the platform cannot
 // deliver is failed by the platform in its own words and never reaches the
 // host. So while a workspace that runs actions is suspended, a second session
-// of the same plugin listens for actions only (pluginapi.ActionListener): it
-// captures nothing, and the host's action handlers already wait for capture
-// and check everything again afterwards.
+// of the same plugin listens for actions (pluginapi.ActionListener). It
+// captures nothing itself: the other events it receives are kept and handed
+// to capture when it runs again (carry.go), and the host's action handlers
+// already wait for capture and check everything again afterwards.
 //
 // Invariant (#138, #140): once a workspace that takes actions has a
 // connection the platform said hello on, one such connection is open at
@@ -160,7 +161,15 @@ func (m *Manager) startStandby(id string, r *Running) *standby {
 		sb.session = s
 		sb.mu.Unlock()
 		if l, ok := s.(pluginapi.ActionListener); ok {
-			_ = l.ListenActions(ctx, func() {
+			// Every other event goes where capture's would: to the
+			// runtime, or kept for its return (carry.go).
+			sink := func(e pluginapi.Event) bool {
+				m.mu.Lock()
+				defer m.mu.Unlock()
+				m.deliverLocked(id, e)
+				return true
+			}
+			_ = l.ListenActions(ctx, sink, func() {
 				sb.mu.Lock()
 				sb.greeted = true
 				sb.mu.Unlock()

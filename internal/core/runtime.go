@@ -89,6 +89,26 @@ type Runtime struct {
 	// promptSweep is set when the next check of all channels is waited for
 	// rather than routine (see pluginapi.WithRoutine).
 	promptSweep atomic.Bool
+	// catchUp is set by Resume when nothing was missed while capture was
+	// stopped: until catchUpUntil, the checks of all channels that start
+	// before capture's live connection is open, and the first after,
+	// read only what is new and leave the saved threads to a later check.
+	// It belongs to the capture goroutine.
+	catchUp      bool
+	catchUpUntil time.Time
+	// inflight are the events taken from the queue and being handled, or
+	// whose handling the runtime's stop cut short: Carry hands them on
+	// (ack after handling). It belongs to the capture goroutine.
+	inflight []pluginapi.Event
+	// sweeping counts, per thread, the reads a check of all channels makes
+	// of it off the capture goroutine; captured is when other work last
+	// captured such a thread (captures counts them). See sweepRefresh.
+	sweeping map[pluginapi.Key]int
+	captured map[pluginapi.Key]uint64
+	captures uint64
+	// interrupted is set when the runtime stopped while its session was
+	// down: events may have been missed meanwhile (see Carry).
+	interrupted bool
 }
 
 func New(ws pluginapi.Workspace, p pluginapi.Plugin, env pluginapi.Env, store storage.Store) *Runtime {
@@ -98,7 +118,7 @@ func New(ws pluginapi.Workspace, p pluginapi.Plugin, env pluginapi.Env, store st
 	}
 	env.Credentials = scoped
 	env.Log = pluginapi.RedactingLogger(env.Log, scoped)
-	return &Runtime{Workspace: ws, Plugin: p, Env: env, Store: store, Queue: NewQueue(1024), HookTimeout: 30 * time.Second, StopTimeout: 10 * time.Second, Backoff: 5 * time.Second, marked: map[pluginapi.Key]bool{}, failures: map[pluginapi.Key]string{}, gaps: map[pluginapi.Key][]pluginapi.Gap{}, active: map[string]bool{}, names: map[string]string{}, watermarks: map[string]time.Time{}, checks: make(chan checkRequest), archives: make(chan archiveRequest)}
+	return &Runtime{Workspace: ws, Plugin: p, Env: env, Store: store, Queue: NewQueue(1024), HookTimeout: 30 * time.Second, StopTimeout: 10 * time.Second, Backoff: 5 * time.Second, marked: map[pluginapi.Key]bool{}, failures: map[pluginapi.Key]string{}, gaps: map[pluginapi.Key][]pluginapi.Gap{}, active: map[string]bool{}, names: map[string]string{}, watermarks: map[string]time.Time{}, sweeping: map[pluginapi.Key]int{}, captured: map[pluginapi.Key]uint64{}, checks: make(chan checkRequest), archives: make(chan archiveRequest)}
 }
 func (r *Runtime) Health() Health { r.mu.RLock(); defer r.mu.RUnlock(); return r.health }
 
@@ -369,56 +389,102 @@ func (r *Runtime) capture(ctx context.Context, s pluginapi.Session, k pluginapi.
 
 // captureWith archives k; force replaces the reaction rule with an explicit
 // request (a workflow step), every other check is unchanged.
-func (r *Runtime) captureWith(ctx context.Context, s pluginapi.Session, k pluginapi.Key, item string, force bool) (bool, error) {
+func (r *Runtime) captureWith(ctx context.Context, s pluginapi.Session, k pluginapi.Key, item string, force bool) (changed bool, e error) {
+	// A check of all channels reading k meanwhile must not apply what it
+	// read, which this capture overtakes if it succeeds (sweepRefresh).
+	defer func() { r.noteCaptured(k, e) }()
+	read, e := r.readCapture(ctx, s, k, item, force)
+	if e != nil {
+		return false, e
+	}
+	return r.applyCapture(ctx, k, read)
+}
+
+// captureRead is what one capture of a thread read from the platform and
+// the folder, before any of it is applied.
+type captureRead struct {
+	// off: the Save step is off; nothing is applied.
+	off      bool
+	previous *pluginapi.Snapshot
+	// missing: the thread is gone from the platform.
+	missing bool
+	// unmatched: the rule does not match and nothing is saved yet.
+	unmatched bool
+	snapshot  pluginapi.Snapshot
+}
+
+// readCapture makes the reads of a capture of k. It touches no capture
+// state, so a check of all channels can make it off the capture goroutine.
+func (r *Runtime) readCapture(ctx context.Context, s pluginapi.Session, k pluginapi.Key, item string, force bool) (captureRead, error) {
 	if r.Workspace.Workflow.SaveOff && !force {
 		// The Save step is off: a reaction saves nothing, and a thread saved
 		// earlier is left as it is.
-		return false, nil
+		return captureRead{off: true}, nil
 	}
 	root, e := Call(ctx, r.HookTimeout, func(c context.Context) (pluginapi.Root, error) { return s.Root(c, k.Channel, k.RootTS) })
 	if e != nil {
-		return false, e
+		return captureRead{}, e
 	}
 	previous, e := r.Store.Read(ctx, k)
 	if e != nil {
-		return false, e
+		return captureRead{}, e
 	}
+	read := captureRead{previous: previous}
 	if root.TS == "" {
-		return r.observeMissing(ctx, k, previous)
+		read.missing = true
+		return read, nil
 	}
 	matched, e := r.triggered(ctx, s, k, item, root)
 	if e != nil {
-		return false, e
+		return captureRead{}, e
 	}
 	matched = matched || force
 	if !matched && previous == nil {
-		delete(r.marked, k)
-		return false, nil
+		read.unmatched = true
+		return read, nil
 	}
 	snapshot, e := Call(ctx, r.HookTimeout, func(c context.Context) (pluginapi.Snapshot, error) { return s.Snapshot(c, k.Channel, root, previous) })
 	if e != nil {
-		return false, e
+		return captureRead{}, e
 	}
 	e = Guard(ctx, r.HookTimeout, func(c context.Context) error { return r.Plugin.Content().Validate(c, snapshot) })
 	if e != nil {
-		return false, e
+		return captureRead{}, e
 	}
 	root, e = Call(ctx, r.HookTimeout, func(c context.Context) (pluginapi.Root, error) { return s.Root(c, k.Channel, k.RootTS) })
 	if e != nil {
-		return false, e
+		return captureRead{}, e
 	}
 	if root.TS == "" {
-		return r.observeMissing(ctx, k, previous)
+		read.missing = true
+		return read, nil
 	}
 	matched, e = r.triggered(ctx, s, k, item, root)
 	if e != nil {
-		return false, e
+		return captureRead{}, e
 	}
 	matched = matched || force
 	if !matched && previous == nil {
+		read.unmatched = true
+		return read, nil
+	}
+	read.snapshot = snapshot
+	return read, nil
+}
+
+// applyCapture saves what readCapture read and updates the capture state;
+// on the capture goroutine only.
+func (r *Runtime) applyCapture(ctx context.Context, k pluginapi.Key, read captureRead) (bool, error) {
+	switch {
+	case read.off:
+		return false, nil
+	case read.missing:
+		return r.observeMissing(ctx, k, read.previous)
+	case read.unmatched:
 		delete(r.marked, k)
 		return false, nil
 	}
+	snapshot := read.snapshot
 	changed, e := r.Store.Save(ctx, k, snapshot)
 	if e != nil {
 		return false, e
@@ -542,6 +608,22 @@ func (r *Runtime) backfill(ctx context.Context, s pluginapi.Session, trace *Chec
 	now := r.now()
 	repairKeys, repairGeneration := r.Queue.Repairs()
 	full := trace != nil || repairGeneration > 0 || r.lastFull.IsZero() || now.Sub(r.lastFull) >= time.Hour
+	// A check after a short stop that missed nothing (Resume) reads only
+	// what was posted or marked since: the events of the stop were kept,
+	// and the saved threads are read again by the next timed check. Read
+	// all again, it took minutes after every delete (#148).
+	catchUp := false
+	if trace == nil && r.catchUp {
+		catchUp = now.Before(r.catchUpUntil)
+		// The live connection's own request for a check, made as it opens,
+		// is covered as well: nothing was missed meanwhile.
+		if h := r.Health(); !catchUp || h.RealtimeConnected || !h.Realtime {
+			r.catchUp = false
+		}
+	}
+	if catchUp {
+		full = repairGeneration > 0
+	}
 	changed := 0
 	var lastErr error
 	channels := make([]string, 0, len(r.active))
@@ -582,7 +664,9 @@ func (r *Runtime) backfill(ctx context.Context, s pluginapi.Session, trace *Chec
 				oldest = fmt.Sprintf("%d.%06d", water.Unix(), water.Nanosecond()/1000)
 			}
 		}
-		roots, e := Call(ctx, r.HookTimeout, func(c context.Context) ([]pluginapi.RootRef, error) { return s.History(c, channel, oldest) })
+		roots, e := callServing(ctx, r, s, trace == nil, func(c context.Context) ([]pluginapi.RootRef, error) {
+			return Call(c, r.HookTimeout, func(c context.Context) ([]pluginapi.RootRef, error) { return s.History(c, channel, oldest) })
+		})
 		if fatal(e) {
 			return changed, e
 		}
@@ -672,8 +756,10 @@ func (r *Runtime) backfill(ctx context.Context, s pluginapi.Session, trace *Chec
 						continue
 					}
 					read := func() ([]pluginapi.ReplyReaction, error) {
-						return Call(ctx, r.HookTimeout, func(c context.Context) ([]pluginapi.ReplyReaction, error) {
-							return inspector.ReplyReactions(c, []pluginapi.RootRef{root}, names)
+						return callServing(ctx, r, s, trace == nil, func(c context.Context) ([]pluginapi.ReplyReaction, error) {
+							return Call(c, r.HookTimeout, func(c context.Context) ([]pluginapi.ReplyReaction, error) {
+								return inspector.ReplyReactions(c, []pluginapi.RootRef{root}, names)
+							})
 						})
 					}
 					replies, err := read()
@@ -703,7 +789,7 @@ func (r *Runtime) backfill(ctx context.Context, s pluginapi.Session, trace *Chec
 						if !inspectReplies || !trigger[reply.Name] {
 							continue
 						}
-						ok, err := r.refresh(ctx, s, k, reply.TS)
+						ok, err := r.sweepRefresh(ctx, s, k, reply.TS, trace == nil)
 						if fatal(err) {
 							return changed, err
 						}
@@ -728,7 +814,7 @@ func (r *Runtime) backfill(ctx context.Context, s pluginapi.Session, trace *Chec
 			if err := ctx.Err(); err != nil {
 				return changed, err
 			}
-			if k.Channel == channel {
+			if k.Channel == channel && !catchUp {
 				set[k] = true
 			}
 		}
@@ -738,7 +824,7 @@ func (r *Runtime) backfill(ctx context.Context, s pluginapi.Session, trace *Chec
 				continue
 			}
 			k := pluginapi.Key{Channel: event.Channel, RootTS: event.RootTS}
-			ok, err := r.refresh(ctx, s, k, event.ItemTS)
+			ok, err := r.sweepRefresh(ctx, s, k, event.ItemTS, trace == nil)
 			if fatal(err) {
 				return changed, err
 			}
@@ -799,7 +885,7 @@ func (r *Runtime) backfill(ctx context.Context, s pluginapi.Session, trace *Chec
 					return changed, e
 				}
 			}
-			ok, e := r.Refresh(ctx, s, k)
+			ok, e := r.sweepRefresh(ctx, s, k, "", trace == nil)
 			if e != nil && !fatal(e) && trace == nil && !broken[k] && waited < sweepPatience && ctx.Err() == nil {
 				// Again, after the other threads and a pause.
 				again[k], pause = true, true
@@ -892,6 +978,8 @@ func (r *Runtime) Run(ctx context.Context) {
 		r.state("starting", "")
 		e := r.runOnce(ctx)
 		if r.Health().State == "quarantined" {
+			// A stuck session's live connection is not to be trusted.
+			r.interrupted = true
 			return
 		}
 		if ctx.Err() != nil {
@@ -908,17 +996,24 @@ func (r *Runtime) Run(ctx context.Context) {
 		}
 		if errors.Is(e, ErrTimeout) {
 			r.state("quarantined", "timeout")
+			r.interrupted = true
 			return
 		}
 		r.state("failed", class(e))
 		select {
 		case <-ctx.Done():
+			// Stopped between two sessions: no live connection was open.
+			r.interrupted = true
 			return
 		case <-time.After(delay):
 		}
 		delay = min(delay*2, 5*time.Minute)
 	}
 }
+
+// realtimeWatch is how often a session's live connection state is read.
+const realtimeWatch = 250 * time.Millisecond
+
 func (r *Runtime) runOnce(ctx context.Context) error {
 	child, cancel := context.WithCancel(ctx)
 	defer cancel()
@@ -978,6 +1073,26 @@ func (r *Runtime) runOnce(ctx context.Context) error {
 			startErr = Contain(s.Start(child, r.enqueue))
 		}()
 	}
+	// The connection's state is read on its own clock, not only between
+	// two events: a check of all channels can take minutes when the
+	// platform asks to wait, and the host closes its actions-only
+	// connection, which drops every other event, only once this one is
+	// reported open.
+	watched := make(chan struct{})
+	go func() {
+		defer close(watched)
+		tick := time.NewTicker(realtimeWatch)
+		defer tick.Stop()
+		for {
+			select {
+			case <-child.Done():
+				return
+			case <-tick.C:
+				r.observeRealtime(s)
+			}
+		}
+	}()
+	defer func() { cancel(); <-watched }()
 	interval := r.Workspace.PollInterval
 	if interval <= 0 {
 		interval = 120 * time.Second
@@ -1050,11 +1165,7 @@ func (r *Runtime) runOnce(ctx context.Context) error {
 			// plugin's reserve to the work about one thread.
 			_, e = r.Backfill(pluginapi.WithSweep(pluginapi.WithRoutine(child, !r.promptSweep.Swap(false)), true), s)
 		} else {
-			key := pluginapi.Key{Channel: event.Channel, RootTS: event.RootTS}
-			if !r.active[key.Channel] || event.Kind != "reaction" && !r.marked[key] {
-				continue
-			}
-			_, e = r.refresh(child, s, key, event.ItemTS)
+			_, e = r.handle(child, s, event)
 		}
 		if fatal(e) {
 			return e
@@ -1077,6 +1188,11 @@ func (s Supervisor) Run(ctx context.Context) {
 	}
 	wg.Wait()
 }
+
+// Deliver hands the runtime an event received for it elsewhere, such as on
+// the connection that stood in for its own while it was stopped. It may be
+// called before Run and from any goroutine.
+func (r *Runtime) Deliver(e pluginapi.Event) bool { return r.enqueue(e) }
 
 func (r *Runtime) enqueue(e pluginapi.Event) bool {
 	if e.Kind == pluginapi.EventChannel {

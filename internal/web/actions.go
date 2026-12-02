@@ -37,6 +37,8 @@ const maxActionJobs = 4
 
 var errBusy error = sayErr("ChatKeeper is busy running other workflow steps. Run the workflow again in a minute.")
 
+var errClosing error = sayErr("ChatKeeper is closing. Run the workflow again once ChatKeeper is open.")
+
 // actionHost runs workflow-step actions for one workspace. It owns the
 // goroutine so a delete can suspend capture (stopping the session that
 // received the request) and still report its result.
@@ -55,7 +57,19 @@ func (h actionHost) Dispatch(req pluginapi.ActionRequest, complete pluginapi.Act
 		complete(ctx, pluginapi.ActionResult{}, errBusy)
 		return
 	}
+	// A step may arrive while Close waits for the running ones: it is
+	// refused, never added to a wait already under way.
+	h.a.actionMu.Lock()
+	if h.a.actionsClosed {
+		h.a.actionMu.Unlock()
+		<-h.a.actionSlots
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		defer cancel()
+		complete(ctx, pluginapi.ActionResult{}, errClosing)
+		return
+	}
 	h.a.actionJobs.Add(1)
+	h.a.actionMu.Unlock()
 	go func() {
 		defer h.a.actionJobs.Done()
 		defer func() { <-h.a.actionSlots }()

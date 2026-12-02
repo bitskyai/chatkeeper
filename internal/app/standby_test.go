@@ -30,8 +30,9 @@ func (d dispatched) Dispatch(req pluginapi.ActionRequest, complete pluginapi.Act
 }
 
 // standbyManager runs one workspace with a live connection; steps says
-// whether it takes workflow steps.
-func standbyManager(t *testing.T, steps bool) (*app.Manager, *slacktest.Server, dispatched) {
+// whether it takes workflow steps. timeout, when given, bounds each Slack
+// request instead of the fake's default.
+func standbyManager(t *testing.T, steps bool, timeout ...time.Duration) (*app.Manager, *slacktest.Server, dispatched) {
 	t.Helper()
 	home := t.TempDir()
 	p := filepath.Join(home, "config.yaml")
@@ -44,7 +45,11 @@ func standbyManager(t *testing.T, steps bool) (*app.Manager, *slacktest.Server, 
 		t.Fatal(e)
 	}
 	fake := slacktest.New(t)
-	m := app.New(context.Background(), p, nil, fake.Client())
+	client := fake.Client()
+	if len(timeout) > 0 {
+		client = fake.ClientTimeout(timeout[0])
+	}
+	m := app.New(context.Background(), p, nil, client)
 	got := make(dispatched, 16)
 	m.Actions = func(string) pluginapi.ActionDispatcher { return got }
 	t.Cleanup(m.Close)
@@ -245,30 +250,161 @@ func TestStepsArriveThroughoutSuspension(t *testing.T) {
 	}
 }
 
-// A trigger reaction sent while capture is suspended reaches the step
-// connection, which leaves it alone; capture's own connection reads it on
-// its return, so the thread is still saved.
+// saved reports whether the fixture thread is in the archive.
+func saved(m *app.Manager) bool {
+	r := m.List()[0]
+	store, e := storage.Open(r.Entry.Workspace.Storage)
+	if e != nil {
+		return false
+	}
+	defer store.Close()
+	snap, e := store.Read(context.Background(), pluginapi.Key{Channel: "CFIXTURE", RootTS: "100.000001"})
+	return e == nil && snap != nil
+}
+
+// promptly fails unless ok holds within a few seconds.
+func promptly(t *testing.T, what string, ok func() bool) {
+	t.Helper()
+	for deadline := time.Now().Add(4 * time.Second); !ok(); time.Sleep(10 * time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatal("not within seconds: " + what)
+		}
+	}
+}
+
+// checkedOnce waits for capture's first check to have read its channels.
+func checkedOnce(t *testing.T, fake *slacktest.Server) {
+	t.Helper()
+	eventually(t, "capture's first check", func() bool { return fake.Calls("conversations.history") > 0 })
+}
+
+func reaction(fake *slacktest.Server) {
+	fake.Emit("TFIXTURE", map[string]any{"type": "reaction_added", "reaction": "white_check_mark", "user": "UOWNER", "item": map[string]any{"type": "message", "channel": "CFIXTURE", "ts": "100.000001"}})
+}
+
+// A trigger reaction Slack sends to the step connection while capture is
+// suspended is kept, not dropped, and saved within seconds of the resume:
+// before the first check of the restarted capture, which here never ends
+// (#148).
 func TestReactionDuringSuspensionIsSavedAfterResume(t *testing.T) {
 	m, fake, _ := standbyManager(t, true)
+	checkedOnce(t, fake)
 	resume, e := m.SuspendCapture("fixture")
 	if e != nil {
 		t.Fatal(e)
 	}
+	eventually(t, "the step connection alone", func() bool { return fake.Live() == 1 })
 	fake.Mark(true)
-	fake.Emit("TFIXTURE", map[string]any{"type": "reaction_added", "reaction": "white_check_mark", "user": "UOWNER", "item": map[string]any{"type": "message", "channel": "CFIXTURE", "ts": "100.000001"}})
+	reaction(fake)
+	eventually(t, "the reaction acknowledged", func() bool { return fake.Acknowledgements() > 0 })
+	time.Sleep(100 * time.Millisecond)
+	if saved(m) {
+		t.Fatal("saved while capture was suspended")
+	}
+	release := fake.Hold("conversations.history")
+	defer release()
+	resume()
+	promptly(t, "the thread marked during the suspension saved", func() bool { return saved(m) })
+}
+
+// The check after a delete that missed nothing reads only what is new: it
+// does not read every saved thread again (#148).
+func TestCheckAfterSuspensionSkipsSavedThreads(t *testing.T) {
+	m, fake, _ := standbyManager(t, true)
+	checkedOnce(t, fake)
+	fake.Mark(true)
+	reaction(fake)
+	eventually(t, "the thread saved", func() bool { return saved(m) })
+	resume, e := m.SuspendCapture("fixture")
+	if e != nil {
+		t.Fatal(e)
+	}
+	eventually(t, "the step connection alone", func() bool { return fake.Live() == 1 })
+	// Removed meanwhile: only a read of the saved thread would see it.
+	fake.Mark(false)
+	history, replies := fake.Calls("conversations.history"), fake.Calls("conversations.replies")
 	resume()
 	captureConnected(t, m, fake)
-	key := pluginapi.Key{Channel: "CFIXTURE", RootTS: "100.000001"}
-	eventually(t, "the thread marked during the suspension being saved", func() bool {
-		r := m.List()[0]
-		store, e := storage.Open(r.Entry.Workspace.Storage)
-		if e != nil {
-			return false
-		}
-		defer store.Close()
-		snap, e := store.Read(context.Background(), key)
-		return e == nil && snap != nil
-	})
+	eventually(t, "the check after the resume", func() bool { return fake.Calls("conversations.history") > history })
+	time.Sleep(300 * time.Millisecond)
+	if n := fake.Calls("conversations.replies") - replies; n != 0 {
+		t.Fatal("the check after a delete read saved threads again:", n, "reads")
+	}
+}
+
+// A reaction made while the restarted capture's first check waits on a
+// slow read is saved within seconds, not when the check ends (#148).
+func TestReactionDuringCheckAfterResumeSavedPromptly(t *testing.T) {
+	m, fake, _ := standbyManager(t, true)
+	checkedOnce(t, fake)
+	resume, e := m.SuspendCapture("fixture")
+	if e != nil {
+		t.Fatal(e)
+	}
+	eventually(t, "the step connection alone", func() bool { return fake.Live() == 1 })
+	release := fake.Hold("conversations.history")
+	defer release()
+	history := fake.Calls("conversations.history")
+	resume()
+	captureConnected(t, m, fake)
+	eventually(t, "the check waiting on its read", func() bool { return fake.Calls("conversations.history") > history })
+	fake.Mark(true)
+	reaction(fake)
+	promptly(t, "the thread marked during the check saved", func() bool { return saved(m) })
+}
+
+// A reaction made while the check after a delete waits 30 s on a read of
+// the very thread (Slack asks to wait) is saved within seconds, by the
+// reaction, and the check's late read does not save it again (#148).
+func TestReactionDuringSlowThreadReadSavedPromptly(t *testing.T) {
+	m, fake, _ := standbyManager(t, true, time.Minute)
+	checkedOnce(t, fake)
+	resume, e := m.SuspendCapture("fixture")
+	if e != nil {
+		t.Fatal(e)
+	}
+	eventually(t, "the step connection alone", func() bool { return fake.Live() == 1 })
+	// Marked with no event: only the check after the resume sees it, and
+	// its read of the thread is slow.
+	fake.Mark(true)
+	fake.Slow("conversations.replies", 1, 30*time.Second)
+	replies := fake.Calls("conversations.replies")
+	resume()
+	captureConnected(t, m, fake)
+	eventually(t, "the check reading the thread", func() bool { return fake.Calls("conversations.replies") > replies })
+	sent := time.Now()
+	reaction(fake)
+	eventually(t, "the thread saved", func() bool { return saved(m) })
+	if d := time.Since(sent); d > 3*time.Second {
+		t.Fatal("saved after", d)
+	}
+}
+
+// Slack may send one event to both connections open around a delete; it is
+// handled once.
+func TestEventOnBothConnectionsHandledOnce(t *testing.T) {
+	m, fake, _ := standbyManager(t, true)
+	checkedOnce(t, fake)
+	resume, e := m.SuspendCapture("fixture")
+	if e != nil {
+		t.Fatal(e)
+	}
+	eventually(t, "the step connection alone", func() bool { return fake.Live() == 1 })
+	release := fake.Hold("apps.connections.open")
+	opens := fake.Calls("apps.connections.open")
+	resume()
+	eventually(t, "the restarted capture asking for its connection", func() bool { return fake.Calls("apps.connections.open") > opens })
+	release()
+	eventually(t, "both connections open", func() bool { return fake.Live() == 2 })
+	fake.Mark(true)
+	// Each connection looks up the thread of a reaction it hands on.
+	roots := fake.Calls("conversations.replies/root")
+	fake.EmitEverywhere("TFIXTURE", "Ev-synthetic-standby", map[string]any{"type": "reaction_added", "reaction": "white_check_mark", "user": "UOWNER", "item": map[string]any{"type": "message", "channel": "CFIXTURE", "ts": "101.000001"}})
+	promptly(t, "the thread saved", func() bool { return saved(m) })
+	time.Sleep(300 * time.Millisecond)
+	if n := fake.Calls("conversations.replies/root") - roots; n != 1 {
+		t.Fatal("one event handed on", n, "times")
+	}
 }
 
 // If no step connection says hello while capture's is open, capture is not
