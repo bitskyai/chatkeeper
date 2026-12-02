@@ -250,7 +250,7 @@ func TestWorkflowStepsOverSocketMode(t *testing.T) {
 		return f.runAs("UOWNER", pluginapi.ActionDeleteThread, inputs)
 	}
 	wantError(t, confirmDelete(map[string]any{"message_link": link, "user_id": "UOWNER"}), "not saved yet")
-	wantError(t, f.run(pluginapi.ActionArchiveThread, map[string]any{"channel_id": "CNOTCAPTURED", "message_ts": "1000000000.000001"}), "does not capture this channel")
+	wantError(t, f.run(pluginapi.ActionArchiveThread, map[string]any{"channel_id": "CNOTCAPTURED", "message_ts": "1000000000.000001"}), "does not save this channel")
 	wantError(t, f.run(pluginapi.ActionArchiveThread, map[string]any{"message_link": "https://example.com/archives/CFIXTURE/p1000000000000001"}), "not a Slack message link")
 	wantError(t, f.run("unknown_step", map[string]any{}), "not supported")
 	// Without a message the error names the exact fix in the editor.
@@ -293,7 +293,7 @@ func TestWorkflowStepsOverSocketMode(t *testing.T) {
 	if c.Method != "functions.completeSuccess" || out["result_count"] != float64(1) || !strings.Contains(fmt.Sprint(out["results_text"]), "/view/fixture/CFIXTURE/1000000000.000001") || json.Unmarshal([]byte(fmt.Sprint(out["results_json"])), &results) != nil || len(results) != 1 || results[0]["root_ts"] != "1000000000.000001" {
 		t.Fatal("search outputs", c.Method, c.Body)
 	}
-	wantError(t, f.run(pluginapi.ActionSearchArchive, map[string]any{"query": "  "}), "enter words")
+	wantError(t, f.run(pluginapi.ActionSearchArchive, map[string]any{"query": "  "}), "Enter words")
 
 	// The Person input alone never authorizes deletion.
 	wantError(t, f.run(pluginapi.ActionDeleteThread, map[string]any{"message_link": link, "user_id": "UOTHER"}), "allowed to delete")

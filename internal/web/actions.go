@@ -34,7 +34,7 @@ const actionTimeout = 10 * time.Minute
 // runs cannot exhaust goroutines, API quota or the archive.
 const maxActionJobs = 4
 
-var errBusy = errors.New("ChatKeeper is busy running other workflow steps; retry the workflow in a minute")
+var errBusy error = sayErr("ChatKeeper is busy running other workflow steps. Run the workflow again in a minute.")
 
 // actionHost runs workflow-step actions for one workspace. It owns the
 // goroutine so a delete can suspend capture (stopping the session that
@@ -62,7 +62,8 @@ func (h actionHost) Dispatch(req pluginapi.ActionRequest, complete pluginapi.Act
 		func() {
 			defer func() {
 				if v := recover(); v != nil {
-					err = errors.New("ChatKeeper hit an internal error running this step")
+					slog.Error("workflow step panicked", "workspace", h.id, "action", req.Action, "panic", pluginapi.Redact(fmt.Sprint(v)))
+					err = errors.New("internal error")
 				}
 			}()
 			ctx, cancel := context.WithTimeout(h.a.ctx, actionTimeout)
@@ -78,7 +79,7 @@ func (h actionHost) Dispatch(req pluginapi.ActionRequest, complete pluginapi.Act
 		slog.Info("workflow step result", "workspace", h.id, "action", req.Action, "channel", req.Thread.Channel, "root", req.Thread.RootTS, "status", status, "error", errText(err))
 		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 		defer cancel()
-		complete(ctx, result, err)
+		complete(ctx, result, plainStepError(err))
 	}()
 }
 
@@ -115,12 +116,12 @@ func (a *App) runAction(ctx context.Context, id string, req pluginapi.ActionRequ
 	case pluginapi.ActionSearchArchive:
 		return a.searchAction(ctx, entry, req)
 	}
-	return pluginapi.ActionResult{}, errors.New("this step is not supported by this ChatKeeper version; update ChatKeeper")
+	return pluginapi.ActionResult{}, sayErr("This step is not supported by this version of ChatKeeper. Update ChatKeeper, then run the workflow again.")
 }
 
 func validThread(k pluginapi.Key) error {
 	if k.Channel == "" || k.RootTS == "" {
-		return errors.New("no message given: set the step's message link (or channel and message)")
+		return sayErr("No message was given. In the step, set the message link (or the channel and message), then run the workflow again.")
 	}
 	return nil
 }
@@ -163,7 +164,7 @@ func (c *channelAccess) readable(ctx context.Context, channel string) (bool, err
 	return m, nil
 }
 
-var errAccessUnknown = errors.New("ChatKeeper could not check who may read this channel; try again shortly")
+var errAccessUnknown error = sayErr("ChatKeeper could not check who may read this channel. Run the workflow again in a minute.")
 
 // confirmReader asks the step's person to confirm, once, who is reading.
 func confirmReader(req pluginapi.ActionRequest, prompt string) error {
@@ -190,7 +191,7 @@ func requireReadable(ctx context.Context, ws pluginapi.Workspace, req pluginapi.
 	case e != nil:
 		return errAccessUnknown
 	case !ok:
-		return errors.New("the person who confirmed is not a member of this conversation, so ChatKeeper will not act on it")
+		return sayErr("The person who confirmed is not a member of this conversation, so ChatKeeper did nothing. Ask a member to run the workflow.")
 	}
 	return nil
 }
@@ -215,7 +216,7 @@ func (a *App) archiveThread(ctx context.Context, entry config.Entry, req plugina
 	}
 	t, e := export.Build(ctx, ws.ID, snap, entry.Plugin.Content(), a.archiveURL(ws.ID, req.Thread), time.Now())
 	if e != nil {
-		return export.Thread{}, errors.New("ChatKeeper could not read the archived thread")
+		return export.Thread{}, sayErr("ChatKeeper could not read the saved thread. Open " + pageSaved + " to see whether it is there.")
 	}
 	return t, nil
 }
@@ -289,7 +290,7 @@ func (a *App) saveFileAction(ctx context.Context, entry config.Entry, req plugin
 	format := strings.ToLower(strings.TrimSpace(req.Format))
 	ext := map[string]string{"": ".json", pluginapi.FormatJSON: ".json", pluginapi.FormatMarkdown: ".md", pluginapi.FormatText: ".txt"}[format]
 	if ext == "" {
-		return pluginapi.ActionResult{}, errors.New("format must be json, markdown or text")
+		return pluginapi.ActionResult{}, sayErr("The format must be json, markdown or text. Fix it in the step, then run the workflow again.")
 	}
 	sub := ""
 	if f := strings.TrimSpace(req.Folder); f != "" {
@@ -328,7 +329,7 @@ type savedFile struct {
 func (a *App) saveThreadFile(ws pluginapi.Workspace, t export.Thread, format, sub, prev string) (savedFile, error) {
 	ext := map[string]string{"": ".json", pluginapi.FormatJSON: ".json", pluginapi.FormatMarkdown: ".md", pluginapi.FormatText: ".txt"}[format]
 	if ext == "" {
-		return savedFile{}, errors.New("format must be json, markdown or text")
+		return savedFile{}, sayErr("The format must be json, markdown or text. Fix it in the step, then run the workflow again.")
 	}
 	render := map[string]func(export.Thread) string{".json": export.Thread.JSON, ".md": export.Thread.Markdown, ".txt": export.Thread.Text}[ext]
 	data := []byte(render(t))
@@ -446,7 +447,7 @@ func (a *App) exportAction(ctx context.Context, entry config.Entry, req pluginap
 		format = pluginapi.FormatAll
 	}
 	if !slices.Contains([]string{pluginapi.FormatAll, pluginapi.FormatJSON, pluginapi.FormatMarkdown, pluginapi.FormatText}, format) {
-		return pluginapi.ActionResult{}, errors.New("format must be all, json, markdown or text")
+		return pluginapi.ActionResult{}, sayErr("The format must be all, json, markdown or text. Fix it in the step, then run the workflow again.")
 	}
 	t, e := a.archiveThread(ctx, entry, req)
 	if e != nil {
@@ -682,7 +683,7 @@ type searchResult struct {
 func (a *App) searchAction(ctx context.Context, entry config.Entry, req pluginapi.ActionRequest) (pluginapi.ActionResult, error) {
 	q := strings.TrimSpace(req.Query)
 	if q == "" {
-		return pluginapi.ActionResult{}, errors.New("enter words to search for")
+		return pluginapi.ActionResult{}, sayErr("No search words were given. Enter words to search for in the step.")
 	}
 	limit := req.Limit
 	if limit <= 0 {
@@ -690,7 +691,7 @@ func (a *App) searchAction(ctx context.Context, entry config.Entry, req pluginap
 	}
 	limit = min(limit, maxSearchResults)
 	if a.Manager.Search == nil {
-		return pluginapi.ActionResult{}, errors.New("search is unavailable")
+		return pluginapi.ActionResult{}, sayErr("Search is not available right now. Open " + pageHome + " to see why.")
 	}
 	if req.Access == nil {
 		return pluginapi.ActionResult{}, errAccessUnknown
@@ -702,10 +703,10 @@ func (a *App) searchAction(ctx context.Context, entry config.Entry, req pluginap
 	// dropped below, never returned.
 	page, e := a.Manager.Search.Search(ctx, search.Query{Q: q, Workspace: entry.Workspace.ID, Limit: searchFetch})
 	if errors.Is(e, search.ErrQuery) {
-		return pluginapi.ActionResult{}, errors.New("ChatKeeper could not read that search; try simpler words")
+		return pluginapi.ActionResult{}, sayErr("ChatKeeper could not read that search. Try simpler words.")
 	}
 	if e != nil {
-		return pluginapi.ActionResult{}, errors.New("search is unavailable right now; try again shortly")
+		return pluginapi.ActionResult{}, sayErr("Search is not available right now. Run the workflow again in a minute.")
 	}
 	lines, results := []string{}, []searchResult{}
 	access := newChannelAccess(entry.Workspace, req)

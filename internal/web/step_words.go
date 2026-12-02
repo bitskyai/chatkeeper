@@ -1,8 +1,10 @@
 package web
 
 import (
+	"errors"
 	"strings"
 
+	"github.com/bitskyai/chatkeeper/internal/core"
 	"github.com/bitskyai/chatkeeper/pkg/pluginapi"
 )
 
@@ -61,18 +63,75 @@ func emojiOf(names []string) string {
 	return emojiGlyph(names[0], nil)
 }
 
-// wordsKept turns the reason a delete was refused into a sentence, or says
-// to look at Activity when it is not one ChatKeeper can word.
+// wordsUnknown is what a step says when it fails for a reason ChatKeeper has
+// no sentence for. The raw error goes to the technical log only.
+var wordsUnknown = "ChatKeeper could not finish this step. Open " + pageActivity + " to see what happened, then run the workflow again."
+
+// keptSentence maps the reasons a delete is refused, in the words ChatKeeper
+// and its platform plugins use internally, to sentences for a person. The
+// first entry whose text the reason contains wins.
+var keptSentences = []struct{ match, say string }{
+	{"another author", "Not deleted: the thread has messages from other people, and ChatKeeper is not allowed to delete those. Open " + pageSettings + " to see what ChatKeeper may delete."},
+	{"can't be deleted", "Not deleted: some messages in the thread can't be deleted with the access ChatKeeper has, so it left the whole thread. Open " + pageSettings + " to see what ChatKeeper may delete."},
+	{"author missing", "Not deleted: ChatKeeper could not tell who wrote one of the messages. Open " + pageActivity + " to see the thread."},
+	{"unsupported message subtype", "Not deleted: the thread has a kind of message (such as a join notice or a system message) that ChatKeeper does not delete, so it left the whole thread."},
+	{"reconcile archive", "Not deleted: this thread was already deleted from the chat, so there is nothing left to delete. Open " + pageSaved + " to see the saved copy."},
+	{"cleanup identity must be verified", "Not deleted: ChatKeeper could not confirm who it deletes as. Open " + pageHome + " and follow the note about deleting."},
+	{"no cleanup owners", "Not deleted: nobody is allowed to delete yet. Open " + pageWorkflow + " and choose who may delete."},
+	{keptBefore, "Not deleted: the thread was reacted to before Delete was turned on. React again, then run the workflow again."},
+	{keptAll, "Not deleted: you chose to keep every saved thread. Open " + pageWorkflow + " to change that."},
+	{keptOne, "Not deleted: you chose to keep this thread."},
+	{keptRule, "Not deleted: the rule changed before the thread was deleted. Open " + pageWorkflow + " to check it, then run the workflow again."},
+	{keptOff, "Not deleted: Delete was turned off before the thread was deleted. Open " + pageWorkflow + " to turn it on."},
+	{keptChannel, "Not deleted: this channel is no longer in your rule. Open " + pageWorkflow + " to add it back."},
+	{keptArchiveEmoji, "Not deleted: the reaction that saves threads changed before this one was deleted. Open " + pageWorkflow + " to check it."},
+	{keptArchiveRule, "Not deleted: your rule no longer saves this thread. Open " + pageWorkflow + " to check it."},
+	{keptDeleteEmoji, "Not deleted: the delete reaction changed before this thread was deleted. React again with the current one."},
+	{keptApprovalEarly, "Not deleted: the reaction was made before its author was allowed to delete. Ask them to react again."},
+	{keptApprovalGone, "Not deleted: the delete reaction no longer counts under the new rule. React again."},
+	{keptReply, "Not deleted: the delete reaction is on a reply, and only the thread's first message counts. React to the first message."},
+	{keptCarryGone, "Not deleted: the reaction that approved the delete was removed. React again."},
+	{keptCarryOther, "Not deleted: the reaction that approved the delete was removed, and an older reaction does not count. React again."},
+	{"reaction removed", "Not deleted: the reaction was removed. React again, then run the workflow again."},
+}
+
+// wordsKept turns the reason a delete was refused into a sentence for a
+// person. A reason ChatKeeper has no sentence for gets wordsUnknown: the
+// reason itself is never shown.
 func wordsKept(ws pluginapi.Workspace, reason string) string {
-	switch {
-	case strings.Contains(reason, "owner trigger missing"), strings.Contains(reason, "delete-approval"):
+	if strings.Contains(reason, "owner trigger missing") || strings.Contains(reason, "delete-approval") {
 		return wordsNeedReaction(ws)
-	case strings.Contains(reason, "no cleanup owners"):
-		return "Not deleted: nobody is allowed to delete yet. Open " + pageWorkflow + " and choose who may delete."
-	case strings.HasPrefix(reason, "kept: "):
-		return "Not deleted: " + strings.TrimSuffix(strings.TrimPrefix(reason, "kept: "), ".") + ". Open " + pageActivity + " for details."
+	}
+	for _, k := range keptSentences {
+		if strings.Contains(reason, k.match) {
+			return k.say
+		}
 	}
 	return "Not deleted: ChatKeeper kept this thread. Open " + pageActivity + " to see why."
+}
+
+// plainStepError is the last stop before a step's error reaches the platform:
+// an error that is already a sentence (said) or a request to confirm passes
+// through, a few known internal errors are worded, and anything else becomes
+// wordsUnknown. The raw text is only ever logged.
+func plainStepError(err error) error {
+	if err == nil {
+		return nil
+	}
+	var s said
+	if errors.As(err, &s) {
+		return s
+	}
+	if _, ok := pluginapi.NeedsConfirmation(err); ok {
+		return err
+	}
+	switch {
+	case errors.Is(err, errWorkflowChanged):
+		return sayErr(wordsChanged)
+	case errors.Is(err, core.ErrNotCaptured):
+		return sayErr("ChatKeeper does not save this channel. Open " + pageSettings + " to add it, and invite the app to the channel.")
+	}
+	return sayErr(wordsUnknown)
 }
 
 const confirmDeletePrompt = "delete this saved thread"
