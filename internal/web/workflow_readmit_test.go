@@ -140,3 +140,77 @@ func TestWorkflowExportReadmittedAfterWritingFile(t *testing.T) {
 		t.Fatal("fresh membership checks:", access.checks.Load())
 	}
 }
+
+// Save file and Archive write a file before they answer with the thread's
+// title: like Export, each is admitted again after writing, so access revoked
+// meanwhile returns nothing.
+func TestWorkflowFileStepsReadmittedAfterWritingFile(t *testing.T) {
+	for _, action := range []string{pluginapi.ActionSaveFile, pluginapi.ActionArchiveThread} {
+		t.Run(action, func(t *testing.T) {
+			var revoked atomic.Bool
+			f := newWorkflowFixture(t, true, revocableMembers(&revoked))
+			access := &revokeAfterFirstCheck{rememberingAccess: f.stepAccess(), revoked: &revoked}
+			res, err := f.a.runAction(f.a.ctx, "fixture", pluginapi.ActionRequest{Action: action, Thread: raceKey, Actor: "UOWNER", VerifiedActor: "UOWNER", Access: access})
+			if err == nil || !strings.Contains(err.Error(), notMember) || len(res.Outputs) != 0 {
+				t.Fatal(err, res.Outputs)
+			}
+			if access.checks.Load() != 2 {
+				t.Fatal("fresh membership checks:", access.checks.Load())
+			}
+		})
+	}
+}
+
+// staleAccess remembers a yes from before the search (Member) while the
+// platform's answer now (MemberNow) is decided by now, which may also change
+// ChatKeeper's settings while it is asked.
+type staleAccess struct {
+	now func() bool
+}
+
+func (staleAccess) Member(context.Context, string, string) (bool, error) { return true, nil }
+func (a staleAccess) MemberNow(context.Context, string, string) (bool, error) {
+	return a.now(), nil
+}
+
+// Search returns snippets only for channels the person is a member of after
+// the search ran, and only while steps still run and those channels are
+// still captured once membership has been asked.
+func TestWorkflowSearchReadmittedAfterSearching(t *testing.T) {
+	for _, tc := range []struct{ name, want string }{
+		{"nothing", ""},
+		{"membership revoked", ""},
+		{"steps switched off", "workflow steps were turned off"},
+		{"channel no longer captured", "settings changed while it searched"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newWorkflowFixture(t, true)
+			wantSaved(t, f.runAs("UOWNER", pluginapi.ActionArchiveThread, map[string]any{"message_link": raceLink}))
+			var once sync.Once
+			access := staleAccess{now: func() bool {
+				once.Do(func() { f.change(tc.name, nil) })
+				return tc.name != "membership revoked"
+			}}
+			if tc.name == "membership revoked" {
+				access.now = func() bool { return false }
+			}
+			res, err := f.a.runAction(f.a.ctx, "fixture", pluginapi.ActionRequest{Action: pluginapi.ActionSearchArchive, Query: "Deploy", Actor: "UOWNER", VerifiedActor: "UOWNER", Access: access})
+			if tc.want != "" {
+				if err == nil || !strings.Contains(err.Error(), tc.want) || len(res.Outputs) != 0 {
+					t.Fatal(err, res.Outputs)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			want := 1
+			if tc.name == "membership revoked" {
+				want = 0
+			}
+			if res.Outputs["result_count"] != want || (want == 0 && strings.Contains(fmt.Sprint(res.Outputs["results_json"]), "Deploy")) {
+				t.Fatal(res.Outputs)
+			}
+		})
+	}
+}

@@ -521,6 +521,11 @@ func (a *App) saveFileAction(ctx context.Context, entry config.Entry, req plugin
 	if e != nil {
 		return pluginapi.ActionResult{}, e
 	}
+	// Writing the file takes time: the title leaves only for someone still
+	// admitted now.
+	if _, e := a.readmit(ctx, entry, req); e != nil {
+		return pluginapi.ActionResult{}, e
+	}
 	return pluginapi.ActionResult{Outputs: map[string]any{"file_path": f.Path, "file_name": f.Name, "bytes": f.Bytes, "title": t.Title, "message_count": t.MessageCount, "archive_link": t.ArchiveLink}}, nil
 }
 
@@ -636,6 +641,11 @@ func (a *App) archiveAction(ctx context.Context, entry config.Entry, req plugina
 	path, e := a.saveExport(entry.Workspace, t)
 	if e != nil {
 		return pluginapi.ActionResult{}, errors.New("the thread is archived, but ChatKeeper could not write its JSON file")
+	}
+	// Writing the file takes time: the title leaves only for someone still
+	// admitted now.
+	if _, e := a.readmit(ctx, entry, req); e != nil {
+		return pluginapi.ActionResult{}, e
 	}
 	return pluginapi.ActionResult{Outputs: map[string]any{
 		"archive_link":  t.ArchiveLink,
@@ -988,8 +998,11 @@ func (a *App) searchAction(ctx context.Context, entry config.Entry, req pluginap
 	if e != nil {
 		return pluginapi.ActionResult{}, errors.New("search is unavailable right now; try again shortly")
 	}
+	// Searching takes time: membership is asked of the platform now, after
+	// it, never a remembered answer.
 	lines, results := []string{}, []searchResult{}
 	access := newChannelAccess(entry.Workspace, req)
+	access.fresh = true
 	for _, hit := range page.Results {
 		if len(results) >= limit {
 			break
@@ -1003,6 +1016,17 @@ func (a *App) searchAction(ctx context.Context, entry config.Entry, req pluginap
 		r := searchResult{Title: firstLine(hit.Snippet), Snippet: hit.Snippet, Channel: hit.Channel, RootTS: hit.RootTS, ArchiveLink: a.archiveURL(entry.Workspace.ID, pluginapi.Key{Channel: hit.Channel, RootTS: hit.RootTS})}
 		line := fmt.Sprintf("%d. %s %s", i+1, r.Title, r.ArchiveLink)
 		lines, results = append(lines, line), append(results, r)
+	}
+	// Asking takes time too: snippets leave only while steps still run and
+	// every channel they come from is still captured.
+	cur, e := a.stepEntry(entry.Workspace.ID)
+	if e != nil {
+		return pluginapi.ActionResult{}, e
+	}
+	for _, r := range results {
+		if !configured(cur.Workspace, r.Channel) {
+			return pluginapi.ActionResult{}, errors.New("ChatKeeper's settings changed while it searched; run the workflow again")
+		}
 	}
 	text := strings.Join(lines, "\n")
 	if text == "" {
