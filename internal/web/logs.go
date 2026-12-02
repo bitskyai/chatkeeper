@@ -244,6 +244,8 @@ func (a *App) logsPage(w http.ResponseWriter, r *http.Request, csrf string) {
 		f.Workspace = ""
 	}
 	pg.Fields = f.fields(ids)
+	// Row actions return here: this page with the filters it shows.
+	from := f.url(nil)
 	for _, running := range list {
 		ws := running.Entry.Workspace
 		if f.Workspace != "" && ws.ID != f.Workspace {
@@ -258,12 +260,16 @@ func (a *App) logsPage(w http.ResponseWriter, r *http.Request, csrf string) {
 			}
 		}
 		// The same sentences and fixes as Home.
-		wr.Problems = a.problems(running, a.probe(running), csrf, a.requestDirectory(r, ws.ID).Capabilities)
+		wr.Problems = cardsFrom(from, a.problems(running, a.probe(running), csrf, a.requestDirectory(r, ws.ID).Capabilities))
 		if f.Waiting {
 			wr.Waiting = a.waitingQueue(r.Context(), running, csrf, f, now)
+			wr.Waiting.Fix = fixesFrom(from, wr.Waiting.Fix)
 			wr.Activity = wr.Waiting.Rows
 		} else {
 			wr.Activity = a.activityFeed(r.Context(), running, csrf, f, now)
+		}
+		for i := range wr.Activity {
+			wr.Activity[i].Fix = fixesFrom(from, wr.Activity[i].Fix)
 		}
 		events := running.Runtime.Activity()
 		if len(events) > 50 {

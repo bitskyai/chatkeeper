@@ -64,8 +64,35 @@ type fixAction struct {
 	Copy, CopyID    string
 	Secondary       bool
 	Workspace, CSRF string
+	// From is the page a form post is shown on, which is where its answer
+	// returns to (see back).
+	From string
 	// External links open the platform's own pages in a new tab.
 	External bool
+}
+
+// fixesFrom is fix with every form post saying it is shown on the page
+// from. It copies, so cards and rows shared between requests stay as they
+// were.
+func fixesFrom(from string, fix []fixAction) []fixAction {
+	out := make([]fixAction, len(fix))
+	for i, f := range fix {
+		if f.Post != "" {
+			f.From = from
+		}
+		out[i] = f
+	}
+	return out
+}
+
+// cardsFrom is cards with their form posts saying they are shown on from.
+func cardsFrom(from string, cards []problemCard) []problemCard {
+	out := make([]problemCard, len(cards))
+	for i, c := range cards {
+		c.Fix = fixesFrom(from, c.Fix)
+		out[i] = c
+	}
+	return out
 }
 
 // savedCredentials resolves the workspace's saved credentials, including the

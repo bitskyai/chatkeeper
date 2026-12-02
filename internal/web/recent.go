@@ -375,10 +375,12 @@ func timeLeft(d time.Duration) string {
 type recentView struct {
 	Rows                      []recentRow
 	CSRF, Workspace, Platform string
+	// From is the page the rows are shown on (see back).
+	From string
 }
 
-func recentList(rows []recentRow, csrf, workspace, platform string) recentView {
-	return recentView{Rows: rows, CSRF: csrf, Workspace: workspace, Platform: platform}
+func recentList(rows []recentRow, csrf, workspace, platform, from string) recentView {
+	return recentView{Rows: rows, CSRF: csrf, Workspace: workspace, Platform: platform, From: from}
 }
 
 // rulesURL is the Rules page of a workspace.
