@@ -34,3 +34,35 @@ func TestWorkflowStepsShareOneSwitch(t *testing.T) {
 	page = body(t, do("POST", "/workflow?workspace=fixture", url.Values{"options": {"1"}, "save": {"off", "on"}}))
 	checkSteps(t, page, map[string][2]bool{"mark": {false, false}})
 }
+
+// Without JavaScript the Mark and Delete switches post like Save: a hidden
+// "off" then the switch's "on". Mark off turns both marks off; Delete on
+// still needs the person's consent.
+func TestWorkflowSwitchesPostWithoutJavaScript(t *testing.T) {
+	_, do, _ := newRulesFixture(t)
+	page := body(t, do("GET", "/workflow?workspace=fixture", nil))
+	for _, want := range []string{`<input type="hidden" name="mark" value="off">`, `<input type="hidden" name="delete" value="off">`, `name="mark" value="on"`, `name="delete" value="on"`} {
+		if !strings.Contains(page, want) {
+			t.Fatalf("page has no %s", want)
+		}
+	}
+	base := func(extra url.Values) url.Values {
+		v := url.Values{"options": {"1"}, "save": {"off", "on"}, "save_file": {"on"}}
+		for k, x := range extra {
+			v[k] = x
+		}
+		return v
+	}
+	// Both marks ticked, Mark on: both stay on.
+	page = body(t, do("POST", "/workflow?workspace=fixture", base(url.Values{"mark": {"off", "on"}, "notify": {"on"}, "marker": {"on"}})))
+	checkSteps(t, page, map[string][2]bool{"mark": {true, false}})
+	// Mark posted off with the boxes still ticked: both marks off.
+	page = body(t, do("POST", "/workflow?workspace=fixture", base(url.Values{"mark": {"off"}, "notify": {"on"}, "marker": {"on"}})))
+	checkSteps(t, page, map[string][2]bool{"mark": {false, false}})
+	// The hidden off alone turns Delete off; on again without consent is refused.
+	checkSteps(t, body(t, do("POST", "/workflow?workspace=fixture", base(url.Values{"delete": {"off"}}))), map[string][2]bool{"delete": {false, false}})
+	page = body(t, do("POST", "/workflow?workspace=fixture", base(url.Values{"delete": {"off", "on"}})))
+	if !strings.Contains(page, "Confirm that marked threads will be deleted") {
+		t.Fatalf("Delete turned on without consent: %s", page)
+	}
+}

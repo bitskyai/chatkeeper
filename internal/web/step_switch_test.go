@@ -47,7 +47,9 @@ func checkSteps(t *testing.T, page string, want map[string][2]bool) {
 		}
 	}
 	for step, head := range stepHeads(t, page) {
-		head = strings.TrimPrefix(head, `<input type="hidden" name="save" value="off">`)
+		for _, name := range []string{"save", "mark", "delete"} {
+			head = strings.TrimPrefix(head, `<input type="hidden" name="`+name+`" value="off">`)
+		}
 		m := stepSwitch.FindStringSubmatch(head)
 		if m == nil {
 			t.Fatalf("the %s header is not the shared step switch: %s", step, head)
