@@ -4,6 +4,7 @@ package app_test
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -270,21 +271,133 @@ func TestReactionDuringSuspensionIsSavedAfterResume(t *testing.T) {
 	})
 }
 
-// If the step connection cannot open while capture's is open, capture is not
-// suspended: the delete waits for a later try rather than fail steps.
+// If no step connection says hello while capture's is open, capture is not
+// suspended: the delete fails with ErrStandby (the caller shows plain words
+// and the person runs it again) rather than fail steps. Waiting is bounded
+// by standbyReady; the stand-in that never said hello is closed.
 func TestNoSuspensionWithoutStepConnection(t *testing.T) {
-	defer app.SetStandbyReady(500 * time.Millisecond)()
+	for _, tc := range []struct {
+		name  string
+		block func(*slacktest.Server) (unblock func())
+	}{
+		{"apps.connections.open never answers", func(fake *slacktest.Server) func() { return fake.Hold("apps.connections.open") }},
+		{"the socket opens but hello never arrives", func(fake *slacktest.Server) func() {
+			fake.SilentSocket(true)
+			return func() { fake.SilentSocket(false) }
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			defer app.SetStandbyReady(500 * time.Millisecond)()
+			m, fake, got := standbyManager(t, true)
+			unblock := tc.block(fake)
+			resume, e := m.SuspendCapture("fixture")
+			unblock()
+			if e == nil {
+				resume()
+				t.Fatal("capture was suspended without a connection for steps")
+			}
+			if !errors.Is(e, app.ErrStandby) {
+				t.Fatal("not ErrStandby:", e)
+			}
+			if m.IsSuspended("fixture") || !m.List()[0].Runtime.Health().RealtimeConnected {
+				t.Fatal("capture's connection was touched")
+			}
+			captureConnected(t, m, fake)
+			time.Sleep(300 * time.Millisecond)
+			if fake.Live() != 1 {
+				t.Fatal("the stand-in that never said hello is still open", fake.Live())
+			}
+			stepAcked(t, fake, got, "FxRefused")
+		})
+	}
+}
+
+// The stand-in stays however long the restarted runtime takes to connect:
+// nothing closes the only open connection because time passed (#140).
+func TestSlowCaptureReconnectKeepsStepConnection(t *testing.T) {
+	var skew atomic.Int64
+	defer app.SetStandbyClock(func() time.Time { return time.Now().Add(time.Duration(skew.Load())) })()
 	m, fake, got := standbyManager(t, true)
-	release := fake.Hold("apps.connections.open")
+	before := fake.Sockets()
 	resume, e := m.SuspendCapture("fixture")
+	if e != nil {
+		t.Fatal(e)
+	}
+	eventually(t, "the step connection alone", func() bool { return fake.Live() == 1 && fake.Sockets() == before+1 })
+	release := fake.Hold("apps.connections.open")
+	defer release()
+	opens := fake.Calls("apps.connections.open")
+	resume()
+	eventually(t, "the restarted capture asking for its connection", func() bool { return fake.Calls("apps.connections.open") > opens })
+	skew.Store(int64(3 * time.Minute))
+	time.Sleep(500 * time.Millisecond)
+	if fake.Live() != 1 || m.List()[0].Runtime.Health().RealtimeConnected {
+		t.Fatal("the only open connection closed while capture was still reconnecting", fake.Live())
+	}
+	stepAcked(t, fake, got, "FxSlow")
 	release()
-	if e == nil {
-		resume()
-		t.Fatal("capture was suspended without a connection for steps")
-	}
-	if m.IsSuspended("fixture") {
-		t.Fatal("left suspended")
-	}
 	captureConnected(t, m, fake)
-	stepAcked(t, fake, got, "FxRefused")
+	stepAcked(t, fake, got, "FxBack")
+}
+
+// A second suspension while the kept stand-in is reconnecting (capture's
+// restarted connection is the only open one) checks the stand-in again:
+// capture stops only once the stand-in said hello again, and otherwise
+// keeps running and the suspension fails with ErrStandby (#140).
+func TestSecondSuspensionChecksReconnectingStepConnection(t *testing.T) {
+	for _, reconnects := range []bool{false, true} {
+		t.Run(fmt.Sprint("reconnects=", reconnects), func(t *testing.T) {
+			defer app.SetStandbyReady(time.Second)()
+			// The handover looks once, then not again during the test, so
+			// the moment between capture's hello and the handover holds.
+			defer app.SetStandbyPoll(time.Hour)()
+			m, fake, got := standbyManager(t, true)
+			resume1, e := m.SuspendCapture("fixture")
+			if e != nil {
+				t.Fatal(e)
+			}
+			eventually(t, "the step connection alone", func() bool {
+				return fake.Live() == 1 && !m.List()[0].Runtime.Health().RealtimeConnected
+			})
+			release := fake.Hold("apps.connections.open")
+			opens := fake.Calls("apps.connections.open")
+			resume1()
+			eventually(t, "the restarted capture asking for its connection", func() bool { return fake.Calls("apps.connections.open") > opens })
+			time.Sleep(100 * time.Millisecond)
+			release()
+			eventually(t, "capture's and the step connection both open", func() bool {
+				return fake.Live() == 2 && m.List()[0].Runtime.Health().RealtimeConnected
+			})
+
+			release = fake.Hold("apps.connections.open")
+			defer release()
+			opens = fake.Calls("apps.connections.open")
+			fake.DisconnectOldest()
+			eventually(t, "the step connection reconnecting", func() bool {
+				return fake.Live() == 1 && fake.Calls("apps.connections.open") > opens
+			})
+			if reconnects {
+				go func() { time.Sleep(200 * time.Millisecond); release() }()
+			}
+			resume2, e := m.SuspendCapture("fixture")
+			if !reconnects {
+				if !errors.Is(e, app.ErrStandby) {
+					t.Fatal("capture suspended while the step connection was reconnecting:", e)
+				}
+				if m.IsSuspended("fixture") || !m.List()[0].Runtime.Health().RealtimeConnected || fake.Live() != 1 {
+					t.Fatal("capture's connection, the only open one, was closed", fake.Live())
+				}
+				stepAcked(t, fake, got, "FxKept")
+				return
+			}
+			if e != nil {
+				t.Fatal(e)
+			}
+			defer resume2()
+			eventually(t, "the reconnected step connection alone", func() bool {
+				return fake.Live() == 1 && !m.List()[0].Runtime.Health().RealtimeConnected
+			})
+			stepAcked(t, fake, got, "FxReconnected")
+		})
+	}
 }

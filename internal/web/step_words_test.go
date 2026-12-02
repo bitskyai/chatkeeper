@@ -23,7 +23,7 @@ func TestStepSentencesNamePagesThatExist(t *testing.T) {
 	ws := pluginapi.Workspace{Cleanup: pluginapi.CleanupPolicy{Approval: &pluginapi.Trigger{Reactions: []string{"file_cabinet"}}}}
 	all := []string{
 		wordsDeleteOff, wordsNotSaved, wordsNoReader, wordsOnlyDeleters, wordsNotRunning,
-		wordsExportFolder, wordsCredential, wordsCleanupBusy, wordsChanged, pluginapi.StepsOffWords,
+		wordsExportFolder, wordsCredential, wordsCleanupBusy, wordsStepConnection, wordsChanged, pluginapi.StepsOffWords,
 		wordsNeedReaction(ws), wordsNeedReaction(pluginapi.Workspace{}),
 		wordsKept(ws, "archived owner trigger missing: add the delete-approval reaction as a listed owner, then refresh the archive"),
 		wordsKept(ws, "no cleanup owners configured"),

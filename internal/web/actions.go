@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/bitskyai/chatkeeper/internal/app"
 	"github.com/bitskyai/chatkeeper/internal/cleanup"
 	"github.com/bitskyai/chatkeeper/internal/config"
 	"github.com/bitskyai/chatkeeper/internal/core"
@@ -812,6 +813,10 @@ func (a *App) deleteArchivedThread(ctx context.Context, entry config.Entry, k pl
 		_, _ = a.db.Exec("UPDATE cleanup_runs SET report=?,status='complete' WHERE id=?", string(b), runID)
 	}()
 	resume, e := a.Manager.SuspendCapture(ws.ID)
+	if errors.Is(e, app.ErrStandby) {
+		report.Reason = label + ": workflow step connection not open"
+		return nil, sayErr(wordsStepConnection)
+	}
 	if e != nil {
 		return nil, sayErr(wordsCleanupBusy)
 	}

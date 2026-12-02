@@ -3,6 +3,8 @@ package web
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"github.com/bitskyai/chatkeeper/internal/app"
 	"github.com/bitskyai/chatkeeper/internal/cleanup"
 	"github.com/bitskyai/chatkeeper/internal/config"
 	"github.com/bitskyai/chatkeeper/internal/storage"
@@ -72,7 +74,11 @@ func (a *App) applyScheduled(ctx context.Context, entry config.Entry) {
 	a.markScheduled(runID)
 	resume, err := a.Manager.SuspendCapture(ws.ID)
 	if err != nil {
-		report, _ := json.Marshal(cleanup.Report{Workspace: ws.ID, Reason: "Automatic cleanup: cannot suspend capture"})
+		reason := "Automatic cleanup: cannot suspend capture"
+		if errors.Is(err, app.ErrStandby) {
+			reason = "Automatic cleanup: the workflow step connection did not open; it tries again next time"
+		}
+		report, _ := json.Marshal(cleanup.Report{Workspace: ws.ID, Reason: reason})
 		_, _ = a.db.Exec("UPDATE cleanup_runs SET report=?,status='complete' WHERE id=?", string(report), runID)
 		return
 	}

@@ -44,6 +44,7 @@ type Server struct {
 	gates          map[string]chan struct{}
 	rejected       map[string]string
 	refuseSocket   string
+	silent         bool
 }
 
 // RefuseSocket makes apps.connections.open fail with code; "" accepts again.
@@ -215,6 +216,24 @@ func (s *Server) Disconnect() {
 		_ = c.CloseNow()
 	}
 }
+
+// DisconnectOldest closes the open connection opened first.
+func (s *Server) DisconnectOldest() {
+	s.mu.Lock()
+	var c *websocket.Conn
+	if len(s.conns) > 0 {
+		c = s.conns[0]
+	}
+	s.mu.Unlock()
+	if c != nil {
+		_ = c.CloseNow()
+	}
+}
+
+// SilentSocket makes apps.connections.open hand out sockets that never say
+// hello while on is true.
+func (s *Server) SilentSocket(on bool) { s.mu.Lock(); s.silent = on; s.mu.Unlock() }
+
 func (s *Server) AssertCredentials(t testing.TB) {
 	t.Helper()
 	s.mu.Lock()
@@ -254,8 +273,11 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request) {
 		if app == "none" {
 			info = map[string]any{}
 		}
-		hello, _ := json.Marshal(map[string]any{"type": "hello", "num_connections": 1, "connection_info": info})
-		_ = c.Write(s.ctx, websocket.MessageText, hello)
+		// ?hello=none opens the socket but never says hello.
+		if r.URL.Query().Get("hello") != "none" {
+			hello, _ := json.Marshal(map[string]any{"type": "hello", "num_connections": 1, "connection_info": info})
+			_ = c.Write(s.ctx, websocket.MessageText, hello)
+		}
 		s.writeMu.Unlock()
 		defer func() {
 			s.mu.Lock()
@@ -392,13 +414,16 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		s.mu.Lock()
-		refused := s.refuseSocket
+		refused, silent := s.refuseSocket, s.silent
 		s.mu.Unlock()
 		if refused != "" {
 			_ = json.NewEncoder(w).Encode(map[string]any{"ok": false, "error": refused})
 			return
 		}
 		doc["url"] = "wss://socket.slack.com/socket"
+		if silent {
+			doc["url"] = "wss://socket.slack.com/socket?hello=none"
+		}
 	case "conversations.members":
 		doc["members"] = []any{"UOWNER", "UBOT"}
 	case "chat.postMessage", "chat.update", "reactions.add", "reactions.remove", "conversations.join":
