@@ -8,7 +8,7 @@ import (
 )
 
 func simpleTemplateFuncs() template.FuncMap {
-	return template.FuncMap{"redact": pluginapi.Redact, "minutes": func() []string { return []string{"0", "1", "10", "60", "1440"} }, "delay": delayLabel, "recent": recentList, "rulesURL": rulesURL, "connectURL": connectURL, "dict": dict, "emoji": func(name string) string {
+	return template.FuncMap{"page": func(key string) string { return navPages[key] }, "redact": pluginapi.Redact, "minutes": func() []string { return []string{"0", "1", "10", "60", "1440"} }, "delay": delayLabel, "recent": recentList, "rulesURL": rulesURL, "connectURL": connectURL, "dict": dict, "emoji": func(name string) string {
 		if name == "file_cabinet" {
 			return "🗄️"
 		}
@@ -45,3 +45,7 @@ func dict(pairs ...any) (map[string]any, error) {
 	}
 	return out, nil
 }
+
+// navPages are the navigation labels, keyed by the page's path, taken from
+// the names the rest of ChatKeeper uses when it points a person at a page.
+var navPages = map[string]string{"home": pluginapi.PageHome, "workflow": pluginapi.PageWorkflow, "threads": pluginapi.PageSaved, "activity": pluginapi.PageActivity, "settings": pluginapi.PageSettings}

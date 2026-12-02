@@ -300,17 +300,17 @@ func (Plugin) HelpTopics() []pluginapi.HelpTopic {
 		{Key: HelpWorkflowNew, Title: "Start a workflow from an emoji reaction", Image: "workflow_new.png", Illustration: true,
 			Alt: "Illustration: Workflow Builder's Choose an event list with When an emoji reaction is used (1) and the Save button (2) highlighted.",
 			Steps: []string{
-				"In Slack click **Tools** (or **More**) > **Workflows** > **New** > **Build Workflow**.",
+				"In Slack click **Agents & tools** > **Workflows** > **New**. The builder opens at once. If ChatKeeper's steps are missing after you reinstalled the app, reload the Slack tab.",
 				"Click **Choose an event** > **When an emoji reaction is used**.",
 				"Pick the channel ChatKeeper captures and the emoji (for example **:tv:**), then **Save**.",
 			}},
 		{Key: HelpWorkflowAddStep, Title: "Add a ChatKeeper step", Image: "workflow_add_step.png", Illustration: true,
-			Alt: "Illustration: the Steps panel with ChatKeeper's Export thread step (1), its Message link set to Link to message (2) and Person running the workflow set to Person who reacted (3).",
+			Alt: "Illustration: the Steps panel with ChatKeeper's Export thread step (1), its Message link set to Link to the message that was reacted to (2) and Person running the workflow set to User who reacted to the message (3).",
 			Steps: []string{
 				"Click **Add steps** and search **ChatKeeper** (listed under **Custom** or **Steps from apps**).",
 				"Choose the step, for example **Export thread**.",
-				"In **Message link** click **{} Insert a variable** and choose the trigger's **Link to message** (or the message reacted to).",
-				"In **Person running the workflow** insert **Person who reacted**. Click **Save**.",
+				"In **Message link** click **{} Insert a variable** and choose **Link to the message that was reacted to**.",
+				"In **Person running the workflow** insert **User who reacted to the message**. Click **Save**.",
 			},
 			Mistakes: []string{
 				"Leaving **Person running the workflow** empty: ChatKeeper has no one to ask, so the step fails.",
@@ -337,8 +337,8 @@ func (Plugin) HelpTopics() []pluginapi.HelpTopic {
 		{Key: HelpWorkflowPublish, Title: "Publish and test", Image: "workflow_publish.png", Illustration: true,
 			Alt: "Illustration: the workflow's Publish button (1) and its Activity list with a completed Export thread step (2).",
 			Steps: []string{
-				"Click **Publish**. React with the emoji on a message in that channel.",
-				"Confirm the direct message from ChatKeeper.",
+				"Click **Finish Up**, then **Publish**. React with the emoji on a message in that channel.",
+				"Open your direct messages with **ChatKeeper** and click **Confirm**. The step waits for this click; nothing is shared or deleted before it. The first step asks once, and the search step asks once more.",
 				"Open the workflow > **Activity** to see each step. A ChatKeeper error message says what to fix.",
 			}},
 	}

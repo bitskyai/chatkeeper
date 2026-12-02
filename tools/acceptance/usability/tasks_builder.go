@@ -203,7 +203,7 @@ func (h *harness) tasksBuilder() {
 		}
 		detail := "from the card, through the update panel, to a first step run; the card says Ready"
 		if noLink {
-			const says = "Last run failed: the step has no message link. In Slack, edit the step → Message link → {} Insert a variable → Link to message."
+			const says = "Last run failed: the step has no message link. In Slack, edit the step → Message link → {} Insert a variable → Link to the message that was reacted to."
 			if !strings.Contains(text, says) {
 				return "", errors.New("the card does not say what the failed run needs")
 			}
