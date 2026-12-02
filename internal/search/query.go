@@ -8,6 +8,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"math"
 	"net/url"
 	"sort"
@@ -40,6 +41,76 @@ func less(a, b Hit) bool {
 var errRetryIndex = errors.New("retry corrupt readonly index")
 
 func (s *Service) Search(ctx context.Context, q Query) (Page, error) {
+	if q.Text {
+		words, e := plainWords(ctx, q.Q)
+		if e != nil {
+			return Page{Results: []Hit{}}, e
+		}
+		q.Q = words
+	}
+	p, e := s.search(ctx, q)
+	if errors.Is(e, errSyntax) {
+		e = ErrQuery
+	}
+	return p, e
+}
+
+// errSyntax is an ErrQuery raised by the FTS5 query grammar.
+var errSyntax = fmt.Errorf("%w: syntax", ErrQuery)
+
+// ErrNoWords is an ErrQuery: a Text query had no searchable word in it.
+var ErrNoWords = fmt.Errorf("%w: no words to search for", ErrQuery)
+
+// plainWords turns typed text into an FTS5 query that is only words: every
+// whitespace-separated chunk becomes a quoted FTS5 string (so OR, NEAR, ^,
+// column: and * are text, never operators), joined by AND. The index's own
+// unicode61 tokenizer splits each chunk, so what is searched is exactly what
+// was indexed; chunks that hold no token (a lone quote or bracket) are left
+// out. ErrQuery means nothing is left to search for.
+func plainWords(ctx context.Context, text string) (string, error) {
+	if strings.TrimSpace(text) == "" || !utf8.ValidString(text) || utf8.RuneCountInString(text) > 4096 {
+		return "", ErrQuery
+	}
+	if cjkLiteral(text) {
+		return text, nil // substring search, no MATCH
+	}
+	db, e := sql.Open("sqlite", ":memory:")
+	if e != nil {
+		return "", ErrUnavailable
+	}
+	defer db.Close()
+	db.SetMaxOpenConns(1)
+	for _, q := range []string{
+		"CREATE VIRTUAL TABLE t USING fts5(x, tokenize='unicode61')",
+		"CREATE VIRTUAL TABLE v USING fts5vocab(t, 'row')",
+	} {
+		if _, e = db.ExecContext(ctx, q); e != nil {
+			return "", ErrUnavailable
+		}
+	}
+	words := []string{}
+	for _, w := range strings.Fields(text) {
+		if _, e = db.ExecContext(ctx, "DELETE FROM t"); e != nil {
+			return "", ErrUnavailable
+		}
+		if _, e = db.ExecContext(ctx, "INSERT INTO t(x) VALUES (?)", w); e != nil {
+			return "", ErrUnavailable
+		}
+		var n int
+		if e = db.QueryRowContext(ctx, "SELECT count(*) FROM v").Scan(&n); e != nil {
+			return "", ErrUnavailable
+		}
+		if n > 0 {
+			words = append(words, `"`+strings.ReplaceAll(w, `"`, `""`)+`"`)
+		}
+	}
+	if len(words) == 0 {
+		return "", ErrNoWords
+	}
+	return strings.Join(words, " AND "), nil
+}
+
+func (s *Service) search(ctx context.Context, q Query) (Page, error) {
 	failed := map[string]bool{}
 	for attempts := len(s.ListWorkspaces()) + 1; attempts > 0; attempts-- {
 		p, e := s.searchOnce(ctx, q, failed)
@@ -178,7 +249,7 @@ func (s *Service) searchOnce(ctx context.Context, q Query, failed map[string]boo
 		if e != nil {
 			tx.Rollback()
 			if isSyntax(e) {
-				return p, ErrQuery
+				return p, errSyntax
 			}
 			return p, failIndex()
 		}
@@ -197,7 +268,7 @@ func (s *Service) searchOnce(ctx context.Context, q Query, failed map[string]boo
 		tx.Rollback()
 		if e != nil {
 			if isSyntax(e) {
-				return p, ErrQuery
+				return p, errSyntax
 			}
 			return p, failIndex()
 		}
@@ -214,7 +285,7 @@ func (s *Service) searchOnce(ctx context.Context, q Query, failed map[string]boo
 		rows, e := db.QueryContext(ctx, "SELECT rowid FROM threads WHERE threads MATCH ?", q.Q)
 		if e != nil {
 			if isSyntax(e) {
-				return p, ErrQuery
+				return p, errSyntax
 			}
 			return p, ErrUnavailable
 		}
@@ -224,7 +295,7 @@ func (s *Service) searchOnce(ctx context.Context, q Query, failed map[string]boo
 		rows.Close()
 		if e != nil {
 			if isSyntax(e) {
-				return p, ErrQuery
+				return p, errSyntax
 			}
 			return p, ErrUnavailable
 		}
