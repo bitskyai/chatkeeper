@@ -389,10 +389,10 @@ func (r *Runtime) capture(ctx context.Context, s pluginapi.Session, k pluginapi.
 
 // captureWith archives k; force replaces the reaction rule with an explicit
 // request (a workflow step), every other check is unchanged.
-func (r *Runtime) captureWith(ctx context.Context, s pluginapi.Session, k pluginapi.Key, item string, force bool) (bool, error) {
+func (r *Runtime) captureWith(ctx context.Context, s pluginapi.Session, k pluginapi.Key, item string, force bool) (changed bool, e error) {
 	// A check of all channels reading k meanwhile must not apply what it
-	// read, which this capture overtakes (sweepRefresh).
-	defer r.noteCaptured(k)
+	// read, which this capture overtakes if it succeeds (sweepRefresh).
+	defer func() { r.noteCaptured(k, e) }()
 	read, e := r.readCapture(ctx, s, k, item, force)
 	if e != nil {
 		return false, e

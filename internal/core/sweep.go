@@ -28,10 +28,13 @@ func (r *Runtime) handle(ctx context.Context, s pluginapi.Session, event plugina
 	return changed, e
 }
 
-// noteCaptured records that k was just captured (or tried) by work other
-// than the check of all channels that may be reading it.
-func (r *Runtime) noteCaptured(k pluginapi.Key) {
-	if r.sweeping[k] > 0 {
+// noteCaptured records that k was just captured by work other than the
+// check of all channels that may be reading it. A capture that failed (e)
+// saved nothing and read nothing newer that counts, so it does not overtake
+// the check: dropping the check's read then would leave the thread unsaved
+// while the check reports it done.
+func (r *Runtime) noteCaptured(k pluginapi.Key, e error) {
+	if e == nil && r.sweeping[k] > 0 {
 		r.captures++
 		r.captured[k] = r.captures
 	}
@@ -55,15 +58,17 @@ func (r *Runtime) sweepRefresh(ctx context.Context, s pluginapi.Session, k plugi
 		delete(r.sweeping, k)
 		delete(r.captured, k)
 	}
-	// A nested check reading k too sees this capture.
-	defer r.noteCaptured(k)
 	if overtaken && !fatal(e) {
+		// A later capture read and handled k (noteCaptured): what this
+		// check read is older. Only a capture that succeeded overtakes.
 		return false, nil
 	}
 	changed := false
 	if e == nil {
 		changed, e = r.applyCapture(ctx, k, read)
 	}
+	// A nested check reading k too sees this capture.
+	r.noteCaptured(k, e)
 	r.noteResult(ctx, k, changed, e)
 	return changed, e
 }

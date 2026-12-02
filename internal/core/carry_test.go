@@ -2,6 +2,7 @@ package core
 
 import (
 	"context"
+	"errors"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -22,6 +23,10 @@ type keyedSession struct {
 	hold func(ctx context.Context, ts string)
 	// stale makes the reads of a check of all channels see no reaction.
 	stale atomic.Bool
+	// failLive makes the reads of liveTS by work other than a check of all
+	// channels fail; failed counts them.
+	failLive atomic.Bool
+	failed   atomic.Int64
 }
 
 func (s *keyedSession) setHold(f func(ctx context.Context, ts string)) {
@@ -38,6 +43,10 @@ func (s *keyedSession) Root(ctx context.Context, ch, ts string) (pluginapi.Root,
 	}
 	if e := ctx.Err(); e != nil {
 		return pluginapi.Root{}, e
+	}
+	if ts == liveTS && s.failLive.Load() && !pluginapi.Sweep(ctx) {
+		s.failed.Add(1)
+		return pluginapi.Root{}, errors.New("synthetic live read failure")
 	}
 	if ts != liveTS {
 		// Only liveTS has a saveable fixture: the others are not marked.
@@ -203,6 +212,60 @@ func TestCheckAndLiveReactionOnOneThread(t *testing.T) {
 	}
 	if c := r.Carry(); !c.marked[k] {
 		t.Fatal("the check's stale read unmarked the thread")
+	}
+}
+
+// A check reading a thread when a reaction on it arrives whose capture
+// fails: that failed capture saved nothing, so it does not overtake the
+// check, which saves the thread itself; the check does not end with the
+// thread unsaved (#149 review).
+func TestCheckSavesThreadWhenLiveCaptureFails(t *testing.T) {
+	s := &keyedSession{fixtureSession: &fixtureSession{mode: "poll"}}
+	s.failLive.Store(true)
+	release := make(chan struct{})
+	reading := make(chan struct{}, 1)
+	s.setHold(func(ctx context.Context, ts string) {
+		if ts != liveTS || !pluginapi.Sweep(ctx) {
+			return
+		}
+		select {
+		case reading <- struct{}{}:
+		default:
+		}
+		select {
+		case <-release:
+		case <-ctx.Done():
+		}
+	})
+	r := keyedRuntime(t, s)
+	var saves atomic.Int64
+	r.OnArchive = func(k pluginapi.Key) {
+		if k.RootTS == liveTS {
+			saves.Add(1)
+		}
+	}
+	stop := run(r)
+	<-reading
+	r.Deliver(pluginapi.Event{Channel: "CFIXTURE", RootTS: liveTS, Kind: "reaction"})
+	waitFor(t, func() bool { return s.failed.Load() >= 1 })
+	if saves.Load() != 0 {
+		t.Fatal("saved before the check finished")
+	}
+	close(release)
+	waitFor(t, func() bool { return polled(r) })
+	stop()
+	if n := saves.Load(); n != 1 {
+		t.Fatalf("saved %d times", n)
+	}
+	k := pluginapi.Key{Channel: "CFIXTURE", RootTS: liveTS}
+	if snap, e := r.Store.Read(context.Background(), k); e != nil || snap == nil || len(snap.Messages) == 0 {
+		t.Fatalf("thread not saved after the live capture failed: %v", e)
+	}
+	if c := r.Carry(); !c.marked[k] {
+		t.Fatal("thread not marked")
+	}
+	if _, failing := r.failures[k]; failing {
+		t.Fatal("thread still reported failing after the check saved it")
 	}
 }
 
