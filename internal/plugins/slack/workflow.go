@@ -359,6 +359,9 @@ func (s *Session) functionExecuted(ctx context.Context, raw pluginapi.Message) {
 			// only on a root, never on a reply taken for one.
 			if root, e = s.threadRoot(ctx, channel, ts); e != nil && (req.Action == pluginapi.ActionDeleteThread || messageGone(e)) {
 				root = ts
+			} else if e != nil && slackBusy(e) {
+				fail("Slack is busy right now, so ChatKeeper could not read that message. Run the workflow again in a minute.")
+				return
 			} else if e != nil {
 				fail("ChatKeeper could not read that message. Invite the app to the channel with /invite @ChatKeeper.")
 				return
@@ -384,6 +387,22 @@ func messageGone(e error) bool {
 		return api.code == "thread_not_found" || api.code == "message_not_found"
 	}
 	return errors.Is(e, pluginapi.ErrInvalid)
+}
+
+// slackBusy reports a read failure that says nothing about access: Slack
+// rate limited it (the client has already waited out what Retry-After the
+// step's time allows), it timed out, Slack failed on its side, or Slack could
+// not be reached.
+func slackBusy(e error) bool {
+	var api apiError
+	if errors.As(e, &api) {
+		switch api.code {
+		case "ratelimited", "internal_error", "fatal_error", "service_unavailable", "request_timeout":
+			return true
+		}
+		return false
+	}
+	return errors.Is(e, errRateLimited) || errors.Is(e, errAPI) || errors.Is(e, context.DeadlineExceeded) || errors.Is(e, context.Canceled)
 }
 
 // stepCompleter reports a step result with the execution's function-scoped
