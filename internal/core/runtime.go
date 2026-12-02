@@ -919,6 +919,10 @@ func (r *Runtime) Run(ctx context.Context) {
 		delay = min(delay*2, 5*time.Minute)
 	}
 }
+
+// realtimeWatch is how often a session's live connection state is read.
+const realtimeWatch = 250 * time.Millisecond
+
 func (r *Runtime) runOnce(ctx context.Context) error {
 	child, cancel := context.WithCancel(ctx)
 	defer cancel()
@@ -978,6 +982,26 @@ func (r *Runtime) runOnce(ctx context.Context) error {
 			startErr = Contain(s.Start(child, r.enqueue))
 		}()
 	}
+	// The connection's state is read on its own clock, not only between
+	// two events: a check of all channels can take minutes when the
+	// platform asks to wait, and the host closes its actions-only
+	// connection, which drops every other event, only once this one is
+	// reported open.
+	watched := make(chan struct{})
+	go func() {
+		defer close(watched)
+		tick := time.NewTicker(realtimeWatch)
+		defer tick.Stop()
+		for {
+			select {
+			case <-child.Done():
+				return
+			case <-tick.C:
+				r.observeRealtime(s)
+			}
+		}
+	}()
+	defer func() { cancel(); <-watched }()
 	interval := r.Workspace.PollInterval
 	if interval <= 0 {
 		interval = 120 * time.Second
