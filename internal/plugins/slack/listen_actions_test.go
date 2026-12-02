@@ -42,8 +42,12 @@ func TestListenActionsTakesStepsAndNothingElse(t *testing.T) {
 		t.Fatal("the step never reached the host")
 	}
 	// The reaction came first on the same connection, so it was handled.
-	if fake.Acknowledgements() != 2 {
-		t.Fatal("acknowledged", fake.Acknowledgements())
+	// The fake counts an ACK when it reads it, which may be after the step
+	// reached the host.
+	for deadline := time.Now().Add(3 * time.Second); fake.Acknowledgements() != 2; time.Sleep(5 * time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatal("acknowledged", fake.Acknowledgements())
+		}
 	}
 	if n := fake.Calls("conversations.replies"); n != 0 {
 		t.Fatal("a capture event was read while capture is stopped", n)

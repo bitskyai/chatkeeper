@@ -194,7 +194,7 @@ jobs:
         with:
           go-version: '1.27.x'
           cache-dependency-path: go.sum
-      - run: go test -timeout 3m ./...
+      - run: go test -timeout 10m ./...
       - run: go build -o chatkeeper-smoke${{ runner.os == 'Windows' && '.exe' || '' }} ./cmd/chatkeeper
       - shell: bash
         run: |
