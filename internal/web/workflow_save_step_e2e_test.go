@@ -83,7 +83,7 @@ func TestBrowserWorkflowSaveSwitch(t *testing.T) {
 
 			// Off: the steps that need it go off with it, and say why.
 			run(chromedp.Evaluate[chromedp.Void](save+`.click()`), has("Save is off, so this workflow does nothing now."), has("ChatKeeper does nothing: every step is off."), has("Paused · every step is off"))
-			is("the switches that need Save are off and locked", `!`+save+`.checked && ['input[name="save_file"]', 'input[name="notify"]', '[data-delete-switch]'].every(s => { const e = document.querySelector('#rules ' + s); return e.disabled && !e.checked && e.getAttribute('aria-checked') !== 'true'; })`)
+			is("the switches that need Save are off and locked", `!`+save+`.checked && ['input[name="save_file"]', 'input[name="notify"]', '[data-step="delete"]'].every(s => { const e = document.querySelector('#rules ' + s); return e.disabled && !e.checked && e.getAttribute('aria-checked') !== 'true'; })`)
 			if ws := f.workspace(); stepsOf(ws) != [4]bool{} || ws.Cleanup.Enabled {
 				t.Fatalf("saved %v", stepsOf(ws))
 			}
@@ -91,7 +91,7 @@ func TestBrowserWorkflowSaveSwitch(t *testing.T) {
 
 			// On again: only Save; the others wait to be turned on.
 			run(chromedp.Evaluate[chromedp.Void](save+`.click()`), has("Save is on. The other steps stay off until you turn them on."), has("ChatKeeper saves the whole thread"))
-			is("the other switches can be used again", `['input[name="save_file"]', 'input[name="notify"]', '[data-delete-switch]'].every(s => !document.querySelector('#rules ' + s).disabled)`)
+			is("the other switches can be used again", `['input[name="save_file"]', 'input[name="notify"]', '[data-step="delete"]'].every(s => !document.querySelector('#rules ' + s).disabled)`)
 			if ws := f.workspace(); stepsOf(ws) != [4]bool{true, false, false, false} {
 				t.Fatalf("saved %v", stepsOf(ws))
 			}
@@ -100,6 +100,28 @@ func TestBrowserWorkflowSaveSwitch(t *testing.T) {
 			if ws := f.workspace(); stepsOf(ws) != [4]bool{true, true, false, false} {
 				t.Fatalf("saved %v", stepsOf(ws))
 			}
+			// Mark has the same switch: on ticks the saved mark, off clears both marks.
+			const mark = `document.querySelector('#rules input[data-step="mark"]')`
+			run(chromedp.Evaluate[chromedp.Void](mark+`.click()`), chromedp.Poll[chromedp.Void](mark+`.checked && document.querySelector('#rules input[name="notify"]').checked && !document.querySelector('#rules section[aria-labelledby="wf-mark"]').classList.contains('wf-off')`))
+			if ws := f.workspace(); stepsOf(ws) != [4]bool{true, true, true, false} {
+				t.Fatalf("saved %v", stepsOf(ws))
+			}
+			run(chromedp.Evaluate[chromedp.Void](`document.querySelector('#rules input[name="marker"]').click()`), chromedp.Poll[chromedp.Void](`document.querySelector('#rules input[name="marker"]').checked`))
+			run(chromedp.Evaluate[chromedp.Void](mark+`.click()`), chromedp.Poll[chromedp.Void](`!`+mark+`.checked && !document.querySelector('#rules input[name="notify"]').checked && !document.querySelector('#rules input[name="marker"]').checked && document.querySelector('#rules section[aria-labelledby="wf-mark"]').classList.contains('wf-off')`))
+			if ws := f.workspace(); stepsOf(ws) != [4]bool{true, true, false, false} || ws.Workflow.Delete.Marker != "" {
+				t.Fatalf("saved %v, waiting mark %q", stepsOf(ws), ws.Workflow.Delete.Marker)
+			}
+			// Delete, from the keyboard: Space asks first and the switch stays off until Continue.
+			const del = `document.querySelector('#rules input[data-step="delete"]')`
+			run(chromedp.Focus(chromedp.CSS(`#rules input[data-step="delete"]`)), chromedp.KeyEvent(" "), has("ChatKeeper saves each thread you mark, then deletes it from Slack"))
+			is("Delete stays off while it asks", `!`+del+`.checked && document.activeElement === `+del)
+			if ws := f.workspace(); ws.Workflow.Delete.Enabled {
+				t.Fatal("Delete turned on before the consent")
+			}
+			shot("asks-before-delete")
+			run(chromedp.Click(chromedp.CSS(`[data-consent-continue]`)), chromedp.Poll[chromedp.Void](del+` && `+del+`.checked`))
+			is("every step header has the same switch", `[...document.querySelectorAll('#rules .wf-card-head')].slice(1).every(h => h.querySelectorAll('label.step-switch > input[type="checkbox"][role="switch"]').length === 1)`)
+			shot("all-switches")
 		})
 	}
 }

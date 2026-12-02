@@ -132,7 +132,7 @@ func TestWorkflowStepSwitchesRoundTrip(t *testing.T) {
 		t.Fatal("an unlisted format was not refused")
 	}
 	// Delete has its own switch and asks first (off to on).
-	if page := body(t, do("POST", "/workflow?workspace=fixture", url.Values{"delete": {"off"}})); deletesAny(f.workspace()) || !strings.Contains(page, `role="switch" aria-checked="false"`) {
+	if page := body(t, do("POST", "/workflow?workspace=fixture", url.Values{"delete": {"off"}})); deletesAny(f.workspace()) || deleteSwitch(page) != "off" {
 		t.Fatal("delete did not turn off")
 	}
 	page := body(t, do("POST", "/workflow?workspace=fixture", url.Values{"delete": {"on"}}))

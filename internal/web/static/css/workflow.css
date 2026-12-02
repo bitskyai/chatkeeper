@@ -18,13 +18,13 @@
 .wf-card-head h2 { font-size: 1.05rem; margin: 0; display: flex; align-items: center; gap: 10px; }
 .wf-badge { display: inline-grid; place-items: center; flex-shrink: 0; width: 26px; height: 26px; border-radius: 8px; background: var(--soft); color: var(--accent); font-size: 14px; font-weight: 700; }
 .wf-start .wf-badge { background: var(--accent); color: #fff; }
-.wf-state { font-size: 13px; color: var(--muted); border: 1px solid var(--border); border-radius: 999px; padding: 1px 10px; }
 .wf-line { width: 2px; height: 22px; margin-left: 30px; background: var(--border); }
 .wf-off { background: transparent; }
-.wf-needs { font-size: 14px; margin: 6px 0 0; }
+/* What an off or locked step means: one style for every step. */
+.wf-card p.wf-note { font-size: 14px; color: var(--muted); margin: 6px 0 0; }
 .wf-off > p, .wf-off > .wf-row { color: var(--muted); }
 .wf-row { display: flex; flex-wrap: wrap; gap: 6px 12px; align-items: center; margin: 10px 0; }
-.wf-row .choice, .wf-card-head .wf-toggle { margin: 0; }
+.wf-row .choice { margin: 0; }
 .wf-label { flex: 0 0 11rem; color: var(--muted); font-size: 15px; }
 .wf-card select { display: inline-block; width: auto; max-width: 100%; min-height: 0; margin: 0; padding: 2px 8px; font: inherit; font-weight: 650; color: var(--accent); background: var(--soft); border-color: var(--accent); field-sizing: content; }
 .wf-card code { background: var(--soft); border-radius: 6px; padding: 1px 6px; font-size: .9em; overflow-wrap: anywhere; }
@@ -38,14 +38,14 @@
 .wf .pop > summary:focus-visible { outline: 3px solid #8588ee; outline-offset: 2px; }
 .wf-emoji-name { font-weight: 400; font-size: 14px; }
 
-/* An on/off step: a checkbox drawn as the same switch the delete step uses. */
-.wf-toggle { display: inline-flex; align-items: center; gap: 8px; padding: 4px 12px; border-radius: 999px; background: var(--soft); color: var(--accent); font-size: 14px; font-weight: 650; cursor: pointer; }
-.wf-toggle input { position: absolute; opacity: 0; width: 1px; height: 1px; }
-.wf-toggle:has(input:checked) .switch-track { background: var(--accent); }
-.wf-toggle:has(input:checked) .switch-track::after { left: 16px; background: #fff; }
-.wf-toggle:has(input:focus-visible) { outline: 3px solid #8588ee; outline-offset: 2px; }
-.wf-toggle:has(input:disabled) { opacity: .6; cursor: default; }
-.wf-card-head .switch { margin-left: 0; border-radius: 999px; }
+/* step-switch: the one on/off control in every step header, a checkbox drawn as a switch. */
+.step-switch { display: inline-flex; align-items: center; gap: 8px; margin: 0; padding: 4px 12px; border-radius: 999px; background: var(--soft); color: var(--accent); font-size: 14px; font-weight: 650; cursor: pointer; }
+.step-switch input { position: absolute; opacity: 0; width: 1px; height: 1px; margin: 0; }
+.step-switch-word { min-width: 2ch; }
+.step-switch:has(input:checked) .switch-track { background: var(--accent); }
+.step-switch:has(input:checked) .switch-track::after { left: 16px; background: #fff; }
+.step-switch:has(input:focus-visible) { outline: 3px solid #8588ee; outline-offset: 2px; }
+.step-switch:has(input:disabled) { opacity: .6; cursor: default; }
 .wf-card .consent { border: 1px solid var(--accent); border-radius: 12px; padding: 12px 16px; background: var(--soft); margin: 12px 0 4px; }
 .wf-setup > .consent { margin-top: 20px; }
 

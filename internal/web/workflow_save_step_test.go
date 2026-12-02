@@ -51,7 +51,7 @@ func TestWorkflowEachStepRoundTripsOnItsOwn(t *testing.T) {
 		checked := func(name string) bool {
 			return regexp.MustCompile(`type="checkbox" name="` + name + `"[^>]* checked`).MatchString(page)
 		}
-		return [4]bool{checked("save"), checked("save_file"), checked("notify"), strings.Contains(page, `role="switch" aria-checked="true"`)}
+		return [4]bool{checked("save"), checked("save_file"), checked("notify"), deleteSwitch(page) == "on"}
 	}
 	all := [4]bool{true, true, true, true}
 	if page := post(form(all)); stepsOf(f.workspace()) != all || shown(page) != all {
@@ -124,7 +124,7 @@ func TestWorkflowStepsNeedSave(t *testing.T) {
 			t.Fatalf("with Save off the page lacks %q", want)
 		}
 	}
-	for _, control := range []string{`name="save_file"`, `name="notify"`, `name="marker"`, `data-delete-switch`} {
+	for _, control := range []string{`name="save_file"`, `name="notify"`, `name="marker"`, `data-step="mark"`, `data-step="delete"`} {
 		if !regexp.MustCompile(control + `[^>]* disabled`).MatchString(page) {
 			t.Fatalf("%s can still be changed while Save is off", control)
 		}

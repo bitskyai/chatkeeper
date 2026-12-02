@@ -39,7 +39,7 @@ func TestRulesDeleteOffStopsEveryPath(t *testing.T) {
 	f.waitRun("scheduled", stepIs(stepDelete, statusScheduled))
 
 	page := rulesPost(t, f, url.Values{"delete": {"off"}})
-	if !strings.Contains(page, "and leaves it in Slack.") || !strings.Contains(page, `aria-checked="false"`) {
+	if !strings.Contains(page, "and leaves it in Slack.") || deleteSwitch(page) != "off" {
 		t.Fatal("delete off not shown", visible(page))
 	}
 	ws := f.workspace()
@@ -69,7 +69,7 @@ func TestRulesLegacyScheduleIsDelete(t *testing.T) {
 		f.cleanup = "{enabled: true, token_env: WORKFLOW_DELETE_TOKEN, every_hours: 24, approval: {who: owner, owners: [UOWNER], reactions: [wastebasket]}}"
 	})
 	page := f.session()("GET", "/workflow?workspace=fixture", nil).Body.String()
-	if strings.Contains(page, "leaves it in Slack") || !strings.Contains(page, `role="switch" aria-checked="true"`) {
+	if strings.Contains(page, "leaves it in Slack") || deleteSwitch(page) != "on" {
 		t.Fatal("batch deletes shown as off", visible(page))
 	}
 	// An unrelated change keeps the schedule and needs no consent.
