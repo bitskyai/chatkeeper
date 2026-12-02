@@ -1,6 +1,7 @@
 package web
 
 import (
+	"context"
 	"errors"
 	"strings"
 
@@ -38,6 +39,16 @@ var (
 	wordsCredential = "ChatKeeper cannot delete right now: its permission to delete is missing or no longer valid. Open " + pageHome + " and follow the note about deleting."
 
 	wordsCleanupBusy = "ChatKeeper is busy with another delete. Run the workflow again in a minute."
+
+	wordsNotCaptured = "ChatKeeper does not save this channel. Open " + pageSettings + " to add it, and invite the app to the channel."
+
+	wordsSourceMissing = "ChatKeeper could not find that message. It may have been deleted, or the app cannot read that channel. Invite the app to the channel, then run the workflow again."
+
+	wordsCaptureBusy = "ChatKeeper is not ready to save threads right now. Open " + pageHome + " to see why, then run the workflow again."
+
+	wordsTooSlow = "Saving the thread took too long and may still finish. Open " + pageSaved + " to check, then run the workflow again if it is not there."
+
+	wordsCaptureFailed = "ChatKeeper could not read that thread from the chat. Open " + pageActivity + " to see what happened, then run the workflow again."
 
 	wordsChanged = "Nothing was deleted because the Delete settings changed while you confirmed. Run the workflow again."
 )
@@ -92,6 +103,39 @@ var keptSentences = []struct{ match, say string }{
 	{keptReply, "Not deleted: the delete reaction is on a reply, and only the thread's first message counts. React to the first message."},
 	{keptCarryGone, "Not deleted: the reaction that approved the delete was removed. React again."},
 	{keptCarryOther, "Not deleted: the reaction that approved the delete was removed, and an older reaction does not count. React again."},
+	{"archive incomplete", "Not deleted: ChatKeeper has not finished saving everything in this thread, such as a file it could not download yet. Open " + pageSaved + " to see it, then run the workflow again later."},
+	{"rate limit", "Not deleted: the chat asked ChatKeeper to slow down. Run the workflow again in a few minutes."},
+	{"requires a later retry", "Not deleted: the chat asked ChatKeeper to slow down. Run the workflow again in a few minutes."},
+	{"live message differs", "Not deleted: a message was edited in the chat after it was saved. Run the workflow again to save the new version, then delete."},
+	{"live thread has foreign", "Not deleted: the thread in the chat has changed since it was saved. Run the workflow again to save it again."},
+	{"incomplete live thread", "Not deleted: ChatKeeper could not read every reply in the chat. Run the workflow again in a minute."},
+	{"unexplained missing source", "Not deleted: a message in this thread has disappeared from the chat since it was saved. Run the workflow again to save it again."},
+	{"source root disappeared", "Not deleted: the thread's first message disappeared from the chat before ChatKeeper finished. Open " + pageSaved + " to see the saved copy."},
+	{"archive changed during", "Not deleted: the saved copy changed while ChatKeeper was checking it. Run the workflow again."},
+	{"live owner trigger missing", "Not deleted: the delete reaction is no longer on the thread's first message. React to it again, then run the workflow again."},
+	{"live delete approval missing", "Not deleted: the delete reaction is no longer on every message that needs it. React again, then run the workflow again."},
+	{"cannot verify complete live thread", "Not deleted: ChatKeeper could not read the thread in the chat to check it. Run the workflow again in a minute."},
+	{"pending retained", "Not deleted yet: ChatKeeper could not tell whether the chat deleted every message. It checks again by itself. Open " + pageActivity + " to see."},
+	{"cleanup API refused", "Not deleted: the chat refused the delete. Open " + pageHome + " and follow the note about deleting."},
+	{"cleanup retry limit", "Not deleted: the chat kept refusing, so ChatKeeper stopped. Run the workflow again in a few minutes."},
+	{"requires an admin/owner", "Not deleted: deleting other people's messages needs an admin's access. Open " + pageSettings + " to check what ChatKeeper may delete."},
+	{"requires a bot or user credential", "Not deleted: ChatKeeper has no permission to delete. Open " + pageHome + " and follow the note about deleting."},
+	{"cleanup identity", "Not deleted: ChatKeeper could not confirm who it deletes as. Open " + pageHome + " and follow the note about deleting."},
+	{"cleanup admin verification", "Not deleted: ChatKeeper could not confirm who it deletes as. Open " + pageHome + " and follow the note about deleting."},
+	{"boundary mismatch", "Not deleted: this thread is not in the workspace ChatKeeper deletes from. Open " + pageSettings + " to check it."},
+	{"cleanup disabled", "Not deleted: Delete is switched off. Open " + pageWorkflow + ", turn on Delete, then run the workflow again."},
+	{"no delete approval reaction", "Not deleted: no delete reaction is chosen yet. Open " + pageWorkflow + " and choose one."},
+	{"no individually approved", "Not deleted: no message in this thread has the delete reaction. React to the message, then run the workflow again."},
+	{"unresolved source deletion", "Not deleted: an earlier delete of this thread has not finished. Run the workflow again in a few minutes, or open " + pageActivity + " to see."},
+	{"archive integrity", "Not deleted: ChatKeeper could not check its saved copy of this thread. Open " + pageSaved + " to see it."},
+	{"cannot enumerate", "Not deleted: ChatKeeper could not read its saved threads. Open " + pageHome + " to see why."},
+	{"durable directory sync", "Not deleted: deleting is not available on this computer. Open " + pageSettings + " to see what ChatKeeper may delete."},
+	{"invalid cleanup journal", "Not deleted: ChatKeeper's record of this delete could not be read. Open " + pageActivity + " to see."},
+	{"preview changed", "Not deleted: the thread changed while ChatKeeper was checking it. Run the workflow again."},
+	{"invalid message age", "Not deleted: ChatKeeper could not read when a message was written, so it left the thread. Open " + pageActivity + " to see."},
+	{"cleanup requires archive", "Not deleted: ChatKeeper could not check the saved copy before deleting. Run the workflow again."},
+	{"cleanup driver", "Not deleted: ChatKeeper could not start the delete. Open " + pageHome + " to see why."},
+	{"cleanup request failed", "Not deleted: ChatKeeper could not send the delete to the chat. Run the workflow again in a minute."},
 	{"reaction removed", "Not deleted: the reaction was removed. React again, then run the workflow again."},
 }
 
@@ -107,8 +151,12 @@ func wordsKept(ws pluginapi.Workspace, reason string) string {
 			return k.say
 		}
 	}
-	return "Not deleted: ChatKeeper kept this thread. Open " + pageActivity + " to see why."
+	return wordsKeptUnknown
 }
+
+// wordsKeptUnknown is wordsKept's last resort for a reason with no sentence.
+// A test requires every known reason to get a specific one instead.
+var wordsKeptUnknown = "Not deleted: ChatKeeper kept this thread. Open " + pageActivity + " to see why."
 
 // plainStepError is the last stop before a step's error reaches the platform:
 // an error that is already a sentence (said) or a request to confirm passes
@@ -129,7 +177,15 @@ func plainStepError(err error) error {
 	case errors.Is(err, errWorkflowChanged):
 		return sayErr(wordsChanged)
 	case errors.Is(err, core.ErrNotCaptured):
-		return sayErr("ChatKeeper does not save this channel. Open " + pageSettings + " to add it, and invite the app to the channel.")
+		return sayErr(wordsNotCaptured)
+	case errors.Is(err, core.ErrSourceMissing):
+		return sayErr(wordsSourceMissing)
+	case errors.Is(err, core.ErrCaptureNotRunning), errors.Is(err, core.ErrCaptureNoResponse):
+		return sayErr(wordsCaptureBusy)
+	case errors.Is(err, core.ErrArchiveTimeout), errors.Is(err, context.DeadlineExceeded), errors.Is(err, context.Canceled):
+		return sayErr(wordsTooSlow)
+	case errors.Is(err, core.ErrCaptureFailed):
+		return sayErr(wordsCaptureFailed)
 	}
 	return sayErr(wordsUnknown)
 }

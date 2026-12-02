@@ -1,13 +1,18 @@
 package web
 
 import (
+	"context"
 	"errors"
 	"fmt"
-
-	"github.com/bitskyai/chatkeeper/internal/core"
+	"go/ast"
+	"go/parser"
+	"go/token"
 	"regexp"
+	"strconv"
 	"strings"
 	"testing"
+
+	"github.com/bitskyai/chatkeeper/internal/core"
 
 	"github.com/bitskyai/chatkeeper/pkg/pluginapi"
 )
@@ -95,6 +100,9 @@ func TestKeptReasonsArePlain(t *testing.T) {
 func TestPlainStepError(t *testing.T) {
 	known := []error{
 		errBusy, errAccessUnknown, errWorkflowChanged, core.ErrNotCaptured,
+		core.ErrSourceMissing, core.ErrCaptureNotRunning, core.ErrCaptureNoResponse, core.ErrArchiveTimeout,
+		core.ErrCaptureFailed, context.DeadlineExceeded, context.Canceled,
+		fmt.Errorf("%w (state: starting); try again shortly", core.ErrCaptureNotRunning),
 		fmt.Errorf("wrapped: %w", errWorkflowChanged),
 		sayErr(wordsDeleteOff), errors.New("panic"),
 	}
@@ -136,5 +144,98 @@ func TestUnknownErrorRawTextNeverReachesSlack(t *testing.T) {
 	ws := pluginapi.Workspace{}
 	if got := wordsKept(ws, "kept: raw internal xoxb-secret"); strings.Contains(got, "xoxb") || strings.Contains(got, "raw internal") {
 		t.Errorf("unknown kept reason leaked: %q", got)
+	}
+}
+
+// Every error a step path can return from core is worded specifically, not
+// with the generic sentence. Add new core errors here and in plainStepError.
+func TestEveryStepErrorHasItsOwnSentence(t *testing.T) {
+	sentinels := []error{
+		core.ErrNotCaptured, core.ErrSourceMissing, core.ErrCaptureNotRunning, core.ErrCaptureNoResponse,
+		core.ErrArchiveTimeout, core.ErrCaptureFailed, errWorkflowChanged,
+		context.DeadlineExceeded, context.Canceled,
+	}
+	for _, e := range sentinels {
+		got := plainStepError(fmt.Errorf("step: %w", e)).Error()
+		if got == wordsUnknown {
+			t.Errorf("%v falls through to the generic sentence", e)
+		}
+	}
+}
+
+// The reasons the delete engine and the platform plugins can give, found by
+// reading their source so a new reason cannot be added without a sentence.
+func TestEveryDeleteReasonHasItsOwnSentence(t *testing.T) {
+	ws := pluginapi.Workspace{}
+	// Reasons that are not literals in the files below.
+	reasons := map[string]bool{
+		"kept: 2 of 4 messages (from 2 people) can't be deleted with the current access, so nothing in this thread was deleted: message author missing": true,
+		"cleanup rate limited; resume later":                       true,
+		"cleanup read rate limit exhausted; resume later":          true,
+		"archive incomplete: file F1 (download failed) and 2 more": true,
+		"thread is too recent; eligible at 2026-01-01T00:00:00Z":   false, // deferred: has its own sentence in deleteAction
+	}
+	for _, file := range []string{"../cleanup/engine.go", "../cleanup/time.go", "../plugins/slack/cleanup.go"} {
+		fset := token.NewFileSet()
+		f, err := parser.ParseFile(fset, file, nil, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		ast.Inspect(f, func(n ast.Node) bool {
+			var lit ast.Expr
+			switch x := n.(type) {
+			case *ast.CallExpr:
+				if sel, ok := x.Fun.(*ast.SelectorExpr); ok && sel.Sel.Name == "New" && len(x.Args) == 1 {
+					lit = x.Args[0]
+				}
+			case *ast.KeyValueExpr:
+				if id, ok := x.Key.(*ast.Ident); ok && id.Name == "Reason" {
+					lit = x.Value
+				}
+			case *ast.AssignStmt:
+				if len(x.Lhs) == 1 && len(x.Rhs) == 1 {
+					if sel, ok := x.Lhs[0].(*ast.SelectorExpr); ok && sel.Sel.Name == "Reason" {
+						lit = x.Rhs[0]
+					}
+				}
+			case *ast.ReturnStmt:
+				// plugin CleanupReason / CleanupBoundary return reasons as strings.
+				if len(x.Results) == 1 {
+					lit = x.Results[0]
+				}
+			}
+			if b, ok := lit.(*ast.BasicLit); ok && b.Kind == token.STRING {
+				if s, err := strconv.Unquote(b.Value); err == nil && s != "" {
+					reasons[s] = true
+				}
+			}
+			return true
+		})
+	}
+	// Reasons that are not shown as a refusal: internal sentinels.
+	skip := map[string]bool{
+		"invalid content": true, "unknown kind": true, "cleanup disabled": false,
+		"author identity check deferred until apply": true, // per-message detail, never a thread's reason
+		"eligible at": true,
+	}
+	n := 0
+	for r, check := range reasons {
+		if !check || skip[r] {
+			continue
+		}
+		n++
+		got := wordsKept(ws, r)
+		if got == wordsKeptUnknown {
+			t.Errorf("reason %q has no specific sentence", r)
+		}
+		if !strings.HasPrefix(got, "Not deleted") || !strings.HasSuffix(got, ".") {
+			t.Errorf("%q: %q is not a Not deleted sentence", r, got)
+		}
+		if m := jargon.FindString(got); m != "" {
+			t.Errorf("%q: %q has jargon %q", r, got, m)
+		}
+	}
+	if n < 40 {
+		t.Fatalf("only %d reasons found; the source scan is broken", n)
 	}
 }
