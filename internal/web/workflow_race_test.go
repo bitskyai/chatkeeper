@@ -248,14 +248,3 @@ func TestWorkflowDeleteStepWaitsForRunningDelete(t *testing.T) {
 		t.Fatal("delete step", got.out, got.err, f.fake.Calls("chat.delete"))
 	}
 }
-
-func TestPlainStepError(t *testing.T) {
-	for _, e := range []error{context.Canceled, context.DeadlineExceeded, errors.New("Slack API: context canceled"), fmt.Errorf("x: %w", context.DeadlineExceeded)} {
-		if m := plainStepError(e).Error(); strings.Contains(m, "context") {
-			t.Fatal(m)
-		}
-	}
-	if plainStepError(nil) != nil || plainStepError(errStepWaited) != errStepWaited {
-		t.Fatal("changed a plain error")
-	}
-}

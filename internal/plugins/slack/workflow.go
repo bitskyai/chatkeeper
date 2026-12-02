@@ -94,12 +94,21 @@ func WorkflowManifest(actions []pluginapi.ActionSpec) string {
 	return b.String()
 }
 
+// The labels Slack's Workflow Builder shows today (checked live on a paid
+// workspace); the help, the card and the step errors all use these.
+const (
+	labelWorkflowsMenu = "Agents & tools > Workflows > New"
+	labelMessageLink   = "Link to the message that was reacted to"
+	labelWhoReacted    = "User who reacted to the message"
+	labelFinish        = "Finish Up"
+)
+
 const workflowInstructions = `1. In ChatKeeper open Settings and find the Slack Workflow Builder card. It says what is still missing: a paid Slack plan, the App-Level Token, or the steps in your Slack app.
 2. Click Update the app in Slack. Open App Manifest, add the lines ChatKeeper shows (or replace everything with its version) and click Save Changes. Then Install App > Reinstall to your workspace > Allow.
 3. Back in ChatKeeper click "I saved the changes and reinstalled". The card says Almost ready and ChatKeeper starts running steps.
-4. In Slack open Tools > Workflows > New > Build Workflow. Choose a start event, for example "When an emoji reaction is used", and pick the emoji and channel.
-5. Add a ChatKeeper step (search "ChatKeeper" under Steps from apps). Set Message link to {} Insert a variable > Link to message, and Person running the workflow to the person who reacted: ChatKeeper sends them a Confirm button before it shares or deletes anything.
-6. Publish and run it once. The first run is ChatKeeper's proof that the steps work: the card says Ready.
+4. In Slack open ` + labelWorkflowsMenu + ` (the builder opens at once). If the ChatKeeper steps are not listed after you reinstalled, reload the Slack tab. Choose a start event, for example "When an emoji reaction is used", and pick the emoji and channel.
+5. Add a ChatKeeper step (search "ChatKeeper"). Set Message link to {} Insert a variable > ` + labelMessageLink + `, and Person running the workflow to ` + labelWhoReacted + `.
+6. Click ` + labelFinish + `, then Publish, and run it once. ChatKeeper sends the person who reacted a direct message with a Confirm button; the step waits until they click it, and ChatKeeper never shares or deletes anything before that. The first run is ChatKeeper's proof that the steps work: the card says Ready.
 7. Chain more steps: every ChatKeeper output (Thread JSON, Thread Markdown, Title, Thread link, Message count, Archive link...) is a variable the next steps can insert.`
 
 const workflowRequirements = `Workflow Builder steps need a paid Slack plan; on Enterprise Grid the app must be installed at the organization level. Steps run on this computer or server, so they only run while ChatKeeper is running and connected: Slack waits for a result and a step's token expires after 15 minutes, so run the workflow again if ChatKeeper was offline.
@@ -283,7 +292,7 @@ func (s *Session) parseStep(raw pluginapi.Message) (stepEvent, string, bool) {
 // messageLinkFix is the exact fix for a step without a usable message link;
 // noMessageLink is the whole sentence, shown in Slack and on the card.
 const (
-	messageLinkFix = "In Slack, edit the step → Message link → {} Insert a variable → Link to message."
+	messageLinkFix = "In Slack, edit the step → Message link → {} Insert a variable → " + labelMessageLink + "."
 	noMessageLink  = "The step has no message link. " + messageLinkFix
 	badMessageLink = "The step's message link is not a Slack message link. " + messageLinkFix
 )
@@ -307,7 +316,7 @@ func (s *Session) functionExecuted(ctx context.Context, raw pluginapi.Message) {
 		complete(c, pluginapi.ActionResult{}, errors.New(message))
 	}
 	if s.actions == nil {
-		fail("Workflow steps are turned off. In ChatKeeper, open Settings and turn on Run workflow steps.")
+		fail(pluginapi.StepsOffWords)
 		return
 	}
 	known := false

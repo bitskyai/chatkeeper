@@ -267,12 +267,12 @@ func TestWorkflowStepsOverSocketMode(t *testing.T) {
 		t.Helper()
 		return f.runAs("UOWNER", pluginapi.ActionDeleteThread, inputs)
 	}
-	wantError(t, confirmDelete(map[string]any{"message_link": link, "user_id": "UOWNER"}), "not archived")
-	wantError(t, f.run(pluginapi.ActionArchiveThread, map[string]any{"channel_id": "CNOTCAPTURED", "message_ts": "1000000000.000001"}), "does not capture this channel")
+	wantError(t, confirmDelete(map[string]any{"message_link": link, "user_id": "UOWNER"}), "not saved yet")
+	wantError(t, f.run(pluginapi.ActionArchiveThread, map[string]any{"channel_id": "CNOTCAPTURED", "message_ts": "1000000000.000001"}), "does not save this channel")
 	wantError(t, f.run(pluginapi.ActionArchiveThread, map[string]any{"message_link": "https://example.com/archives/CFIXTURE/p1000000000000001"}), "not a Slack message link")
 	wantError(t, f.run("unknown_step", map[string]any{}), "not supported")
 	// Without a message the error names the exact fix in the editor.
-	if c := f.run(pluginapi.ActionArchiveThread, map[string]any{}); c.Method != "functions.completeError" || c.Body["error"] != "ChatKeeper: The step has no message link. In Slack, edit the step → Message link → {} Insert a variable → Link to message." {
+	if c := f.run(pluginapi.ActionArchiveThread, map[string]any{}); c.Method != "functions.completeError" || c.Body["error"] != "ChatKeeper: The step has no message link. In Slack, edit the step → Message link → {} Insert a variable → Link to the message that was reacted to." {
 		t.Fatalf("missing message link error = %s %v", c.Method, c.Body)
 	}
 
@@ -311,11 +311,11 @@ func TestWorkflowStepsOverSocketMode(t *testing.T) {
 	if c.Method != "functions.completeSuccess" || out["result_count"] != float64(1) || !strings.Contains(fmt.Sprint(out["results_text"]), "/view/fixture/CFIXTURE/1000000000.000001") || json.Unmarshal([]byte(fmt.Sprint(out["results_json"])), &results) != nil || len(results) != 1 || results[0]["root_ts"] != "1000000000.000001" {
 		t.Fatal("search outputs", c.Method, c.Body)
 	}
-	wantError(t, f.run(pluginapi.ActionSearchArchive, map[string]any{"query": "  "}), "enter words")
+	wantError(t, f.run(pluginapi.ActionSearchArchive, map[string]any{"query": "  "}), "Enter words")
 
 	// The Person input alone never authorizes deletion.
-	wantError(t, f.run(pluginapi.ActionDeleteThread, map[string]any{"message_link": link, "user_id": "UOTHER"}), "cleanup owners")
-	wantError(t, f.run(pluginapi.ActionDeleteThread, map[string]any{"message_link": link}), "cleanup owners")
+	wantError(t, f.run(pluginapi.ActionDeleteThread, map[string]any{"message_link": link, "user_id": "UOTHER"}), "allowed to delete")
+	wantError(t, f.run(pluginapi.ActionDeleteThread, map[string]any{"message_link": link}), "allowed to delete")
 	// A workflow author spoofs the owner as Person: the owner is asked, and
 	// clicks by anyone else, replayed or on another message, do nothing.
 	id := f.start(pluginapi.ActionDeleteThread, map[string]any{"message_link": link, "user_id": "UOWNER"})

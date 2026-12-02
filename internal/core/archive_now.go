@@ -14,6 +14,21 @@ var ErrNotCaptured = errors.New("ChatKeeper does not capture this channel: add i
 // ErrSourceMissing reports a thread the source no longer returns.
 var ErrSourceMissing = errors.New("the message was not found; it may have been deleted or the app cannot read it")
 
+// Reasons a thread cannot be archived on request, so callers can word each.
+var (
+	ErrCaptureNotRunning = errors.New("capture is not running")
+	ErrCaptureNoResponse = errors.New("capture did not respond; try again shortly")
+	ErrArchiveTimeout    = errors.New("archiving did not finish in time; it continues in the background")
+	// ErrCaptureFailed wraps a capture that ran and failed; its text is the
+	// source's own (already redacted) cause and is for logs only.
+	ErrCaptureFailed = errors.New("capture failed")
+)
+
+type captureFailure struct{ cause string }
+
+func (e captureFailure) Error() string        { return e.cause }
+func (e captureFailure) Is(target error) bool { return target == ErrCaptureFailed }
+
 // ErrInterrupted reports (errors.Is) a capture the source never refused:
 // capture stopped, or had not started, for a reason of ChatKeeper's own, such
 // as a deletion pausing it or changed settings. The same request may succeed
@@ -28,10 +43,7 @@ func (e interrupted) Is(target error) bool { return target == ErrInterrupted }
 // Interrupted is an ErrInterrupted with its own sentence.
 func Interrupted(message string) error { return interrupted(message) }
 
-var (
-	errStopped  = Interrupted("ChatKeeper paused capture before this thread was read; try again shortly")
-	errTimedOut = errors.New("archiving did not finish in time; it continues in the background")
-)
+var errStopped = Interrupted("ChatKeeper paused capture before this thread was read; try again shortly")
 
 type archiveRequest struct {
 	ctx  context.Context
@@ -50,12 +62,12 @@ type archiveResult struct {
 func (r *Runtime) ArchiveNow(ctx context.Context, k pluginapi.Key) (*pluginapi.Snapshot, error) {
 	switch h := r.Health(); {
 	case r.archives == nil:
-		return nil, errors.New("capture is not running; try again shortly")
+		return nil, fmt.Errorf("%w; try again shortly", ErrCaptureNotRunning)
 	case h.State == "running":
 	case h.State == "" || h.State == "starting" || h.State == "stopped":
-		return nil, Interrupted("capture is not running (state: " + h.State + "); try again shortly")
+		return nil, fmt.Errorf("%w: %w", ErrCaptureNotRunning, Interrupted("state: "+h.State+"; try again shortly"))
 	default:
-		return nil, fmt.Errorf("capture is not running (state: %s); try again shortly", h.State)
+		return nil, fmt.Errorf("%w (state: %s); try again shortly", ErrCaptureNotRunning, h.State)
 	}
 	req := archiveRequest{ctx: ctx, key: k, done: make(chan archiveResult, 1)}
 	select {
@@ -64,7 +76,7 @@ func (r *Runtime) ArchiveNow(ctx context.Context, k pluginapi.Key) (*pluginapi.S
 		if e := context.Cause(ctx); errors.Is(e, ErrInterrupted) {
 			return nil, e
 		}
-		return nil, errors.New("capture did not respond; try again shortly")
+		return nil, ErrCaptureNoResponse
 	}
 	select {
 	case res := <-req.done:
@@ -79,7 +91,7 @@ func (r *Runtime) ArchiveNow(ctx context.Context, k pluginapi.Key) (*pluginapi.S
 		if e := context.Cause(ctx); errors.Is(e, ErrInterrupted) {
 			return nil, e
 		}
-		return nil, errTimedOut
+		return nil, ErrArchiveTimeout
 	}
 }
 
@@ -95,7 +107,7 @@ func (r *Runtime) archiveNow(ctx context.Context, s pluginapi.Session, req archi
 		return nil
 	}
 	if req.ctx.Err() != nil {
-		req.done <- archiveResult{err: errTimedOut}
+		req.done <- archiveResult{err: ErrArchiveTimeout}
 		return nil
 	}
 	changed, e := r.captureWith(ctx, s, k, "", true)
@@ -107,7 +119,7 @@ func (r *Runtime) archiveNow(ctx context.Context, s pluginapi.Session, req archi
 			req.done <- archiveResult{err: errStopped}
 			return e
 		}
-		req.done <- archiveResult{err: errors.New(r.Cause(e))}
+		req.done <- archiveResult{err: captureFailure{cause: r.Cause(e)}}
 		return e
 	}
 	snap, e := r.Store.Read(ctx, k)

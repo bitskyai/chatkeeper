@@ -81,7 +81,7 @@ func TestBrowserBuilderCardEveryState(t *testing.T) {
 	if e := os.WriteFile(a.opts.Config, []byte("workspaces: []\n"), 0600); e != nil {
 		t.Fatal(e)
 	}
-	const long = "Last run failed: the step has no message link. In the platform, edit the step → Message link → {} Insert a variable → Link to message."
+	const long = "Last run failed: the step has no message link. In the platform, edit the step → Message link → {} Insert a variable → Link to the message that was reacted to."
 	for _, c := range []struct {
 		state, label, fix, note string
 		on, wantSwitch, wantHow bool
@@ -212,7 +212,7 @@ func TestBuilderCardFromPanelToReady(t *testing.T) {
 		t.Fatal(c)
 	}
 	ready := await("/settings/", "● Ready")
-	for _, want := range []string{"Use ChatKeeper as steps inside your own Slack workflows.", "Steps you can add in Slack: ", "Archive thread", "Open Workflow Builder", "How to add a step (3 pictures)", "⚠ Last run failed: the step has no message link. In Slack, edit the step → Message link → {} Insert a variable → Link to message."} {
+	for _, want := range []string{"Use ChatKeeper as steps inside your own Slack workflows.", "Steps you can add in Slack: ", "Archive thread", "Open Workflow Builder", "How to add a step (3 pictures)", "⚠ Last run failed: the step has no message link. In Slack, edit the step → Message link → {} Insert a variable → Link to the message that was reacted to."} {
 		if !strings.Contains(ready, want) {
 			t.Fatalf("ready card lacks %q:\n%s", want, ready)
 		}

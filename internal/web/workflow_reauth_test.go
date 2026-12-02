@@ -111,8 +111,8 @@ var waitChanges = []struct{ name, want string }{
 	{"nothing", ""},
 	{"membership revoked", notMember},
 	{"steps switched off", "workflow steps were turned off"},
-	{"channel no longer captured", "does not capture this channel"},
-	{"archive owners only", "only the archive owners"},
+	{"channel no longer captured", "does not save this channel"},
+	{"archive owners only", "Only people allowed to save threads"},
 }
 
 func (f *workflowFixture) change(name string, revoked *atomic.Bool) {
@@ -196,7 +196,7 @@ func TestWorkflowStepReauthorizedAfterWait(t *testing.T) {
 				if err != nil || !strings.Contains(fmt.Sprint(res.Outputs["thread_markdown"]), "Deploy reply") {
 					t.Fatal("fallback", res.Outputs, err)
 				}
-			} else if err == nil || !strings.Contains(err.Error(), tc.want) || len(res.Outputs) != 0 {
+			} else if err == nil || !strings.Contains(plainStepError(err).Error(), tc.want) || len(res.Outputs) != 0 {
 				t.Fatalf("want %q, got %v %v", tc.want, err, res.Outputs)
 			}
 			h.free()
