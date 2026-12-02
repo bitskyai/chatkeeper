@@ -296,7 +296,7 @@ Common mistakes:
 
 ### Start a workflow from an emoji reaction
 
-1. In Slack click **Tools** (or **More**) > **Workflows** > **New** > **Build Workflow**.
+1. In Slack click **Agents & tools** > **Workflows** > **New**. The builder opens at once. If ChatKeeper's steps are missing after you reinstalled the app, reload the Slack tab.
 2. Click **Choose an event** > **When an emoji reaction is used**.
 3. Pick the channel ChatKeeper captures and the emoji (for example **:tv:**), then **Save**.
 
@@ -306,14 +306,14 @@ Common mistakes:
 
 1. Click **Add steps** and search **ChatKeeper** (listed under **Custom** or **Steps from apps**).
 2. Choose the step, for example **Export thread**.
-3. In **Message link** click **{} Insert a variable** and choose the trigger's **Link to message** (or the message reacted to).
-4. In **Person running the workflow** insert **Person who reacted**. Click **Save**.
+3. In **Message link** click **{} Insert a variable** and choose **Link to the message that was reacted to**.
+4. In **Person running the workflow** insert **User who reacted to the message**. Click **Save**.
 
 Common mistakes:
 
 - Leaving **Person running the workflow** empty: ChatKeeper has no one to ask, so the step fails.
 
-![Illustration: the Steps panel with ChatKeeper's Export thread step (1), its Message link set to Link to message (2) and Person running the workflow set to Person who reacted (3). (illustration)](../internal/plugins/slack/help/workflow_add_step.png)
+![Illustration: the Steps panel with ChatKeeper's Export thread step (1), its Message link set to Link to the message that was reacted to (2) and Person running the workflow set to User who reacted to the message (3). (illustration)](../internal/plugins/slack/help/workflow_add_step.png)
 
 ### Confirm a ChatKeeper step in Slack
 
@@ -339,8 +339,8 @@ Common mistakes:
 
 ### Publish and test
 
-1. Click **Publish**. React with the emoji on a message in that channel.
-2. Confirm the direct message from ChatKeeper.
+1. Click **Finish Up**, then **Publish**. React with the emoji on a message in that channel.
+2. Open your direct messages with **ChatKeeper** and click **Confirm**. The step waits for this click; nothing is shared or deleted before it. The first step asks once, and the search step asks once more.
 3. Open the workflow > **Activity** to see each step. A ChatKeeper error message says what to fix.
 
 ![Illustration: the workflow's Publish button (1) and its Activity list with a completed Export thread step (2). (illustration)](../internal/plugins/slack/help/workflow_publish.png)

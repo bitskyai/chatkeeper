@@ -14,6 +14,21 @@ var ErrNotCaptured = errors.New("ChatKeeper does not capture this channel: add i
 // ErrSourceMissing reports a thread the source no longer returns.
 var ErrSourceMissing = errors.New("the message was not found; it may have been deleted or the app cannot read it")
 
+// Reasons a thread cannot be archived on request, so callers can word each.
+var (
+	ErrCaptureNotRunning = errors.New("capture is not running")
+	ErrCaptureNoResponse = errors.New("capture did not respond; try again shortly")
+	ErrArchiveTimeout    = errors.New("archiving did not finish in time; it continues in the background")
+	// ErrCaptureFailed wraps a capture that ran and failed; its text is the
+	// source's own (already redacted) cause and is for logs only.
+	ErrCaptureFailed = errors.New("capture failed")
+)
+
+type captureFailure struct{ cause string }
+
+func (e captureFailure) Error() string        { return e.cause }
+func (e captureFailure) Is(target error) bool { return target == ErrCaptureFailed }
+
 type archiveRequest struct {
 	ctx  context.Context
 	key  pluginapi.Key
@@ -30,19 +45,19 @@ type archiveResult struct {
 // returns the stored snapshot.
 func (r *Runtime) ArchiveNow(ctx context.Context, k pluginapi.Key) (*pluginapi.Snapshot, error) {
 	if h := r.Health(); r.archives == nil || h.State != "running" {
-		return nil, fmt.Errorf("capture is not running (state: %s); try again shortly", h.State)
+		return nil, fmt.Errorf("%w (state: %s); try again shortly", ErrCaptureNotRunning, h.State)
 	}
 	req := archiveRequest{ctx: ctx, key: k, done: make(chan archiveResult, 1)}
 	select {
 	case r.archives <- req:
 	case <-ctx.Done():
-		return nil, errors.New("capture did not respond; try again shortly")
+		return nil, ErrCaptureNoResponse
 	}
 	select {
 	case res := <-req.done:
 		return res.snapshot, res.err
 	case <-ctx.Done():
-		return nil, errors.New("archiving did not finish in time; it continues in the background")
+		return nil, ErrArchiveTimeout
 	}
 }
 
@@ -59,7 +74,7 @@ func (r *Runtime) archiveNow(ctx context.Context, s pluginapi.Session, req archi
 	changed, e := r.captureWith(ctx, s, k, "", true)
 	r.noteResult(ctx, k, changed, e)
 	if e != nil {
-		req.done <- archiveResult{err: errors.New(r.Cause(e))}
+		req.done <- archiveResult{err: captureFailure{cause: r.Cause(e)}}
 		return e
 	}
 	snap, e := r.Store.Read(ctx, k)

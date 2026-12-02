@@ -263,7 +263,7 @@ func TestStepsCardMessageLinkFailure(t *testing.T) {
 		ev["inputs"] = inputs
 		s.functionExecuted(context.Background(), ev)
 	}
-	const fix = "In Slack, edit the step → Message link → {} Insert a variable → Link to message."
+	const fix = "In Slack, edit the step → Message link → {} Insert a variable → Link to the message that was reacted to."
 	run("FxNoLink", map[string]any{"user_id": "UOWNER"})
 	said := ""
 	for _, c := range f.fake.Completions() {

@@ -57,7 +57,7 @@ func TestRulesDeleteTogglesBuilderDeleteStep(t *testing.T) {
 		t.Fatal("archive failed", c.Body)
 	}
 	// Off: the step says where to turn it on.
-	wantError(t, f.run(pluginapi.ActionDeleteThread, map[string]any{"message_link": link, "user_id": "UOWNER"}), "turn Delete on in ChatKeeper Rules")
+	wantError(t, f.run(pluginapi.ActionDeleteThread, map[string]any{"message_link": link, "user_id": "UOWNER"}), "turn on Delete")
 
 	login := httptest.NewRecorder()
 	f.a.ServeHTTP(login, httptest.NewRequest("GET", "http://127.0.0.1/login?token=synthetic-launch", nil))
