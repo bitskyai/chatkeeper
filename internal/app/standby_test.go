@@ -30,8 +30,9 @@ func (d dispatched) Dispatch(req pluginapi.ActionRequest, complete pluginapi.Act
 }
 
 // standbyManager runs one workspace with a live connection; steps says
-// whether it takes workflow steps.
-func standbyManager(t *testing.T, steps bool) (*app.Manager, *slacktest.Server, dispatched) {
+// whether it takes workflow steps. timeout, when given, bounds each Slack
+// request instead of the fake's default.
+func standbyManager(t *testing.T, steps bool, timeout ...time.Duration) (*app.Manager, *slacktest.Server, dispatched) {
 	t.Helper()
 	home := t.TempDir()
 	p := filepath.Join(home, "config.yaml")
@@ -44,7 +45,11 @@ func standbyManager(t *testing.T, steps bool) (*app.Manager, *slacktest.Server, 
 		t.Fatal(e)
 	}
 	fake := slacktest.New(t)
-	m := app.New(context.Background(), p, nil, fake.Client())
+	client := fake.Client()
+	if len(timeout) > 0 {
+		client = fake.ClientTimeout(timeout[0])
+	}
+	m := app.New(context.Background(), p, nil, client)
 	got := make(dispatched, 16)
 	m.Actions = func(string) pluginapi.ActionDispatcher { return got }
 	t.Cleanup(m.Close)
@@ -346,6 +351,33 @@ func TestReactionDuringCheckAfterResumeSavedPromptly(t *testing.T) {
 	fake.Mark(true)
 	reaction(fake)
 	promptly(t, "the thread marked during the check saved", func() bool { return saved(m) })
+}
+
+// A reaction made while the check after a delete waits 30 s on a read of
+// the very thread (Slack asks to wait) is saved within seconds, by the
+// reaction, and the check's late read does not save it again (#148).
+func TestReactionDuringSlowThreadReadSavedPromptly(t *testing.T) {
+	m, fake, _ := standbyManager(t, true, time.Minute)
+	checkedOnce(t, fake)
+	resume, e := m.SuspendCapture("fixture")
+	if e != nil {
+		t.Fatal(e)
+	}
+	eventually(t, "the step connection alone", func() bool { return fake.Live() == 1 })
+	// Marked with no event: only the check after the resume sees it, and
+	// its read of the thread is slow.
+	fake.Mark(true)
+	fake.Slow("conversations.replies", 1, 30*time.Second)
+	replies := fake.Calls("conversations.replies")
+	resume()
+	captureConnected(t, m, fake)
+	eventually(t, "the check reading the thread", func() bool { return fake.Calls("conversations.replies") > replies })
+	sent := time.Now()
+	reaction(fake)
+	eventually(t, "the thread saved", func() bool { return saved(m) })
+	if d := time.Since(sent); d > 3*time.Second {
+		t.Fatal("saved after", d)
+	}
 }
 
 // Slack may send one event to both connections open around a delete; it is

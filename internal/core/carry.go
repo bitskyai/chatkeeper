@@ -27,17 +27,22 @@ type Carry struct {
 	gaps       map[pluginapi.Key][]pluginapi.Gap
 	names      map[string]string
 	lastNames  time.Time
-	// Pending are the events received and not handled yet.
+	// Pending are the events received and not handled yet, those whose
+	// handling the stop cut short among them.
 	Pending []pluginapi.Event
-	// Lost is set when events were dropped (the queue overflowed): what
-	// they were about is known only to a check of everything.
+	// Lost is set when events may have been dropped (the queue overflowed,
+	// or the runtime stopped while its session was down): what they were
+	// about is known only to a check of everything.
 	Lost bool
 }
 
 // Carry returns what r knew and the events it had not handled. Call it only
 // once Run has returned; r's queue is emptied.
 func (r *Runtime) Carry() *Carry {
-	c := &Carry{}
+	// The events being handled when the runtime stopped come first: they
+	// were received before those still queued.
+	c := &Carry{Pending: r.inflight, Lost: r.interrupted}
+	r.inflight = nil
 	for {
 		e, ok := r.Queue.PopThread()
 		if !ok {

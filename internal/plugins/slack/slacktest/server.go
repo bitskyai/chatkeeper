@@ -42,6 +42,7 @@ type Server struct {
 	completions    []Completion
 	posts          []Completion
 	gates          map[string]chan struct{}
+	slow           map[string][]time.Duration
 	rejected       map[string]string
 	refuseSocket   string
 	silent         bool
@@ -83,6 +84,19 @@ func (s *Server) Hold(method string) (release func()) {
 	s.mu.Unlock()
 	var once sync.Once
 	return func() { once.Do(func() { close(ch) }) }
+}
+
+// Slow makes the next n calls to method answer only after d (or when the
+// server closes): Slack asking to wait, or a slow read.
+func (s *Server) Slow(method string, n int, d time.Duration) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.slow == nil {
+		s.slow = map[string][]time.Duration{}
+	}
+	for range n {
+		s.slow[method] = append(s.slow[method], d)
+	}
 }
 
 // Posts returns chat.postMessage, chat.update and reactions.add calls (Method, Token, Body).
@@ -188,9 +202,13 @@ func (t transport) RoundTrip(r *http.Request) (*http.Response, error) {
 	copy.Host = t.target.Host
 	return t.base.RoundTrip(copy)
 }
-func (s *Server) Client() *http.Client {
+func (s *Server) Client() *http.Client { return s.ClientTimeout(2 * time.Second) }
+
+// ClientTimeout is Client with another bound on each request, for reads
+// Slow makes longer than Client's.
+func (s *Server) ClientTimeout(d time.Duration) *http.Client {
 	u, _ := url.Parse(s.server.URL)
-	return &http.Client{Transport: transport{target: u, base: http.DefaultTransport}, Timeout: 2 * time.Second}
+	return &http.Client{Transport: transport{target: u, base: http.DefaultTransport}, Timeout: d}
 }
 func (s *Server) Emit(team string, event map[string]any) {
 	s.mu.Lock()
@@ -344,9 +362,19 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request) {
 	}
 	s.mu.Lock()
 	gate := s.gates[method]
+	var delay time.Duration
+	if q := s.slow[method]; len(q) > 0 {
+		delay, s.slow[method] = q[0], q[1:]
+	}
 	s.mu.Unlock()
 	if gate != nil {
 		<-gate
+	}
+	if delay > 0 {
+		select {
+		case <-time.After(delay):
+		case <-s.ctx.Done():
+		}
 	}
 	s.mu.Lock()
 	override := s.Overrides[method]

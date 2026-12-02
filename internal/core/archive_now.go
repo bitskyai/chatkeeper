@@ -172,11 +172,7 @@ func (r *Runtime) serveArchives(ctx context.Context, s pluginapi.Session, serveC
 		if !ok {
 			break
 		}
-		key := pluginapi.Key{Channel: event.Channel, RootTS: event.RootTS}
-		if !r.active[key.Channel] || event.Kind != "reaction" && !r.marked[key] {
-			continue
-		}
-		if _, e := r.refresh(asked, s, key, event.ItemTS); fatal(e) {
+		if _, e := r.handle(asked, s, event); fatal(e) {
 			return e
 		}
 	}
@@ -187,7 +183,8 @@ func (r *Runtime) serveArchives(ctx context.Context, s pluginapi.Session, serveC
 // when the platform asks to, off the capture goroutine, and meanwhile serves
 // on it what serveArchives serves, a new reaction among them: a check after
 // a restart must not hold back live events (#148). fn touches no capture
-// state. It needs the channels read (r.active) first.
+// state. It needs the channels read (r.active) first. fn bounds and
+// contains its own calls to the plugin (Call).
 func callServing[T any](ctx context.Context, r *Runtime, s pluginapi.Session, serveChecks bool, fn func(context.Context) (T, error)) (T, error) {
 	type result struct {
 		v T
@@ -195,7 +192,7 @@ func callServing[T any](ctx context.Context, r *Runtime, s pluginapi.Session, se
 	}
 	done := make(chan result, 1)
 	go func() {
-		v, e := Call(ctx, r.HookTimeout, fn)
+		v, e := fn(ctx)
 		done <- result{v, e}
 	}()
 	tick := time.NewTicker(50 * time.Millisecond)
