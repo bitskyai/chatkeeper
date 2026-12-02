@@ -30,6 +30,8 @@ type Server struct {
 	replyMarked    bool
 	reaction       string
 	conn           *websocket.Conn
+	conns          []*websocket.Conn
+	sockets        int
 	counts         map[string]int
 	requests       []request
 	acks, sequence int
@@ -154,6 +156,12 @@ func (s *Server) Calls(method string) int { s.mu.Lock(); defer s.mu.Unlock(); re
 func (s *Server) Acknowledgements() int   { s.mu.Lock(); defer s.mu.Unlock(); return s.acks }
 func (s *Server) Connected() bool         { s.mu.Lock(); defer s.mu.Unlock(); return s.conn != nil }
 
+// Sockets is how many Socket Mode connections were ever opened; Live is how
+// many are open now. Events go to the newest open one, as Slack sends each
+// event to one of an app's connections.
+func (s *Server) Sockets() int { s.mu.Lock(); defer s.mu.Unlock(); return s.sockets }
+func (s *Server) Live() int    { s.mu.Lock(); defer s.mu.Unlock(); return len(s.conns) }
+
 type transport struct {
 	target *url.URL
 	base   http.RoundTripper
@@ -224,6 +232,8 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request) {
 		}
 		s.mu.Lock()
 		s.conn = c
+		s.conns = append(s.conns, c)
+		s.sockets++
 		s.mu.Unlock()
 		s.writeMu.Lock()
 		// The hello names the app; ?app= lets tests simulate another app's
@@ -241,8 +251,16 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request) {
 		s.writeMu.Unlock()
 		defer func() {
 			s.mu.Lock()
-			if s.conn == c {
-				s.conn = nil
+			for i, open := range s.conns {
+				if open == c {
+					s.conns = append(s.conns[:i:i], s.conns[i+1:]...)
+					break
+				}
+			}
+			// The newest connection still open takes over.
+			s.conn = nil
+			if n := len(s.conns); n > 0 {
+				s.conn = s.conns[n-1]
 			}
 			s.mu.Unlock()
 			_ = c.CloseNow()

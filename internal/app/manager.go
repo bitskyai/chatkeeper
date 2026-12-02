@@ -69,9 +69,12 @@ type Manager struct {
 	// StateDir returns a private folder a workspace's plugin may keep state in.
 	StateDir func(workspace string) string
 	// Vault returns the workspace's credential-store vault for plugins.
-	Vault      func(workspace string) pluginapi.Vault
-	Search     *search.Service
-	suspended  map[string]int
+	Vault     func(workspace string) pluginapi.Vault
+	Search    *search.Service
+	suspended map[string]int
+	// standby holds, per workspace, the session that keeps actions arriving
+	// while capture is suspended (standby.go); reloadMu guards it.
+	standby    map[string]*standby
 	paused     map[string]bool
 	watched    [2]os.FileInfo
 	retry      bool
@@ -80,7 +83,7 @@ type Manager struct {
 }
 
 func New(ctx context.Context, path string, secrets SecretResolver, client *http.Client) *Manager {
-	return &Manager{ctx: ctx, Path: path, Secrets: secrets, HTTP: client, running: map[string]*Running{}, paused: map[string]bool{}, suspended: map[string]int{}}
+	return &Manager{ctx: ctx, Path: path, Secrets: secrets, HTTP: client, running: map[string]*Running{}, paused: map[string]bool{}, suspended: map[string]int{}, standby: map[string]*standby{}}
 }
 func (m *Manager) Generation() int { m.mu.Lock(); defer m.mu.Unlock(); return m.generation }
 func (m *Manager) List() []*Running {
@@ -103,6 +106,10 @@ func (m *Manager) Close() {
 	running := m.running
 	m.running = map[string]*Running{}
 	m.mu.Unlock()
+	for id, sb := range m.standby {
+		delete(m.standby, id)
+		sb.cancel()
+	}
 	for _, r := range running {
 		m.stop(r)
 	}
@@ -356,6 +363,8 @@ func (m *Manager) SetAllPaused(paused bool, persist func(ids []string) error) er
 func (m *Manager) SuspendCapture(id string) (func(), error) {
 	m.reloadMu.Lock()
 	m.suspended[id]++
+	// Started, never waited for: the suspension takes as long as before.
+	m.listenActions(id)
 	m.mu.Lock()
 	active := m.running[id] != nil
 	m.mu.Unlock()
@@ -365,6 +374,7 @@ func (m *Manager) SuspendCapture(id string) (func(), error) {
 	}
 	if err != nil {
 		m.suspended[id]--
+		m.handOver(id)
 		m.reloadMu.Unlock()
 		return nil, err
 	}
@@ -375,6 +385,7 @@ func (m *Manager) SuspendCapture(id string) (func(), error) {
 			m.reloadMu.Lock()
 			defer m.reloadMu.Unlock()
 			m.suspended[id]--
+			defer m.handOver(id)
 			m.mu.Lock()
 			active := m.running[id] != nil && !m.closed
 			m.mu.Unlock()

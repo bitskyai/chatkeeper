@@ -104,6 +104,10 @@ func (s *Session) listen(ctx context.Context, sink pluginapi.EventSink) error {
 			s.spawnStep(ctx, payload.Event)
 			continue
 		}
+		if s.stepsOnly {
+			// Capture is stopped; its next full check finds what happened.
+			continue
+		}
 		event := Event(payload.Event)
 		if event.Kind == "reaction" && s.triggers[baseReaction(str(payload.Event["reaction"]))] {
 			event = s.reactionRoot(ctx, event)
@@ -138,6 +142,19 @@ func (s *Session) Start(ctx context.Context, sink pluginapi.EventSink) error {
 		delay = min(delay*2, 30*time.Second)
 	}
 	return ctx.Err()
+}
+
+// ListenActions is pluginapi.ActionListener: the Socket Mode connection kept
+// open while ChatKeeper has capture stopped for a delete. Slack fails a step
+// it cannot deliver with "Function failed to execute", so steps and
+// confirmation clicks keep arriving here; every other event is dropped
+// unread, and nothing is read from Slack on its behalf.
+func (s *Session) ListenActions(ctx context.Context) error {
+	if s.actions == nil {
+		return pluginapi.ErrUnsupported
+	}
+	s.stepsOnly = true
+	return s.Start(ctx, func(pluginapi.Event) bool { return false })
 }
 
 // reactionRoot maps a trigger reaction on a thread reply to its root so the

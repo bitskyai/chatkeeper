@@ -208,6 +208,17 @@ type ActionDispatcher interface {
 	Dispatch(ActionRequest, ActionComplete)
 }
 
+// ActionListener is an optional Session extension. The host stops a
+// workspace's session while it deletes from the source, and the platform
+// fails an action it cannot deliver in words of its own. ListenActions keeps
+// actions, and the confirmations they ask for, arriving meanwhile: it blocks
+// like Start until ctx ends, but delivers no capture events and reads nothing
+// on their behalf. The host calls it on a session of its own, never on one
+// it also runs Start on.
+type ActionListener interface {
+	ListenActions(context.Context) error
+}
+
 // ActionSetup is an optional Plugin extension describing how a person adds the
 // actions to the platform's automation tool.
 type ActionSetup interface {
