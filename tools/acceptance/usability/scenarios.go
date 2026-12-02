@@ -130,7 +130,9 @@ func (h *harness) liveScenarios() {
 		if e := h.homePage(); e != nil {
 			return "", e
 		}
-		return "pre-install marked thread saved and retained", h.waitRow(h.baseline, "reacted before delete was turned on", refreshWait)
+		// Nothing ChatKeeper saw dates the reaction: it is not deleted and
+		// not kept without a word; a person is asked.
+		return "pre-install marked thread saved, retained and asked about", h.waitRow(h.baseline, "Waiting for you: keep or delete?", refreshWait)
 	})
 	h.task("6.3-polling", func() (string, error) { return h.pollingScenario() })
 	h.task("6.3-crash", func() (string, error) { return h.defaultThread(true) })

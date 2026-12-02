@@ -321,7 +321,7 @@ Fresh install through T1 as A, defaults untouched, undo window set to 1 minute f
 7. The saved copy still opens and shows all four messages, marked as deleted from Slack.
 8. Repeat steps 1–3 and remove the reaction inside the window: nothing is deleted, the row reads "Kept in Slack", ⏳ is removed.
 9. Repeat with the reaction added by **B**: nothing is saved (default who = installer). Switch who to "anyone": B's reaction saves, and nothing is deleted.
-10. A thread that A marked with 🗄️ **before** install: saved, not deleted, row reads "reacted before delete was turned on".
+10. A thread that A marked with 🗄️ **before** install: saved, not deleted, row reads "Waiting for you: keep or delete?" (nothing ChatKeeper saw dates the reaction).
 11. Polling-only run of steps 1–7 with no app token.
 12. Kill ChatKeeper between "Saved" and the end of the window, restart: the delete still happens once, and only once.
 
