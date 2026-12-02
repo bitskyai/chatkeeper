@@ -213,10 +213,12 @@ type ActionDispatcher interface {
 // fails an action it cannot deliver in words of its own. ListenActions keeps
 // actions, and the confirmations they ask for, arriving meanwhile: it blocks
 // like Start until ctx ends, but delivers no capture events and reads nothing
-// on their behalf. The host calls it on a session of its own, never on one
-// it also runs Start on.
+// on their behalf. ready is called whenever a connection is open and the
+// platform delivers to it, so the host can stop capture's connection only
+// after this one took over. The host calls it on a session of its own, never
+// on one it also runs Start on.
 type ActionListener interface {
-	ListenActions(context.Context) error
+	ListenActions(ctx context.Context, ready func()) error
 }
 
 // ActionSetup is an optional Plugin extension describing how a person adds the

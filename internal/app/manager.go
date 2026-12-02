@@ -359,12 +359,18 @@ func (m *Manager) SetAllPaused(paused bool, persist func(ids []string) error) er
 
 // SuspendCapture drains this workspace's capture runtime before source deletion.
 // Leases nest independently of the user's pause choice. No manager or archive
-// lock is held while the caller performs network work.
+// lock is held while the caller performs network work. A workspace that takes
+// workflow steps first opens the connection that keeps them arriving, which
+// may take up to standbyReady.
 func (m *Manager) SuspendCapture(id string) (func(), error) {
 	m.reloadMu.Lock()
+	// Capture's connection is closed only after the one that keeps
+	// workflow steps arriving is open (standby.go).
+	if err := m.listenActions(id); err != nil {
+		m.reloadMu.Unlock()
+		return nil, err
+	}
 	m.suspended[id]++
-	// Started, never waited for: the suspension takes as long as before.
-	m.listenActions(id)
 	m.mu.Lock()
 	active := m.running[id] != nil
 	m.mu.Unlock()

@@ -52,7 +52,6 @@ func (s *Session) listen(ctx context.Context, sink pluginapi.EventSink) error {
 		return errAPI
 	}
 	defer conn.CloseNow()
-	s.live.set(true, "")
 	key := runtimeKey(s.client.token, s.appToken)
 	liveConnections.Store(key, s)
 	defer liveConnections.CompareAndDelete(key, s)
@@ -82,6 +81,15 @@ func (s *Session) listen(ctx context.Context, sink pluginapi.EventSink) error {
 		_ = json.Unmarshal(envelope["type"], &kind)
 		if kind == "disconnect" {
 			return nil
+		}
+		if kind == "hello" {
+			// Slack routes events to a connection only once it said hello,
+			// so the connection counts as open from here.
+			s.live.set(true, "")
+			if s.ready != nil {
+				s.ready()
+			}
+			continue
 		}
 		if kind == "interactive" {
 			// Confirmation clicks have their own queue: the step pool may be
@@ -148,12 +156,13 @@ func (s *Session) Start(ctx context.Context, sink pluginapi.EventSink) error {
 // open while ChatKeeper has capture stopped for a delete. Slack fails a step
 // it cannot deliver with "Function failed to execute", so steps and
 // confirmation clicks keep arriving here; every other event is dropped
-// unread, and nothing is read from Slack on its behalf.
-func (s *Session) ListenActions(ctx context.Context) error {
+// unread, and nothing is read from Slack on its behalf. ready is called each
+// time Slack's hello arrives on a connection.
+func (s *Session) ListenActions(ctx context.Context, ready func()) error {
 	if s.actions == nil {
 		return pluginapi.ErrUnsupported
 	}
-	s.stepsOnly = true
+	s.stepsOnly, s.ready = true, ready
 	return s.Start(ctx, func(pluginapi.Event) bool { return false })
 }
 

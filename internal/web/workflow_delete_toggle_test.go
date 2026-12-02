@@ -20,10 +20,10 @@ import (
 // platform's automation tool, with deleting off.
 func newStepsDeleteOffFixture(t *testing.T) *workflowFixture {
 	f := newWorkflowFixture(t, true)
-	f.fake.Overrides["auth.test"] = func(w http.ResponseWriter, r *http.Request) {
+	f.fake.Override("auth.test", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("X-OAuth-Scopes", "chat:write,users:read,channels:history,groups:history")
 		fmt.Fprint(w, `{"ok":true,"team_id":"TFIXTURE","user_id":"UBOT","bot_id":"BFIXTURE"}`)
-	}
+	})
 	path := filepath.Join(f.home, "config.yaml")
 	b, _ := os.ReadFile(path)
 	if e := os.WriteFile(path, []byte(strings.Replace(string(b), "cleanup: {enabled: true", "cleanup: {enabled: false", 1)), 0600); e != nil {

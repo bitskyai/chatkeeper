@@ -63,6 +63,14 @@ func (s *Server) RejectToken(token, code string) {
 	s.rejected[token] = code
 }
 
+// Override replaces method's answer while the server may be serving;
+// writing Overrides directly is safe only before the first call.
+func (s *Server) Override(method string, h func(http.ResponseWriter, *http.Request)) {
+	s.mu.Lock()
+	s.Overrides[method] = h
+	s.mu.Unlock()
+}
+
 // Hold makes calls to method wait until release is called.
 func (s *Server) Hold(method string) (release func()) {
 	ch := make(chan struct{})
@@ -296,7 +304,10 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request) {
 	if gate != nil {
 		<-gate
 	}
-	if override := s.Overrides[method]; override != nil {
+	s.mu.Lock()
+	override := s.Overrides[method]
+	s.mu.Unlock()
+	if override != nil {
 		override(w, r)
 		return
 	}

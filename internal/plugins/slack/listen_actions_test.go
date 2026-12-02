@@ -21,11 +21,15 @@ func TestListenActionsTakesStepsAndNothingElse(t *testing.T) {
 	s := &Session{client: NewClient("xoxb-synthetic", fake.Client()), team: "TFIXTURE", appToken: "xapp-synthetic", actions: d, triggers: map[string]bool{"bookmark": true}}
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)
-	go func() { done <- s.ListenActions(ctx) }()
-	for deadline := time.Now().Add(10 * time.Second); !fake.Connected(); time.Sleep(10 * time.Millisecond) {
-		if time.Now().After(deadline) {
-			t.Fatal("never connected")
-		}
+	ready := make(chan struct{}, 4)
+	go func() { done <- s.ListenActions(ctx, func() { ready <- struct{}{} }) }()
+	select {
+	case <-ready:
+	case <-time.After(10 * time.Second):
+		t.Fatal("never said it was ready")
+	}
+	if !fake.Connected() {
+		t.Fatal("ready before Slack's hello")
 	}
 	fake.Emit("TFIXTURE", map[string]any{"type": "reaction_added", "reaction": "bookmark", "item": map[string]any{"type": "message", "channel": "CFIXTURE", "ts": "101.000001"}})
 	fake.Emit("TFIXTURE", map[string]any{"type": "function_executed", "function": map[string]any{"callback_id": pluginapi.ActionSearchArchive}, "inputs": map[string]any{"query": "synthetic"}, "function_execution_id": "FxListen", "bot_access_token": "xwfp-synthetic"})
@@ -59,7 +63,7 @@ func TestListenActionsTakesStepsAndNothingElse(t *testing.T) {
 func TestListenActionsNeedsSteps(t *testing.T) {
 	fake := slacktest.New(t)
 	s := &Session{client: NewClient("xoxb-synthetic", fake.Client()), team: "TFIXTURE", appToken: "xapp-synthetic"}
-	if e := s.ListenActions(context.Background()); !errors.Is(e, pluginapi.ErrUnsupported) || fake.Calls("apps.connections.open") != 0 {
+	if e := s.ListenActions(context.Background(), nil); !errors.Is(e, pluginapi.ErrUnsupported) || fake.Calls("apps.connections.open") != 0 {
 		t.Fatal(e, fake.Calls("apps.connections.open"))
 	}
 }
