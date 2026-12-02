@@ -116,8 +116,8 @@ func TestWorkflowStepsNeedSave(t *testing.T) {
 	if !strings.Contains(page, "Save is off, so this workflow does nothing now. Thread file, marks and Delete turned off with it: they need the saved copy.") {
 		t.Fatalf("no notice: %s", visible(page))
 	}
-	if ws.Workflow.Delete.Marker != marker {
-		t.Fatalf("the waiting emoji %q was lost", ws.Workflow.Delete.Marker)
+	if marker == "" || ws.Workflow.Delete.Marker != "" {
+		t.Fatalf("the waiting mark %q stayed on (was %q)", ws.Workflow.Delete.Marker, marker)
 	}
 	for _, want := range []string{needsSaveDelete, needsSaveFile, needsSaveMark, "The steps below need Save on."} {
 		if !strings.Contains(page, want) {
@@ -221,4 +221,61 @@ func TestWorkflowSaveOffSavesNothing(t *testing.T) {
 	f.react("white_check_mark", "UOWNER", false)
 	f.react("white_check_mark", "UOWNER", true)
 	f.waitArchived()
+}
+
+// Save off turns both marks off, the waiting mark too: Mark shows off with
+// neither box ticked, and Save on again leaves Mark off, as its notice says,
+// until the person turns it on.
+func TestWorkflowSaveOffClearsTheWaitingMark(t *testing.T) {
+	f, do, _ := newRulesFixture(t)
+	post := func(v url.Values) string {
+		t.Helper()
+		return body(t, do("POST", "/workflow?workspace=fixture", v))
+	}
+	ticked := func(page, name string) bool {
+		return regexp.MustCompile(`type="checkbox" name="` + name + `"[^>]* checked`).MatchString(page)
+	}
+	all := url.Values{"options": {"1"}, "save": {"off", "on"}, "save_file": {"on"}, "mark": {"off", "on"}, "notify": {"on"}, "marker": {"on"}, "delete": {"off", "on"}, "consent": {"1"}}
+	if page := post(all); f.workspace().Workflow.Delete.Marker == "" || !ticked(page, "marker") {
+		t.Fatal("the waiting mark did not turn on")
+	}
+	// Save off, sent as the page sends it: the other switches still say on.
+	off := url.Values{"options": {"1"}, "save": {"off"}, "save_file": {"on"}, "mark": {"off", "on"}, "notify": {"on"}, "marker": {"on"}, "delete": {"off", "on"}, "consent": {"1"}}
+	page := post(off)
+	checkSteps(t, page, map[string][2]bool{"save": {false, false}, "mark": {false, true}})
+	if ticked(page, "notify") || ticked(page, "marker") || f.workspace().Workflow.Delete.Marker != "" {
+		t.Fatalf("Save off left a mark on: waiting mark %q", f.workspace().Workflow.Delete.Marker)
+	}
+	// Save on: the boxes are disabled until then, so the page posts neither.
+	page = post(url.Values{"options": {"1"}, "save": {"off", "on"}, "mark": {"off"}, "delete": {"off"}})
+	if !strings.Contains(page, "Save is on. The other steps stay off until you turn them on.") {
+		t.Fatalf("no notice: %s", visible(page))
+	}
+	checkSteps(t, page, map[string][2]bool{"save": {true, false}, "mark": {false, false}, "delete": {false, false}})
+	if ticked(page, "notify") || ticked(page, "marker") || f.workspace().Workflow.Delete.Marker != "" {
+		t.Fatal("Save on brought a mark back")
+	}
+	// Mark on afterwards works as before.
+	page = post(url.Values{"options": {"1"}, "save": {"off", "on"}, "mark": {"off", "on"}, "notify": {"on"}, "marker": {"on"}, "delete": {"off"}})
+	checkSteps(t, page, map[string][2]bool{"mark": {true, false}})
+	if !ticked(page, "notify") || !ticked(page, "marker") || f.workspace().Workflow.Delete.Marker == "" {
+		t.Fatal("Mark did not turn on again")
+	}
+}
+
+// Only the waiting mark on, then Save off: the notice names the marks.
+func TestWorkflowSaveOffNamesTheWaitingMark(t *testing.T) {
+	f, do, _ := newRulesFixture(t)
+	post := func(v url.Values) string {
+		t.Helper()
+		return body(t, do("POST", "/workflow?workspace=fixture", v))
+	}
+	post(url.Values{"options": {"1"}, "save": {"off", "on"}, "save_file": {"on"}, "mark": {"off", "on"}, "marker": {"on"}, "delete": {"off"}})
+	if ws := f.workspace(); ws.Workflow.Notify.Enabled || ws.Workflow.Delete.Marker == "" {
+		t.Fatalf("start: notify %v, waiting mark %q", ws.Workflow.Notify.Enabled, ws.Workflow.Delete.Marker)
+	}
+	page := post(url.Values{"options": {"1"}, "save": {"off"}, "save_file": {"on"}, "mark": {"off", "on"}, "marker": {"on"}, "delete": {"off"}})
+	if !strings.Contains(page, "Save is off, so this workflow does nothing now. Thread file and marks turned off with it: they need the saved copy.") {
+		t.Fatalf("the notice does not name the marks: %s", visible(page))
+	}
 }

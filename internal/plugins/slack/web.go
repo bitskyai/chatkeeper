@@ -916,6 +916,9 @@ func (s *Session) Item(ctx context.Context, channel, rootTS, ts string) (plugina
 	return pluginapi.Root{TS: ts, ThreadTS: rootTS, Reactions: foldTones(item.Reactions)}, nil
 }
 
+// threadRootTimeout bounds threadRoot's read, Retry-After waits included.
+var threadRootTimeout = 10 * time.Second
+
 // threadRoot resolves the thread root of a reacted message with one bounded
 // conversations.replies read, cached per message.
 func (s *Session) threadRoot(ctx context.Context, channel, ts string) (string, error) {
@@ -923,7 +926,7 @@ func (s *Session) threadRoot(ctx context.Context, channel, ts string) (string, e
 	if root, ok := s.roots.get(key); ok {
 		return root, nil
 	}
-	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	ctx, cancel := context.WithTimeout(ctx, threadRootTimeout)
 	defer cancel()
 	doc, e := s.client.Call(ctx, "conversations.replies", url.Values{"channel": {channel}, "ts": {ts}, "limit": {"1"}})
 	if e != nil {

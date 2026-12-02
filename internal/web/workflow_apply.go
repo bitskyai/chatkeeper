@@ -320,7 +320,7 @@ func (a *App) applyRuleFor(ctx context.Context, id string, f url.Values, setup *
 			if ws.Workflow.SaveFile.Enabled {
 				turnedOff = append(turnedOff, "thread file")
 			}
-			if ws.Workflow.Notify.Enabled {
+			if ws.Workflow.Notify.Enabled || ws.Workflow.Delete.Marker != "" {
 				turnedOff = append(turnedOff, "marks")
 			}
 			if deletesAny(ws) || ws.Workflow.Delete.Enabled {
@@ -328,6 +328,9 @@ func (a *App) applyRuleFor(ctx context.Context, id string, f url.Values, setup *
 			}
 			mapIn(wf, "save_file")["enabled"] = false
 			mapIn(wf, "notify")["enabled"] = false
+			// Both marks: the waiting mark too, so Save on again leaves
+			// Mark off like the other steps.
+			delete(del, "marker")
 			// Nothing may delete while nothing is saved, by any path.
 			mapIn(wf, "delete")["enabled"] = false
 			if cl, ok := raw["cleanup"].(map[string]any); ok {
