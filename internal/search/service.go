@@ -54,6 +54,9 @@ type Query struct {
 	To        string `json:"to,omitempty"`
 	Limit     int    `json:"limit,omitempty"`
 	After     string `json:"after,omitempty"`
+	// Text marks Q as plain words someone typed, never FTS5 syntax: each word
+	// is quoted and all must match (OR, NEAR, ^, col: and * are just text).
+	Text bool `json:"text,omitempty"`
 }
 type Hit struct {
 	Workspace     string  `json:"workspace"`
