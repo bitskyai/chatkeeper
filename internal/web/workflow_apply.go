@@ -535,7 +535,7 @@ func (a *App) applyRuleFor(ctx context.Context, id string, f url.Values, setup *
 	return "Saved.", "", ""
 }
 
-// ruleAction handles the per-thread, brake and join buttons.
+// ruleAction handles the per-thread, brake, waiting-queue and join buttons.
 func (a *App) ruleAction(w http.ResponseWriter, r *http.Request, running *app.Running) {
 	ws := running.Entry.Workspace
 	ctx := context.WithoutCancel(r.Context())
@@ -555,6 +555,13 @@ func (a *App) ruleAction(w http.ResponseWriter, r *http.Request, running *app.Ru
 			return
 		}
 		_, err = a.decideBrake(ctx, ws.ID, decision)
+	case "/workflow/waiting":
+		decision := r.FormValue("action")
+		if decision != waitingKeep && decision != waitingDelete {
+			http.Error(w, "Choose a listed action.", http.StatusBadRequest)
+			return
+		}
+		_, err = a.decideWaiting(ctx, ws.ID, decision)
 	case "/workflow/join":
 		channel := r.FormValue("channel")
 		if ws.AutoChannels || !slices.Contains(ws.Channels, channel) {

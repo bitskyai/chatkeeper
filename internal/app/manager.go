@@ -61,6 +61,9 @@ type Manager struct {
 	// OnView runs, on the capture goroutine, when the runtime running w
 	// starts and before each scan (see core.Runtime.OnView).
 	OnView func(w pluginapi.Workspace, view string)
+	// OnChannels runs, on the capture goroutine, at the start of each scan
+	// of w with the channels it reads (see core.Runtime.OnChannels).
+	OnChannels func(w pluginapi.Workspace, channels []string)
 	// Actions returns the dispatcher for a workspace that enables workflow steps.
 	Actions func(workspace string) pluginapi.ActionDispatcher
 	// StateDir returns a private folder a workspace's plugin may keep state in.
@@ -218,6 +221,11 @@ func (m *Manager) reload() (err error) {
 		r.Runtime.OnView = func(view string) {
 			if m.OnView != nil {
 				m.OnView(scanned, view)
+			}
+		}
+		r.Runtime.OnChannels = func(channels []string) {
+			if m.OnChannels != nil {
+				m.OnChannels(scanned, channels)
 			}
 		}
 		r.Runtime.OnCapture = func(k pluginapi.Key) {

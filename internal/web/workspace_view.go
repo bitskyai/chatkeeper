@@ -297,8 +297,8 @@ func (a *App) recentRuns(ctx context.Context, running *app.Running, limit int) [
 				chip("Notify", stepEnabled(ws, stepNotify), it.steps[stepNotify], now),
 				chip("Delete", stepEnabled(ws, stepDelete), it.steps[stepDelete], now))
 			if d := it.steps[stepDelete]; d != nil {
-				row.Pending = d.Status == statusScheduled || d.Status == statusHeld || d.Status == statusFailed && !d.Final
-				row.CanDeleteNow = d.Status == statusScheduled || d.Status == statusHeld
+				row.Pending = d.Status == statusScheduled || d.Status == statusHeld || d.Status == statusConfirm || d.Status == statusFailed && !d.Final
+				row.CanDeleteNow = d.Status == statusScheduled || d.Status == statusHeld || d.Status == statusConfirm
 			}
 		} else {
 			row.Steps = append(row.Steps, runChip{Step: "Workflow steps", Status: statusSkipped, Reason: "Run by " + platform + " workflows; see Activity"})

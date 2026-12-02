@@ -25,6 +25,9 @@ import (
 
 const builtinRoot = "1000000000.000001"
 
+// builtinHead is later than every thread the tests place next to builtinRoot.
+const builtinHead = "1000000000.999999"
+
 var builtinKey = pluginapi.Key{Channel: "CFIXTURE", RootTS: builtinRoot}
 
 // builtinFixture runs a desktop app on the fake source over Socket Mode with
@@ -47,6 +50,14 @@ type builtinFixture struct {
 	history bool
 	// cleanup and trigger replace the fixture's cleanup and trigger YAML.
 	cleanup, trigger string
+	// root is the thread's first message; builtinRoot unless a test sets it
+	// before the app starts.
+	root string
+	// head is the newest message of the channel when ChatKeeper asks for
+	// it under a delete rule. "" is the later of root and builtinHead: the
+	// thread, and every other thread a test says the channel holds,
+	// already existed.
+	head string
 }
 
 func newBuiltinFixture(t *testing.T, workflow string) *builtinFixture {
@@ -59,7 +70,7 @@ func newBuiltinFixtureWith(t *testing.T, workflow string, before func(*builtinFi
 	tick := builtinTick
 	builtinTick = 50 * time.Millisecond
 	t.Cleanup(func() { builtinTick = tick })
-	f := &builtinFixture{t: t, fake: slacktest.New(t), home: t.TempDir(), reactions: map[string][]string{}, text: "Release notes\nsecond line"}
+	f := &builtinFixture{t: t, fake: slacktest.New(t), home: t.TempDir(), reactions: map[string][]string{}, text: "Release notes\nsecond line", root: builtinRoot}
 	msg := func() pluginapi.Message {
 		f.mu.Lock()
 		defer f.mu.Unlock()
@@ -69,9 +80,9 @@ func newBuiltinFixtureWith(t *testing.T, workflow string, before func(*builtinFi
 				rs = append(rs, map[string]any{"name": name, "users": users, "count": len(users)})
 			}
 		}
-		m := pluginapi.Message{"ts": builtinRoot, "user": "UBOT", "text": f.text, "reply_count": len(f.replies)}
+		m := pluginapi.Message{"ts": f.root, "user": "UBOT", "text": f.text, "reply_count": len(f.replies)}
 		if len(f.replies) > 0 {
-			m["thread_ts"] = builtinRoot
+			m["thread_ts"] = f.root
 		}
 		if len(rs) > 0 {
 			m["reactions"] = rs
@@ -119,8 +130,16 @@ func newBuiltinFixtureWith(t *testing.T, workflow string, before func(*builtinFi
 	}
 	f.fake.Overrides["conversations.history"] = func(w http.ResponseWriter, r *http.Request) {
 		f.mu.Lock()
-		listed := f.history
+		listed, head := f.history, f.head
+		if head == "" {
+			head = max(f.root, builtinHead)
+		}
 		f.mu.Unlock()
+		if r.ParseForm(); r.FormValue("latest") != "" {
+			// The newest message of the channel, asked for by the delete rule.
+			json.NewEncoder(w).Encode(map[string]any{"ok": true, "messages": []any{map[string]any{"ts": head, "user": "UBOT", "text": "newest"}}})
+			return
+		}
 		if listed && !gone() {
 			json.NewEncoder(w).Encode(map[string]any{"ok": true, "messages": []any{msg()}})
 			return
@@ -134,7 +153,7 @@ func newBuiltinFixtureWith(t *testing.T, workflow string, before func(*builtinFi
 		r.ParseForm()
 		ts := r.FormValue("ts")
 		f.mu.Lock()
-		if ts == builtinRoot {
+		if ts == f.root {
 			f.deleted = true
 		}
 		kept := []pluginapi.Message{}
@@ -224,7 +243,7 @@ func (f *builtinFixture) react(name, user string, add bool) {
 	if add {
 		kind = "reaction_added"
 	}
-	f.fake.Emit("TFIXTURE", map[string]any{"type": kind, "user": user, "reaction": name, "item": map[string]any{"type": "message", "channel": "CFIXTURE", "ts": builtinRoot}})
+	f.fake.Emit("TFIXTURE", map[string]any{"type": kind, "user": user, "reaction": name, "item": map[string]any{"type": "message", "channel": "CFIXTURE", "ts": f.root}})
 }
 
 // waitRun polls the thread's run state until ok accepts it.

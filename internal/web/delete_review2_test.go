@@ -120,8 +120,8 @@ func TestReplyReactionUnknownViewKept(t *testing.T) {
 		map[string]any{"name": "wastebasket", "users": []string{"UOWNER"}, "count": 1}}}}
 	f.mu.Unlock()
 	f.a.Manager.CheckNow(context.Background(), "fixture")
-	r := f.waitRun("kept", stepIs(stepDelete, statusSkipped))
-	if r.Steps[stepDelete].Error != keptBefore {
+	r := f.waitRun("asked", stepIs(stepDelete, statusConfirm))
+	if r.Steps[stepDelete].Error != askReason {
 		t.Fatal("reason", r.Steps[stepDelete])
 	}
 	time.Sleep(300 * time.Millisecond)
@@ -198,7 +198,7 @@ func TestStaleSnapshotCannotConsumeRefreshedBaseline(t *testing.T) {
 	// Worker 2 processes the rescan's archive.
 	f.a.builtinProcess(f.a.ctx, builtinItem{ws: "fixture", k: builtinKey})
 	r, _ := f.a.loadRun("fixture", builtinKey)
-	if r == nil || r.Steps[stepDelete] == nil || r.Steps[stepDelete].Status != statusSkipped || r.Steps[stepDelete].Error != keptBefore {
+	if r == nil || r.Steps[stepDelete] == nil || r.Steps[stepDelete].Status != statusConfirm || r.Steps[stepDelete].Error != askReason {
 		t.Fatal("thread approved before the epoch not kept", r.Steps[stepDelete])
 	}
 	if f.fake.Calls("chat.delete") != 0 {

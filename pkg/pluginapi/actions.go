@@ -301,3 +301,21 @@ type Notice struct {
 type Notifier interface {
 	Notify(ctx context.Context, ws Workspace, env Env, k Key, n Notice) error
 }
+
+// ChannelOrder is an optional Plugin extension for a platform that orders
+// the messages of a channel itself. The host only ever compares its two
+// answers with each other, never with a clock of its own, and only within
+// one channel: a thread posted after the newest message of a reading taken
+// once a rule was in force did not exist when that rule began, so it
+// carries no reaction older than the rule.
+type ChannelOrder interface {
+	// Newest is when the newest message of channel was posted, as the
+	// platform dates its own messages, read with a request sent after the
+	// call began; the zero time for an empty channel. No first message
+	// that existed when the platform answered is dated later. An answer
+	// that cannot be read is an error.
+	Newest(ctx context.Context, ws Workspace, env Env, channel string) (time.Time, error)
+	// Posted is when the first message of thread k was posted, on the
+	// same scale; false when k does not say.
+	Posted(k Key) (time.Time, bool)
+}

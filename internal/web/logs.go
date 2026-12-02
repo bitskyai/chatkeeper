@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
@@ -33,6 +34,11 @@ type activityFilter struct {
 	Workspace string
 	// Problems shows only rows that need a person.
 	Problems bool
+	// Waiting lists every thread waiting for the person's OK, from the
+	// whole queue rather than the recent runs, a page at a time (Page,
+	// from 1).
+	Waiting bool
+	Page    int
 	// Since is "today", "week" or "" (any time).
 	Since string
 	// Query matches a thread's words, its channel or its lines.
@@ -40,7 +46,15 @@ type activityFilter struct {
 }
 
 func readActivityFilter(q url.Values) activityFilter {
-	f := activityFilter{Workspace: q.Get("workspace"), Problems: q.Get("show") == "problems", Query: strings.TrimSpace(q.Get("q"))}
+	f := activityFilter{Workspace: q.Get("workspace"), Problems: q.Get("show") == "problems", Waiting: q.Get("show") == "waiting", Query: strings.TrimSpace(q.Get("q"))}
+	if f.Waiting {
+		// The queue is listed whole: no other filter applies to it.
+		f.Query = ""
+		if n, e := strconv.Atoi(q.Get("page")); e == nil && n > 1 {
+			f.Page = n
+		}
+		return f
+	}
 	switch q.Get("when") {
 	case "today", "week":
 		f.Since = q.Get("when")
@@ -60,6 +74,12 @@ func (f activityFilter) url(set func(*activityFilter)) string {
 	if f.Problems {
 		v.Set("show", "problems")
 	}
+	if f.Waiting {
+		v.Set("show", "waiting")
+		if f.Page > 1 {
+			v.Set("page", strconv.Itoa(f.Page))
+		}
+	}
 	if f.Since != "" {
 		v.Set("when", f.Since)
 	}
@@ -78,18 +98,25 @@ func (f activityFilter) url(set func(*activityFilter)) string {
 func (f activityFilter) fields(workspaces []string) []field {
 	var out []field
 	if len(workspaces) > 1 {
-		ws := field{Name: "workspace", Title: "Workspace", Value: f.url(nil)}
-		ws.Options = append(ws.Options, pluginapi.Choice{ID: f.url(func(g *activityFilter) { g.Workspace = "" }), Label: "All workspaces"})
+		ws := field{Name: "workspace", Title: "Workspace", Value: f.url(func(g *activityFilter) { g.Page = 0 })}
+		ws.Options = append(ws.Options, pluginapi.Choice{ID: f.url(func(g *activityFilter) { g.Workspace, g.Page = "", 0 }), Label: "All workspaces"})
 		for _, id := range workspaces {
-			ws.Options = append(ws.Options, pluginapi.Choice{ID: f.url(func(g *activityFilter) { g.Workspace = id }), Label: id})
+			ws.Options = append(ws.Options, pluginapi.Choice{ID: f.url(func(g *activityFilter) { g.Workspace, g.Page = id, 0 }), Label: id})
 		}
 		out = append(out, ws)
 	}
 	out = append(out,
-		field{Name: "show", Title: "Show", Value: f.url(nil), Options: []pluginapi.Choice{
-			{ID: f.url(func(g *activityFilter) { g.Problems = false }), Label: "All"},
-			{ID: f.url(func(g *activityFilter) { g.Problems = true }), Label: "Problems only"},
+		field{Name: "show", Title: "Show", Value: f.url(func(g *activityFilter) { g.Page = 0 }), Options: []pluginapi.Choice{
+			{ID: f.url(func(g *activityFilter) { g.Problems, g.Waiting, g.Page = false, false, 0 }), Label: "All"},
+			{ID: f.url(func(g *activityFilter) { g.Problems, g.Waiting, g.Page = true, false, 0 }), Label: "Problems only"},
+			{ID: f.url(func(g *activityFilter) { g.Problems, g.Waiting, g.Page = false, true, 0 }), Label: "Waiting for your OK"},
 		}},
+	)
+	if f.Waiting {
+		// The queue is listed whole, a page at a time: it has no other filters.
+		return append(out, field{Name: "filtered"})
+	}
+	out = append(out,
 		field{Name: "when", Title: "When", Value: f.url(nil), Options: []pluginapi.Choice{
 			{ID: f.url(func(g *activityFilter) { g.Since = "today" }), Label: "Today"},
 			{ID: f.url(func(g *activityFilter) { g.Since = "week" }), Label: "Last 7 days"},
@@ -232,7 +259,12 @@ func (a *App) logsPage(w http.ResponseWriter, r *http.Request, csrf string) {
 		}
 		// The same sentences and fixes as Home.
 		wr.Problems = a.problems(running, a.probe(running), csrf, a.requestDirectory(r, ws.ID).Capabilities)
-		wr.Activity = a.activityFeed(r.Context(), running, csrf, f, now)
+		if f.Waiting {
+			wr.Waiting = a.waitingQueue(r.Context(), running, csrf, f, now)
+			wr.Activity = wr.Waiting.Rows
+		} else {
+			wr.Activity = a.activityFeed(r.Context(), running, csrf, f, now)
+		}
 		events := running.Runtime.Activity()
 		if len(events) > 50 {
 			events = events[:50]
@@ -324,6 +356,51 @@ func (a *App) activityFeed(ctx context.Context, running *app.Running, csrf strin
 		out = append(out, r)
 	}
 	return append(out, need...)
+}
+
+// waitingView is Activity's queue of threads waiting for the person's OK:
+// every one of them, a page at a time, with Keep all for the whole queue.
+type waitingView struct {
+	Count, From, To int
+	// Prev and Next are the neighbouring pages ("" at either end).
+	Prev, Next string
+	Fix        []fixAction
+	Rows       []activityRow
+}
+
+// waitingQueue lists one page of the threads waiting for a person, newest
+// first, each with Keep and Delete now. Keep all keeps the whole queue;
+// Delete all answers for every one of them, through the brake.
+func (a *App) waitingQueue(ctx context.Context, running *app.Running, csrf string, f activityFilter, now time.Time) *waitingView {
+	ws := running.Entry.Workspace
+	v := &waitingView{Count: a.waitingCount(ws.ID), Rows: []activityRow{}}
+	if v.Count == 0 {
+		return v
+	}
+	pages := (v.Count + waitingPageSize - 1) / waitingPageSize
+	page := min(max(f.Page, 1), pages)
+	keys, e := a.waitingKeys(ws.ID, (page-1)*waitingPageSize, waitingPageSize)
+	if e != nil {
+		return v
+	}
+	for _, it := range a.itemsFor(running, keys) {
+		v.Rows = append(v.Rows, a.threadRun(ctx, running, it, a.recentRow(ctx, running, it, now), csrf, now))
+	}
+	v.From, v.To = (page-1)*waitingPageSize+1, (page-1)*waitingPageSize+len(v.Rows)
+	at := func(n int) string {
+		return f.url(func(g *activityFilter) { g.Page = n }) + "#workspace-" + ws.ID
+	}
+	if page > 1 {
+		v.Prev = at(page - 1)
+	}
+	if page < pages {
+		v.Next = at(page + 1)
+	}
+	v.Fix = []fixAction{
+		{Label: "Keep all " + strconv.Itoa(v.Count) + " in " + running.Entry.Plugin.Manifest().Name, Post: "/workflow/waiting", Action: waitingKeep, Workspace: ws.ID, CSRF: csrf},
+		{Label: "Delete all " + strconv.Itoa(v.Count), Post: "/workflow/waiting", Action: waitingDelete, Workspace: ws.ID, CSRF: csrf, Secondary: true},
+	}
+	return v
 }
 
 // keeps reports whether the filter shows row.
@@ -461,6 +538,12 @@ func (a *App) threadRun(ctx context.Context, running *app.Running, it *recentIte
 			// may decide now: keep it, or delete it at once.
 			wait = append(wait, fix(fixAction{Label: "Keep in " + platform, Post: "/workflow/run", Action: runKeep, Channel: it.k.Channel, Root: it.k.RootTS, Secondary: true})...)
 			wait = append(wait, fix(fixAction{Label: "Delete now", Post: "/workflow/run", Action: runDeleteNow, Channel: it.k.Channel, Root: it.k.RootTS, Secondary: true})...)
+		case statusConfirm:
+			row.Problem = true
+			row.Why = "Waiting for you: ChatKeeper cannot tell whether this thread was marked before or after Delete was turned on, so it has not deleted it. Your saved copy is safe."
+			row.Fix = fix(fixAction{Label: "Keep in " + platform, Post: "/workflow/run", Action: runKeep, Channel: it.k.Channel, Root: it.k.RootTS})
+			row.Fix = append(row.Fix, fix(fixAction{Label: "Delete now", Post: "/workflow/run", Action: runDeleteNow, Channel: it.k.Channel, Root: it.k.RootTS})...)
+			add(stepAt(s), row.Why, "")
 		case statusHeld, statusWaiting:
 			if s.Status == statusWaiting && !strings.Contains(s.Error, "delete-approval reaction") {
 				if c := deleteChip(platform, s, now); c.State == "kept" {

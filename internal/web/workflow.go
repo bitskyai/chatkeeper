@@ -393,7 +393,7 @@ func (a *App) rules(w http.ResponseWriter, r *http.Request, csrf string) {
 	}
 	ws := running.Entry.Workspace
 	switch r.URL.Path {
-	case "/workflow/run", "/workflow/brake", "/workflow/join":
+	case "/workflow/run", "/workflow/brake", "/workflow/waiting", "/workflow/join":
 		if r.Method != "POST" {
 			http.Redirect(w, r, "/workflow?"+url.Values{"workspace": {ws.ID}}.Encode(), http.StatusSeeOther)
 			return

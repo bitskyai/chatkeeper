@@ -35,8 +35,8 @@ func TestApprovalOnlyBeforeEnableKept(t *testing.T) {
 				t.Error("an approval-only thread was not baselined before its channel armed")
 			}
 			f.react("white_check_mark", "UAUTHOR", true)
-			r := f.waitRun("kept", stepIs(stepDelete, statusSkipped))
-			if r.Steps[stepDelete].Error != keptBefore {
+			r := f.waitRun("asked", stepIs(stepDelete, statusConfirm))
+			if r.Steps[stepDelete].Error != askReason {
 				t.Fatal("reason", r.Steps[stepDelete])
 			}
 			time.Sleep(300 * time.Millisecond)

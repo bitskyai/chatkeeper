@@ -59,6 +59,8 @@ type App struct {
 	builtin          *builtinRunner
 	// epochMu serialises the delete baseline (delete_safety.go).
 	epochMu sync.Mutex
+	// fresh is what delete_fresh.go remembers, under epochMu.
+	fresh freshState
 	// schedCache keeps the parsed scheduled runs per workspace (scheduled.go).
 	schedMu        sync.Mutex
 	schedCache     map[string]*scheduledCache
@@ -137,6 +139,7 @@ type workspaceRow struct {
 	Paused                                     bool
 	Fields                                     []field
 	Activity                                   []activityRow
+	Waiting                                    *waitingView
 	Check                                      *checkView
 	Upgrades                                   []pluginapi.Link
 	Runs                                       []runRow
@@ -238,6 +241,7 @@ func NewApp(o Options) (*App, error) {
 	}
 	a.Manager.OnScanned = a.deleteScanned
 	a.Manager.OnView = a.deleteView
+	a.Manager.OnChannels = a.deleteChannels
 	a.Manager.Unbaselined = a.deleteUnbaselined
 	a.Manager.OnCapture = func(wid string, k pluginapi.Key) {
 		_, _ = a.db.Exec("INSERT OR IGNORE INTO events(workspace,channel,root,at) VALUES(?,?,?,?)", wid, k.Channel, k.RootTS, time.Now().Unix())

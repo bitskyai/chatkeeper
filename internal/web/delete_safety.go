@@ -27,8 +27,12 @@ import (
 // thread carrying just the approval is not archived by that scan: the scan
 // reports it and it joins the baseline before the channel arms (with
 // approvals anywhere in the thread, only a scan that read reply reactions
-// arms). Installs that deleted before this gate
-// existed start armed (migration 008) with no known capture view; the first
+// arms). A thread the platform's own order proves was posted after the epoch
+// began is the exception: it cannot carry an older reaction, so it never
+// joins the baseline and is deleted as in an armed channel; one that may
+// have been marked after the rule, without proof, waits for a person
+// (delete_fresh.go). Installs that deleted before this gate existed start
+// armed (migration 008) with no known capture view; the first
 // capture view reported starts a fresh epoch for them (see deleteView).
 //
 // Brake. When more than deleteBrakeLimit threads are waiting to be deleted
@@ -100,7 +104,9 @@ func newEpochID() string {
 	return hex.EncodeToString(b)
 }
 
-// startEpochLocked starts a new epoch for ws: every channel is unarmed. In
+// startEpochLocked starts a new epoch for ws: every channel is unarmed and
+// the newest messages read under the epoch before are forgotten
+// (delete_fresh.go). In
 // the same transaction every delete pending under the epoch before it is
 // either carried into the new one on its original authorization or kept
 // with the reason (carryTx), and carry records of older epochs go. A crash
@@ -127,8 +133,10 @@ func (a *App) startEpochLocked(ws pluginapi.Workspace, sig, view string) (epochS
 	if _, e = tx.Exec("DELETE FROM delete_carried WHERE workspace=? AND epoch<>?", ws.ID, ep.id); e != nil {
 		return epochState{}, e
 	}
-	if _, e = tx.Exec("DELETE FROM delete_armed WHERE workspace=?", ws.ID); e != nil {
-		return epochState{}, e
+	for _, table := range []string{"delete_armed", "delete_heads"} {
+		if _, e = tx.Exec("DELETE FROM "+table+" WHERE workspace=?", ws.ID); e != nil {
+			return epochState{}, e
+		}
 	}
 	if _, e = tx.Exec(`INSERT INTO delete_epochs(workspace,signature,since,all_armed,id,view,rule) VALUES(?,?,?,0,?,?,?)
 		ON CONFLICT(workspace) DO UPDATE SET signature=excluded.signature, since=excluded.since, all_armed=0, id=excluded.id, view=excluded.view, rule=excluded.rule`,
@@ -141,7 +149,7 @@ func (a *App) startEpochLocked(ws pluginapi.Workspace, sig, view string) (epochS
 // forgetEpochLocked drops the workspace's epoch, its armed channels and its
 // carry records: nothing is carried across Delete being off.
 func (a *App) forgetEpochLocked(wid string) error {
-	for _, table := range []string{"delete_epochs", "delete_armed", "delete_carried"} {
+	for _, table := range []string{"delete_epochs", "delete_armed", "delete_carried", "delete_heads"} {
 		if _, e := a.db.Exec("DELETE FROM "+table+" WHERE workspace=?", wid); e != nil {
 			return e
 		}
@@ -205,6 +213,8 @@ func (a *App) deleteArchived(wid string, k pluginapi.Key) {
 	if !ok {
 		return
 	}
+	// For the threads posted from now on: this one already exists.
+	a.readHead(wid, k.Channel)
 	a.epochMu.Lock()
 	defer a.epochMu.Unlock()
 	// A new archive of a baselined thread makes every worker that read an
@@ -238,6 +248,10 @@ func (a *App) deleteArchived(wid string, k pluginapi.Key) {
 	}
 	// A thread carried into this epoch is not "approved before the rule".
 	if rec, e := a.carryFor(wid, k, ep.id); e != nil || rec != nil {
+		return
+	}
+	// Nor is a thread posted after the rule: it has no older reaction.
+	if a.newThread(wid, k) {
 		return
 	}
 	if _, e = a.db.Exec("INSERT OR IGNORE INTO delete_baseline(workspace,channel,root,at) VALUES(?,?,?,?)", wid, k.Channel, k.RootTS, a.builtin.now().Unix()); e != nil {
@@ -407,6 +421,15 @@ func (a *App) deleteScanned(ws pluginapi.Workspace, channel, view string, scan c
 // out: its approval is known to be new, and it stays held to its carry
 // authorization after the channel arms.
 func (a *App) baselineApprovedLocked(wid, channel, epoch string, keys []pluginapi.Key) error {
+	// Before the transaction: the database has one connection.
+	old := make([]pluginapi.Key, 0, len(keys))
+	for _, k := range keys {
+		// A thread posted after the rule has no older approval.
+		if k.Channel == channel && !a.newThread(wid, k) {
+			old = append(old, k)
+		}
+	}
+	keys = old
 	tx, e := a.db.Begin()
 	if e != nil {
 		return e
@@ -461,11 +484,22 @@ func consumeBaselineTx(tx interface {
 // right before a delete: the delete must have been scheduled under (or
 // carried into) the current epoch, the thread must not be in the baseline,
 // and its channel must be armed or the thread must hold a carry record for
-// this epoch. Otherwise the thread is kept (an *errKept). A carried thread
+// this epoch. Otherwise a person is asked (errUnproven). A carried thread
 // is also held to its carry authorization, which the caller checks on the
-// same archive (carryApproved). A delete from another epoch is checked
-// again under the current rule (errWorkflowChanged).
+// same archive (carryApproved). A thread posted after the epoch began
+// passes without either: no reaction on it is older than the rule
+// (delete_fresh.go). A delete from another epoch is checked again under
+// the current rule (errWorkflowChanged). A called-off delete waits for a
+// person: neither deleted nor kept without a word.
 func (a *App) deleteAllowedNow(ws pluginapi.Workspace, k pluginapi.Key, epoch string) error {
+	return a.deleteGate(ws, k, epoch, false)
+}
+
+// deleteGate is deleteAllowedNow; confirmed says a person chose Delete now
+// for this thread when ChatKeeper asked (statusConfirm) under this epoch,
+// which stands in for the proof that its approval is new and for nothing
+// else.
+func (a *App) deleteGate(ws pluginapi.Workspace, k pluginapi.Key, epoch string, confirmed bool) error {
 	a.epochMu.Lock()
 	defer a.epochMu.Unlock()
 	ep, on, e := a.syncEpochLocked(ws)
@@ -475,11 +509,16 @@ func (a *App) deleteAllowedNow(ws pluginapi.Workspace, k pluginapi.Key, epoch st
 	if !on || ep.id != epoch {
 		return errWorkflowChanged
 	}
+	if confirmed || a.newThread(ws.ID, k) {
+		return nil
+	}
+	// A thread seen approved before the rule began never gets here (Gate
+	// 8 kept it); one still in the baseline is not proven either way.
 	if base, e := a.hasBaseline(ws.ID, k); e != nil || base {
 		if e != nil {
 			return e
 		}
-		return &errKept{reason: keptBefore}
+		return errUnproven
 	}
 	if ep.all {
 		return nil
@@ -490,7 +529,9 @@ func (a *App) deleteAllowedNow(ws pluginapi.Workspace, k pluginapi.Key, epoch st
 	if rec, e := a.carryFor(ws.ID, k, ep.id); e != nil || rec != nil {
 		return e
 	}
-	return &errKept{reason: keptBefore}
+	// Scheduled in this epoch with nothing recorded against it, and its
+	// channel has still not been read completely.
+	return errUnproven
 }
 
 // pendingDelete selects the runs whose delete will still happen without a
@@ -600,7 +641,9 @@ const (
 )
 
 // pendingDeleteAction keeps one thread in the source, or deletes it now instead of
-// at the end of its undo window (every gate still applies).
+// at the end of its undo window (every gate still applies). Delete now on a
+// thread that waits for a person (statusConfirm) is that person's answer,
+// under the rule in force now.
 func (a *App) pendingDeleteAction(ctx context.Context, wid string, k pluginapi.Key, action string) error {
 	a.builtin.mu.Lock()
 	entry, ok := a.Manager.Entry(wid)
@@ -620,6 +663,13 @@ func (a *App) pendingDeleteAction(ctx context.Context, wid string, k pluginapi.K
 		*s = stepState{Status: statusSkipped, Error: keptOne, At: now.Unix()}
 	case action == runDeleteNow && (s.Status == statusScheduled || s.Status == statusHeld):
 		s.Status, s.Due, s.Error, s.Released = statusScheduled, now.Unix(), "", true
+	case action == runDeleteNow && s.Status == statusConfirm:
+		ep, on, e := a.syncEpoch(entry.Workspace)
+		if e != nil || !on {
+			a.builtin.mu.Unlock()
+			return errors.New("this thread's delete can no longer be changed")
+		}
+		*s = stepState{Status: statusScheduled, Due: now.Unix(), Released: true, Confirmed: true, Epoch: ep.id}
 	case action == runRetry && s.Status == statusFailed && s.Final:
 		s.Status, s.Due, s.Error, s.Final, s.Attempts = statusScheduled, now.Unix(), "", false, 0
 	default:
@@ -641,4 +691,126 @@ func (a *App) finalDelete(wid string, k pluginapi.Key) (bool, error) {
 	e := a.db.QueryRow(`SELECT count(*) FROM builtin_workflow_runs WHERE workspace=? AND channel=? AND root=?
  AND json_extract(state,'$.steps.delete.status')='failed' AND json_extract(state,'$.steps.delete.final')=1`, wid, k.Channel, k.RootTS).Scan(&n)
 	return n > 0, e
+}
+
+// The threads waiting for a person (statusConfirm) form one queue, read
+// from the database in full rather than from Activity's recent runs: a
+// first install may ask about many threads at once, and none may be lost
+// below the most recent ones. Home says how many there are; Activity lists
+// them all, a page at a time, with Keep all.
+const waitingFilter = "workspace=? AND json_extract(state,'$.steps.delete.status')='" + statusConfirm + "'"
+
+// waitingPageSize is how many waiting threads one Activity page lists.
+const waitingPageSize = 25
+
+// waitingCount is how many threads of ws wait for a person.
+func (a *App) waitingCount(wid string) int {
+	var n int
+	if e := a.db.QueryRow("SELECT count(*) FROM builtin_workflow_runs WHERE "+waitingFilter, wid).Scan(&n); e != nil {
+		return 0
+	}
+	return n
+}
+
+// waitingKeys lists the waiting threads of ws, newest first, limit from
+// offset; a negative limit lists them all.
+func (a *App) waitingKeys(wid string, offset, limit int) ([]pluginapi.Key, error) {
+	rows, e := a.db.Query("SELECT channel,root FROM builtin_workflow_runs WHERE "+waitingFilter+" ORDER BY updated DESC, channel, root LIMIT ? OFFSET ?", wid, limit, offset)
+	if e != nil {
+		return nil, e
+	}
+	defer rows.Close()
+	keys := []pluginapi.Key{}
+	for rows.Next() {
+		var k pluginapi.Key
+		if e := rows.Scan(&k.Channel, &k.RootTS); e != nil {
+			return nil, e
+		}
+		keys = append(keys, k)
+	}
+	return keys, rows.Err()
+}
+
+// Decisions on every waiting thread at once.
+const (
+	waitingKeep   = "keep_all"
+	waitingDelete = "delete_all"
+)
+
+// decideWaiting answers every thread of ws that waits for a person.
+// waitingKeep keeps them all. waitingDelete is the person's answer for
+// each, under the rule in force now, but never more than the brake allows
+// at once: with the other queued deletes it counts past deleteBrakeLimit,
+// or the brake is already on, and every one is paused (statusHeld) until
+// the person chooses Delete them or Keep them all. It returns how many
+// threads it changed.
+func (a *App) decideWaiting(ctx context.Context, wid, decision string) (int, error) {
+	if decision != waitingKeep && decision != waitingDelete {
+		return 0, errors.New("unknown decision")
+	}
+	a.builtin.mu.Lock()
+	entry, ok := a.Manager.Entry(wid)
+	if !ok {
+		a.builtin.mu.Unlock()
+		return 0, errors.New("unknown workspace")
+	}
+	keys, e := a.waitingKeys(wid, 0, -1)
+	if e != nil || len(keys) == 0 {
+		a.builtin.mu.Unlock()
+		return 0, e
+	}
+	now := a.builtin.now()
+	var ep epochState
+	hold := false
+	if decision == waitingDelete {
+		var on bool
+		if ep, on, e = a.syncEpoch(entry.Workspace); e != nil || !on {
+			a.builtin.mu.Unlock()
+			return 0, errors.New("these threads' deletes can no longer be changed")
+		}
+		queued, e := a.queuedDeletes(wid, pluginapi.Key{})
+		if e != nil {
+			a.builtin.mu.Unlock()
+			return 0, e
+		}
+		if tripped, _ := a.brake(wid); tripped || queued+len(keys) > deleteBrakeLimit {
+			hold = true
+			a.tripBrake(wid, queued+len(keys))
+		}
+	}
+	changed := []pluginapi.Key{}
+	for _, k := range keys {
+		run, e := a.loadRun(wid, k)
+		if e != nil || run == nil {
+			continue
+		}
+		s := run.Steps[stepDelete]
+		if s == nil || s.Status != statusConfirm {
+			continue
+		}
+		switch {
+		case decision == waitingKeep:
+			a.setMarker(ctx, entry, k, s, false)
+			*s = stepState{Status: statusSkipped, Error: keptAll, At: now.Unix()}
+		case hold:
+			*s = stepState{Status: statusHeld, Error: heldReason, Confirmed: true, Epoch: ep.id, At: now.Unix()}
+		default:
+			// Not released: the brake still counts and stops them.
+			*s = stepState{Status: statusScheduled, Due: now.Unix(), Confirmed: true, Epoch: ep.id}
+		}
+		if e := a.saveRun(wid, k, run, now); e != nil {
+			a.builtin.mu.Unlock()
+			return len(changed), e
+		}
+		logStep(wid, k, stepDelete, s)
+		changed = append(changed, k)
+	}
+	a.builtin.mu.Unlock()
+	slog.Info("waiting threads decided", "workspace", wid, "decision", decision, "threads", len(changed), "paused", hold)
+	if decision == waitingDelete && !hold {
+		for _, k := range changed {
+			a.builtin.enqueue(builtinItem{ws: wid, k: k})
+		}
+	}
+	return len(changed), nil
 }

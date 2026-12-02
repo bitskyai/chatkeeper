@@ -130,7 +130,21 @@ func (h *harness) liveScenarios() {
 		if e := h.homePage(); e != nil {
 			return "", e
 		}
-		return "pre-install marked thread saved and retained", h.waitRow(h.baseline, "reacted before delete was turned on", refreshWait)
+		// Nothing ChatKeeper saw dates the reaction: it is not deleted and
+		// not kept without a word; a person is asked. An earlier task in
+		// this run turns Delete off, which ends the question as kept.
+		for deadline := time.Now().Add(refreshWait); ; {
+			row := h.row(h.baseline)
+			if strings.Contains(row, "Waiting for you: keep or delete?") || strings.Contains(strings.ToLower(row), "delete was turned off before it was deleted") {
+				return "pre-install marked thread saved, retained and asked about", nil
+			}
+			if time.Now().After(deadline) {
+				return "", errors.New("pre-install marked thread was neither asked about nor kept")
+			}
+			if e := h.pause(250 * time.Millisecond); e != nil {
+				return "", e
+			}
+		}
 	})
 	h.task("6.3-polling", func() (string, error) { return h.pollingScenario() })
 	h.task("6.3-crash", func() (string, error) { return h.defaultThread(true) })
