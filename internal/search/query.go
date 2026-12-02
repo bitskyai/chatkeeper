@@ -8,6 +8,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"math"
 	"net/url"
 	"sort"
@@ -40,6 +41,37 @@ func less(a, b Hit) bool {
 var errRetryIndex = errors.New("retry corrupt readonly index")
 
 func (s *Service) Search(ctx context.Context, q Query) (Page, error) {
+	p, e := s.search(ctx, q)
+	if errors.Is(e, errSyntax) && q.Text {
+		if words := literalWords(q.Q); words != "" {
+			q.Q = words
+			p, e = s.search(ctx, q)
+		}
+	}
+	if errors.Is(e, errSyntax) {
+		e = ErrQuery
+	}
+	return p, e
+}
+
+// errSyntax is an ErrQuery raised by the FTS5 query grammar.
+var errSyntax = fmt.Errorf("%w: syntax", ErrQuery)
+
+// literalWords quotes each word of q as an FTS5 string, so punctuation (a
+// URL's colon, a lone quote, brackets, AND at the end) is text, not syntax.
+// Words with no letter or digit are left out; "" means nothing to search for.
+func literalWords(q string) string {
+	words := []string{}
+	for _, w := range strings.Fields(q) {
+		if strings.IndexFunc(w, func(r rune) bool { return unicode.IsLetter(r) || unicode.IsDigit(r) }) < 0 {
+			continue
+		}
+		words = append(words, `"`+strings.ReplaceAll(w, `"`, `""`)+`"`)
+	}
+	return strings.Join(words, " ")
+}
+
+func (s *Service) search(ctx context.Context, q Query) (Page, error) {
 	failed := map[string]bool{}
 	for attempts := len(s.ListWorkspaces()) + 1; attempts > 0; attempts-- {
 		p, e := s.searchOnce(ctx, q, failed)
@@ -178,7 +210,7 @@ func (s *Service) searchOnce(ctx context.Context, q Query, failed map[string]boo
 		if e != nil {
 			tx.Rollback()
 			if isSyntax(e) {
-				return p, ErrQuery
+				return p, errSyntax
 			}
 			return p, failIndex()
 		}
@@ -197,7 +229,7 @@ func (s *Service) searchOnce(ctx context.Context, q Query, failed map[string]boo
 		tx.Rollback()
 		if e != nil {
 			if isSyntax(e) {
-				return p, ErrQuery
+				return p, errSyntax
 			}
 			return p, failIndex()
 		}
@@ -214,7 +246,7 @@ func (s *Service) searchOnce(ctx context.Context, q Query, failed map[string]boo
 		rows, e := db.QueryContext(ctx, "SELECT rowid FROM threads WHERE threads MATCH ?", q.Q)
 		if e != nil {
 			if isSyntax(e) {
-				return p, ErrQuery
+				return p, errSyntax
 			}
 			return p, ErrUnavailable
 		}
@@ -224,7 +256,7 @@ func (s *Service) searchOnce(ctx context.Context, q Query, failed map[string]boo
 		rows.Close()
 		if e != nil {
 			if isSyntax(e) {
-				return p, ErrQuery
+				return p, errSyntax
 			}
 			return p, ErrUnavailable
 		}

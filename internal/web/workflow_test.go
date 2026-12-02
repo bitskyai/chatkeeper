@@ -312,6 +312,15 @@ func TestWorkflowStepsOverSocketMode(t *testing.T) {
 		t.Fatal("search outputs", c.Method, c.Body)
 	}
 	wantError(t, f.run(pluginapi.ActionSearchArchive, map[string]any{"query": "  "}), "Enter words")
+	// "Search for" is words, often a variable such as a message link: FTS5
+	// punctuation in it (a colon, a lone quote, a bracket) is searched as text.
+	for _, q := range []string{"Deploy: notes", `"second line`, "(Deploy", "Deploy-notes"} {
+		c = f.runAs("UOWNER", pluginapi.ActionSearchArchive, map[string]any{"query": q})
+		out, _ = c.Body["outputs"].(map[string]any)
+		if c.Method != "functions.completeSuccess" || out["result_count"] != float64(1) {
+			t.Fatal("search with punctuation", q, c.Method, c.Body)
+		}
+	}
 
 	// The Person input alone never authorizes deletion.
 	wantError(t, f.run(pluginapi.ActionDeleteThread, map[string]any{"message_link": link, "user_id": "UOTHER"}), "allowed to delete")

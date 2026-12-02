@@ -986,7 +986,7 @@ func (a *App) searchAction(ctx context.Context, entry config.Entry, req pluginap
 	}
 	// Fetch extra hits: results outside the channels the caller may read are
 	// dropped below, never returned.
-	page, e := a.Manager.Search.Search(ctx, search.Query{Q: q, Workspace: entry.Workspace.ID, Limit: searchFetch})
+	page, e := a.Manager.Search.Search(ctx, search.Query{Q: q, Text: true, Workspace: entry.Workspace.ID, Limit: searchFetch})
 	if errors.Is(e, search.ErrQuery) {
 		return pluginapi.ActionResult{}, sayErr("ChatKeeper could not read that search. Try simpler words.")
 	}
