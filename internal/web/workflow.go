@@ -370,9 +370,19 @@ func (a *App) pickWorkspace(w http.ResponseWriter, r *http.Request) *app.Running
 	return running
 }
 
-// back returns to the page the form was on: the dashboard or Rules.
+// back returns to the page the form was on: Home, Workflow or Activity.
+// The form says which in its "from" field, filled in when the page was
+// rendered, because every page asks the browser not to send Referer
+// (Referrer-Policy: no-referrer); Referer is read only when a form has no
+// such field. Whatever arrives, only its path is compared and only
+// Activity's own filters are read from it: the address is always built
+// here, so it is one of these three pages on this server.
 func back(r *http.Request, workspace string) string {
-	if u, e := url.Parse(r.Referer()); e == nil && strings.HasPrefix(u.Path, "/workflow") {
+	from := r.PostFormValue("from")
+	if from == "" {
+		from = r.Referer()
+	}
+	if u, e := url.Parse(from); e == nil && strings.HasPrefix(u.Path, "/workflow") {
 		return "/workflow?" + url.Values{"workspace": {workspace}}.Encode()
 	} else if e == nil && u.Path == "/activity" {
 		// Activity keeps its filters; only they are read from the address.
