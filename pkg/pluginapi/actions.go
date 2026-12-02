@@ -212,13 +212,16 @@ type ActionDispatcher interface {
 // workspace's session while it deletes from the source, and the platform
 // fails an action it cannot deliver in words of its own. ListenActions keeps
 // actions, and the confirmations they ask for, arriving meanwhile: it blocks
-// like Start until ctx ends, but delivers no capture events and reads nothing
-// on their behalf. ready is called whenever a connection is open and the
-// platform delivers to it, so the host can stop capture's connection only
-// after this one took over. The host calls it on a session of its own, never
-// on one it also runs Start on.
+// like Start until ctx ends. Every other event the platform routes to this
+// connection is handed to sink exactly as Start would hand it, so that none
+// is lost while this connection is the live one; the host keeps them for
+// capture's next run. A {Kind: "backfill"} event is sent on every connection
+// after the first, when events may have been missed. ready is called
+// whenever a connection is open and the platform delivers to it, so the host
+// can stop capture's connection only after this one took over. The host
+// calls it on a session of its own, never on one it also runs Start on.
 type ActionListener interface {
-	ListenActions(ctx context.Context, ready func()) error
+	ListenActions(ctx context.Context, sink EventSink, ready func()) error
 }
 
 // ActionSetup is an optional Plugin extension describing how a person adds the

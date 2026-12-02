@@ -208,6 +208,28 @@ func (s *Server) Emit(team string, event map[string]any) {
 	defer cancel()
 	_ = c.Write(ctx, websocket.MessageText, b)
 }
+
+// EmitEverywhere sends one event, with event id, to every open connection,
+// each in an envelope of its own: what Slack does when it sends an event
+// again because no connection acknowledged it in time.
+func (s *Server) EmitEverywhere(team, eventID string, event map[string]any) {
+	s.mu.Lock()
+	conns := append([]*websocket.Conn(nil), s.conns...)
+	s.mu.Unlock()
+	for _, c := range conns {
+		s.mu.Lock()
+		s.sequence++
+		seq := s.sequence
+		s.mu.Unlock()
+		b, _ := json.Marshal(map[string]any{"envelope_id": fmt.Sprintf("synthetic-%d", seq), "type": "events_api", "payload": map[string]any{"team_id": team, "event_id": eventID, "event": event}})
+		s.writeMu.Lock()
+		ctx, cancel := context.WithTimeout(s.ctx, time.Second)
+		_ = c.Write(ctx, websocket.MessageText, b)
+		cancel()
+		s.writeMu.Unlock()
+	}
+}
+
 func (s *Server) Disconnect() {
 	s.mu.Lock()
 	c := s.conn

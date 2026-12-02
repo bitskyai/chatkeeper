@@ -8,6 +8,7 @@ import (
 	"github.com/coder/websocket"
 	"net/url"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -57,7 +58,12 @@ func (s *Session) listen(ctx context.Context, sink pluginapi.EventSink) error {
 	defer liveConnections.CompareAndDelete(key, s)
 	defer s.live.set(false, "The Socket Mode connection closed; reconnecting.")
 	conn.SetReadLimit(maxJSON)
-	sink(pluginapi.Event{Kind: "backfill"})
+	// Events may have been missed while no connection was open. The
+	// first connection of a stand-in (ListenActions) follows capture's
+	// own, which was open: it misses nothing.
+	if s.connects++; !s.stepsOnly || s.connects > 1 {
+		sink(pluginapi.Event{Kind: "backfill"})
+	}
 	for {
 		_, raw, e := conn.Read(ctx)
 		if e != nil {
@@ -101,8 +107,9 @@ func (s *Session) listen(ctx context.Context, sink pluginapi.EventSink) error {
 			continue
 		}
 		var payload struct {
-			TeamID string            `json:"team_id"`
-			Event  pluginapi.Message `json:"event"`
+			TeamID  string            `json:"team_id"`
+			EventID string            `json:"event_id"`
+			Event   pluginapi.Message `json:"event"`
 		}
 		if json.Unmarshal(envelope["payload"], &payload) != nil || payload.TeamID != s.team {
 			continue
@@ -112,8 +119,10 @@ func (s *Session) listen(ctx context.Context, sink pluginapi.EventSink) error {
 			s.spawnStep(ctx, payload.Event)
 			continue
 		}
-		if s.stepsOnly {
-			// Capture is stopped; its next full check finds what happened.
+		// Slack may send an event again, on another connection of the
+		// same app, when it saw no acknowledgement in time; capture's
+		// connection and the stand-in are both open around a delete.
+		if !firstDelivery(key, payload.EventID) {
 			continue
 		}
 		event := Event(payload.Event)
@@ -155,15 +164,69 @@ func (s *Session) Start(ctx context.Context, sink pluginapi.EventSink) error {
 // ListenActions is pluginapi.ActionListener: the Socket Mode connection kept
 // open while ChatKeeper has capture stopped for a delete. Slack fails a step
 // it cannot deliver with "Function failed to execute", so steps and
-// confirmation clicks keep arriving here; every other event is dropped
-// unread, and nothing is read from Slack on its behalf. ready is called each
-// time Slack's hello arrives on a connection.
-func (s *Session) ListenActions(ctx context.Context, ready func()) error {
+// confirmation clicks keep arriving here. Slack routes other events to any
+// open connection of the app, so those go to sink as Start sends them; the
+// host keeps them for capture. ready is called each time Slack's hello
+// arrives on a connection.
+func (s *Session) ListenActions(ctx context.Context, sink pluginapi.EventSink, ready func()) error {
 	if s.actions == nil {
 		return pluginapi.ErrUnsupported
 	}
+	if sink == nil {
+		sink = func(pluginapi.Event) bool { return false }
+	}
 	s.stepsOnly, s.ready = true, ready
-	return s.Start(ctx, func(pluginapi.Event) bool { return false })
+	return s.Start(ctx, sink)
+}
+
+// deliveries remembers, per credential pair, the event ids recently handed
+// on, so an event Slack sends again (to the same or another connection) is
+// handed on once.
+var deliveries sync.Map // credential pair -> *delivered
+
+const (
+	deliveryMemory = 10 * time.Minute
+	maxDeliveries  = 4096
+)
+
+type delivered struct {
+	mu   sync.Mutex
+	seen map[string]time.Time
+}
+
+// firstDelivery reports whether event id is new for this credential pair
+// and remembers it. An event without an id is always new.
+func firstDelivery(key, id string) bool {
+	if id == "" {
+		return true
+	}
+	v, _ := deliveries.LoadOrStore(key, &delivered{seen: map[string]time.Time{}})
+	d := v.(*delivered)
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	now := time.Now()
+	if at, ok := d.seen[id]; ok && now.Sub(at) < deliveryMemory {
+		return false
+	}
+	if len(d.seen) >= maxDeliveries {
+		for k, at := range d.seen {
+			if now.Sub(at) >= deliveryMemory {
+				delete(d.seen, k)
+			}
+		}
+		// Still full: forget the oldest.
+		for len(d.seen) >= maxDeliveries {
+			oldest, first := "", now
+			for k, at := range d.seen {
+				if !at.After(first) {
+					oldest, first = k, at
+				}
+			}
+			delete(d.seen, oldest)
+		}
+	}
+	d.seen[id] = now
+	return true
 }
 
 // reactionRoot maps a trigger reaction on a thread reply to its root so the

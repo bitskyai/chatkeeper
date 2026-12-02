@@ -89,6 +89,13 @@ type Runtime struct {
 	// promptSweep is set when the next check of all channels is waited for
 	// rather than routine (see pluginapi.WithRoutine).
 	promptSweep atomic.Bool
+	// catchUp is set by Resume when nothing was missed while capture was
+	// stopped: until catchUpUntil, the checks of all channels that start
+	// before capture's live connection is open, and the first after,
+	// read only what is new and leave the saved threads to a later check.
+	// It belongs to the capture goroutine.
+	catchUp      bool
+	catchUpUntil time.Time
 }
 
 func New(ws pluginapi.Workspace, p pluginapi.Plugin, env pluginapi.Env, store storage.Store) *Runtime {
@@ -542,6 +549,22 @@ func (r *Runtime) backfill(ctx context.Context, s pluginapi.Session, trace *Chec
 	now := r.now()
 	repairKeys, repairGeneration := r.Queue.Repairs()
 	full := trace != nil || repairGeneration > 0 || r.lastFull.IsZero() || now.Sub(r.lastFull) >= time.Hour
+	// A check after a short stop that missed nothing (Resume) reads only
+	// what was posted or marked since: the events of the stop were kept,
+	// and the saved threads are read again by the next timed check. Read
+	// all again, it took minutes after every delete (#148).
+	catchUp := false
+	if trace == nil && r.catchUp {
+		catchUp = now.Before(r.catchUpUntil)
+		// The live connection's own request for a check, made as it opens,
+		// is covered as well: nothing was missed meanwhile.
+		if h := r.Health(); !catchUp || h.RealtimeConnected || !h.Realtime {
+			r.catchUp = false
+		}
+	}
+	if catchUp {
+		full = repairGeneration > 0
+	}
 	changed := 0
 	var lastErr error
 	channels := make([]string, 0, len(r.active))
@@ -582,7 +605,7 @@ func (r *Runtime) backfill(ctx context.Context, s pluginapi.Session, trace *Chec
 				oldest = fmt.Sprintf("%d.%06d", water.Unix(), water.Nanosecond()/1000)
 			}
 		}
-		roots, e := Call(ctx, r.HookTimeout, func(c context.Context) ([]pluginapi.RootRef, error) { return s.History(c, channel, oldest) })
+		roots, e := callServing(ctx, r, s, trace == nil, func(c context.Context) ([]pluginapi.RootRef, error) { return s.History(c, channel, oldest) })
 		if fatal(e) {
 			return changed, e
 		}
@@ -672,7 +695,7 @@ func (r *Runtime) backfill(ctx context.Context, s pluginapi.Session, trace *Chec
 						continue
 					}
 					read := func() ([]pluginapi.ReplyReaction, error) {
-						return Call(ctx, r.HookTimeout, func(c context.Context) ([]pluginapi.ReplyReaction, error) {
+						return callServing(ctx, r, s, trace == nil, func(c context.Context) ([]pluginapi.ReplyReaction, error) {
 							return inspector.ReplyReactions(c, []pluginapi.RootRef{root}, names)
 						})
 					}
@@ -728,7 +751,7 @@ func (r *Runtime) backfill(ctx context.Context, s pluginapi.Session, trace *Chec
 			if err := ctx.Err(); err != nil {
 				return changed, err
 			}
-			if k.Channel == channel {
+			if k.Channel == channel && !catchUp {
 				set[k] = true
 			}
 		}
@@ -1101,6 +1124,11 @@ func (s Supervisor) Run(ctx context.Context) {
 	}
 	wg.Wait()
 }
+
+// Deliver hands the runtime an event received for it elsewhere, such as on
+// the connection that stood in for its own while it was stopped. It may be
+// called before Run and from any goroutine.
+func (r *Runtime) Deliver(e pluginapi.Event) bool { return r.enqueue(e) }
 
 func (r *Runtime) enqueue(e pluginapi.Event) bool {
 	if e.Kind == pluginapi.EventChannel {

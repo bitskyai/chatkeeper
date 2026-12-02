@@ -55,8 +55,12 @@ type App struct {
 	maintenanceDone  chan struct{}
 	cleanupJobs      sync.WaitGroup
 	actionJobs       sync.WaitGroup
-	actionSlots      chan struct{}
-	builtin          *builtinRunner
+	// actionMu guards actionsClosed, set by Close before it waits for
+	// actionJobs.
+	actionMu      sync.Mutex
+	actionsClosed bool
+	actionSlots   chan struct{}
+	builtin       *builtinRunner
 	// epochMu serialises the delete baseline (delete_safety.go).
 	epochMu sync.Mutex
 	// fresh is what delete_fresh.go remembers, under epochMu.
@@ -304,6 +308,9 @@ func (a *App) Close() {
 		<-a.maintenanceDone
 	}
 	a.cleanupJobs.Wait()
+	a.actionMu.Lock()
+	a.actionsClosed = true
+	a.actionMu.Unlock()
 	a.actionJobs.Wait()
 	a.Manager.Close()
 	if closer, ok := a.facts.(interface{ Close() error }); ok {
