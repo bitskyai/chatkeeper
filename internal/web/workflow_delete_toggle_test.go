@@ -76,7 +76,7 @@ func TestRulesDeleteTogglesBuilderDeleteStep(t *testing.T) {
 	}
 	rules := send("GET", "/workflow?workspace=fixture", nil)
 	csrf := csrfOf(t, rules)
-	if !strings.Contains(rules, `role="switch" aria-checked="false"`) || !strings.Contains(html.UnescapeString(rules), "The delete step in your Slack workflows will delete a saved thread from Slack each time it runs and you confirm it there.") {
+	if deleteSwitch(rules) != "off" || !strings.Contains(html.UnescapeString(rules), "The delete step in your Slack workflows will delete a saved thread from Slack each time it runs and you confirm it there.") {
 		t.Fatal("Rules lacks the switch or the consent for steps", visible(rules))
 	}
 	// An epoch left from an earlier rule must not survive the new start.
@@ -93,7 +93,7 @@ func TestRulesDeleteTogglesBuilderDeleteStep(t *testing.T) {
 		t.Fatal("delete turned on without the consent", visible(page))
 	}
 	page = send("POST", "/workflow?workspace=fixture", url.Values{"csrf": {csrf}, "delete": {"on"}, "consent": {"1"}})
-	if !strings.Contains(page, "Delete is on. The delete step in your Slack workflows now deletes a thread after you confirm it there.") || !strings.Contains(page, `role="switch" aria-checked="true"`) {
+	if !strings.Contains(page, "Delete is on. The delete step in your Slack workflows now deletes a thread after you confirm it there.") || deleteSwitch(page) != "on" {
 		t.Fatal("delete not turned on", visible(page))
 	}
 	ws := workspace()
@@ -125,7 +125,7 @@ func TestRulesDeleteTogglesBuilderDeleteStep(t *testing.T) {
 
 	// Off again from the same switch; the steps stay.
 	page = send("POST", "/workflow?workspace=fixture", url.Values{"csrf": {csrf}, "delete": {"off"}})
-	if ws = workspace(); ws.Cleanup.Enabled || !builderSteps(ws) || !strings.Contains(page, `role="switch" aria-checked="false"`) {
+	if ws = workspace(); ws.Cleanup.Enabled || !builderSteps(ws) || deleteSwitch(page) != "off" {
 		t.Fatal("Delete off did not stop the delete step", ws.Cleanup, visible(page))
 	}
 }

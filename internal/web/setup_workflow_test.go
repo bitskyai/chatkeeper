@@ -76,7 +76,7 @@ func TestSetupScreen2IsTheWorkflowEditor(t *testing.T) {
 		`name="who" value="owner" checked`, `name="channel_mode" value="auto" checked`, `name="save_file"`, `name="save_format"`, `name="minutes"`,
 		"Threads you mark will be deleted from Slack after they are saved.", "Keep this on and continue", "Save only")
 	// Nothing is saved from this screen until the person continues.
-	if strings.Contains(c.body, "data-rules") || strings.Contains(c.body, "data-delete-switch") {
+	if strings.Contains(c.body, "data-rules") || strings.Contains(c.body, "data-confirm") {
 		t.Fatal("setup screen 2 saves as it changes")
 	}
 }
@@ -192,4 +192,11 @@ func TestSetupScreen2RefusesOwnBot(t *testing.T) {
 	if e != nil || len(cfg.Workspaces) != 1 || strings.Join(cfg.Workspaces[0].Workspace.CleanupApproval().Owners, ",") != "UOWNER,UANA" {
 		t.Fatal(e, cfg)
 	}
+}
+
+// Setup screen 2 draws the same switch; Save and Delete are chosen there
+// by the screen, so they are locked and say so.
+func TestSetupStepsShareOneSwitch(t *testing.T) {
+	c, _, _ := setupToScreen2(t)
+	web.CheckStepSwitches(t, c.body, map[string][2]bool{"save": {true, true}, "file": {true, false}, "mark": {true, false}, "delete": {true, true}})
 }

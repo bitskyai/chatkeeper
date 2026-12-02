@@ -8,7 +8,7 @@
     const body = new URLSearchParams(new FormData(form));
     for (const [k, v] of Object.entries(extra || {})) body.set(k, v);
     const focused = document.activeElement && form.contains(document.activeElement) ? document.activeElement : null;
-    const again = focused && focused.name ? {name: focused.name, value: focused.value, type: focused.type} : null;
+    const again = focused && (focused.name || focused.dataset.step) ? {name: focused.name, step: focused.dataset.step, value: focused.value, type: focused.type} : null;
     chain = chain.then(async () => {
       const status = form.querySelector('.rules-status');
       try {
@@ -25,7 +25,7 @@
         for (const d of next.querySelectorAll('details[data-pop]')) d.open = open.includes(d.dataset.pop);
         // Keep the keyboard where it was.
         if (again) {
-          const same = [...next.querySelectorAll('[name]')].filter(e => e.name === again.name && e.type === again.type);
+          const same = again.step ? [...next.querySelectorAll('[data-step="' + again.step + '"]')] : [...next.querySelectorAll('[name]')].filter(e => e.name === again.name && e.type === again.type);
           const target = same.find(e => e.value === again.value) || same[0];
           if (target && target.getClientRects().length) target.focus({preventScroll: true});
         }
@@ -84,9 +84,32 @@
       if (shown) shown.textContent = text;
     }
   };
+  // A step switch says on or off. Mark is on while either mark is ticked:
+  // turning it off clears both, turning it on ticks the saved mark.
+  const word = control => {
+    const w = control.closest('.step-switch') && control.closest('.step-switch').querySelector('.step-switch-word');
+    if (w) w.textContent = control.checked ? 'on' : 'off';
+  };
+  const marks = t => {
+    const form = t.form;
+    if (!form) return;
+    const notify = form.querySelector('input[name="notify"]');
+    const marker = form.querySelector('input[name="marker"]');
+    const mark = form.querySelector('input[data-step="mark"]');
+    if (!mark) return;
+    if (t === mark) {
+      if (notify && !notify.disabled) notify.checked = mark.checked;
+      if (marker && !marker.disabled && !mark.checked) marker.checked = false;
+    } else if (t === notify || t === marker) {
+      mark.checked = !!((notify && notify.checked) || (marker && marker.checked));
+    } else return;
+    word(mark);
+  };
   // Capture phase: adjust the mode before the change is sent.
   document.addEventListener('change', event => {
     const t = event.target;
+    if (t.matches && t.matches('input[data-step]')) word(t);
+    marks(t);
     const setup = t.closest('form[data-workflow-setup]');
     if (setup) {
       if (t.name === 'channels' && t.checked) {
@@ -115,6 +138,11 @@
       if (owner && owner.checked && people) people.checked = true;
     }
     if (t.name === 'save_folder') return;
+    // A switch that asks first sends only its turning off; turning on waits for the consent (click below).
+    if (t.matches('input[data-confirm]')) {
+      send(form, {delete: t.checked ? 'on' : 'off'});
+      return;
+    }
     // An emoji is one choice: its list closes once it is made.
     if (emojiFields.includes(t.name) && t.closest('details.pop')) t.closest('details.pop').open = false;
     // Only the who control changes who may save and delete.
@@ -158,10 +186,12 @@
     if (!form) return;
     const consent = form.querySelector('[data-consent]');
     const recommend = form.querySelector('[data-recommend-consent]');
-    if (event.target.closest('[data-delete-switch]')) {
-      const on = event.target.closest('[data-delete-switch]').getAttribute('aria-checked') === 'true';
-      if (on) send(form, {delete: 'off'});
-      else if (consent) consent.hidden = false;
+    if (event.target.matches('input[data-confirm]')) {
+      // Turning on: the switch stays off until the person continues.
+      if (event.target.checked) {
+        event.preventDefault();
+        if (consent) consent.hidden = false;
+      }
     } else if (event.target.closest('[data-consent-continue]')) {
       send(form, {delete: 'on', consent: '1'});
     } else if (event.target.closest('[data-recommend]')) {

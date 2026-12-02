@@ -338,6 +338,12 @@ func (a *App) applyRuleFor(ctx context.Context, id string, f url.Values, setup *
 	}
 	savedOff := saveOff && !ws.Workflow.SaveOff // off in this very save
 	wantDelete := f.Get(fieldDelete)
+	if posted := f[fieldDelete]; len(posted) > 0 { // hidden "off" then the switch's "on"
+		wantDelete = "off"
+		if slices.Contains(posted, "on") {
+			wantDelete = "on"
+		}
+	}
 	if savedOff {
 		wantDelete = "off"
 	}
@@ -383,8 +389,11 @@ func (a *App) applyRuleFor(ctx context.Context, id string, f url.Values, setup *
 			notifyEmoji = manifest.Defaults.Notify
 			nt["reaction"] = notifyEmoji
 		}
-		nt["enabled"] = f.Get("notify") == "on" && (notifyEmoji != "" || nt["reply"] == true)
-		if f.Get("marker") == "on" {
+		// The Mark switch, when posted off, turns both marks off whatever the
+		// boxes say; on leaves the boxes' choices as they are.
+		markOff := len(f["mark"]) > 0 && !slices.Contains(f["mark"], "on")
+		nt["enabled"] = !markOff && f.Get("notify") == "on" && (notifyEmoji != "" || nt["reply"] == true)
+		if !markOff && f.Get("marker") == "on" {
 			marker := firstNonEmpty(markerEmoji, manifest.Defaults.Marker)
 			if marker != "" && !slices.Contains(reactions, marker) && marker != notifyEmoji {
 				del["marker"] = marker

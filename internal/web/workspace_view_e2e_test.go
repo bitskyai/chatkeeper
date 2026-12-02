@@ -147,11 +147,11 @@ func TestBrowserRulesAndDashboard(t *testing.T) {
 			var closed bool
 			run(chromedp.KeyEvent(kb.Escape), chromedp.Poll[chromedp.Void](`document.querySelector('.ep-pop:not([hidden])') === null`), browserEvaluate(`true`, &closed))
 			// Delete off at once; on only after the consent.
-			run(chromedp.Click(chromedp.CSS(`[data-delete-switch]`)), has("and leaves it in Slack."), has("Saved."))
+			run(chromedp.Click(chromedp.CSS(`[data-step="delete"]`)), has("and leaves it in Slack."), has("Saved."))
 			if ws := f.workspace(); ws.Workflow.Delete.Enabled {
 				t.Error("toggle did not turn delete off")
 			}
-			run(chromedp.Click(chromedp.CSS(`[data-delete-switch]`)), has("ChatKeeper saves each thread you mark, then deletes it from Slack after 10 minutes."))
+			run(chromedp.Click(chromedp.CSS(`[data-step="delete"]`)), has("ChatKeeper saves each thread you mark, then deletes it from Slack after 10 minutes."))
 			noOverflow("consent")
 			capture("rules-consent")
 			run(chromedp.Click(chromedp.CSS(`[data-consent-continue]`)), has("Delete is on."), has("and deletes it from Slack after"))

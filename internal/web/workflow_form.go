@@ -19,11 +19,12 @@ const (
 	fieldSaveFolder    = "save_folder"
 	fieldNotify        = "notify"
 	fieldMarker        = "marker"
+	fieldMark          = "mark"        // the Mark switch: "on" among its values, else off
 	fieldRecommended   = "recommended" // "Use recommended settings"
 )
 
 // workflowFields lists every field of the editor's form.
-var workflowFields = []string{fieldWho, fieldWhoChanged, fieldOwners, fieldOwnersConsent, fieldReaction, fieldChannelMode, fieldChannels, fieldDelete, fieldConsent, fieldMinutes, fieldOptions, fieldSave, fieldSaveFile, fieldSaveFolder, fieldNotify, fieldMarker, fieldRecommended}
+var workflowFields = []string{fieldWho, fieldWhoChanged, fieldOwners, fieldOwnersConsent, fieldReaction, fieldChannelMode, fieldChannels, fieldDelete, fieldConsent, fieldMinutes, fieldOptions, fieldSave, fieldSaveFile, fieldSaveFolder, fieldNotify, fieldMarker, fieldMark, fieldRecommended}
 
 // Values of fieldWho and fieldChannelMode.
 const (

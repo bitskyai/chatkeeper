@@ -105,7 +105,10 @@ func visible(html string) string {
 func TestRulesSentenceAndDeleteToggle(t *testing.T) {
 	f, do, _ := newRulesFixture(t)
 	page := body(t, do("GET", "/workflow?workspace=fixture", nil))
-	for _, want := range []string{`data-flow="simple"`, "<h1>Workflow</h1>", "react with", "ChatKeeper saves the whole thread to", "and deletes it from Slack after", `role="switch" aria-checked="true"`, "Starts when", "Save the thread", "Make a thread file", "Recent"} {
+	if deleteSwitch(page) != "on" {
+		t.Fatal("the Delete switch is not on")
+	}
+	for _, want := range []string{`data-flow="simple"`, "<h1>Workflow</h1>", "react with", "ChatKeeper saves the whole thread to", "and deletes it from Slack after", "Starts when", "Save the thread", "Make a thread file", "Recent"} {
 		if !strings.Contains(page, want) {
 			t.Fatalf("Rules lacks %q", want)
 		}
@@ -115,7 +118,7 @@ func TestRulesSentenceAndDeleteToggle(t *testing.T) {
 	}
 	// Turning delete off saves at once and the sentence says so.
 	page = body(t, do("POST", "/workflow?workspace=fixture", url.Values{"delete": {"off"}}))
-	if !strings.Contains(page, "and leaves it in Slack.") || !strings.Contains(page, `aria-checked="false"`) {
+	if !strings.Contains(page, "and leaves it in Slack.") || deleteSwitch(page) != "off" {
 		t.Fatal("delete off not shown")
 	}
 	if f.workspace().Workflow.Delete.Enabled {
