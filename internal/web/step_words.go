@@ -40,6 +40,10 @@ var (
 
 	wordsCleanupBusy = "ChatKeeper is busy with another delete. Run the workflow again in a minute."
 
+	// wordsStepConnection: capture keeps running because the connection
+	// that keeps steps arriving during a delete did not open.
+	wordsStepConnection = "ChatKeeper did not delete yet: it could not open the extra connection that keeps workflow steps arriving while it deletes. Nothing was changed. Run the workflow again in a minute."
+
 	wordsNotCaptured = "ChatKeeper does not save this channel. Open " + pageSettings + " to add it, and invite the app to the channel."
 
 	wordsSourceMissing = "ChatKeeper could not find that message. It may have been deleted, or the app cannot read that channel. Invite the app to the channel, then run the workflow again."

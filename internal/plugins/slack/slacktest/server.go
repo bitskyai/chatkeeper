@@ -30,6 +30,8 @@ type Server struct {
 	replyMarked    bool
 	reaction       string
 	conn           *websocket.Conn
+	conns          []*websocket.Conn
+	sockets        int
 	counts         map[string]int
 	requests       []request
 	acks, sequence int
@@ -42,6 +44,7 @@ type Server struct {
 	gates          map[string]chan struct{}
 	rejected       map[string]string
 	refuseSocket   string
+	silent         bool
 }
 
 // RefuseSocket makes apps.connections.open fail with code; "" accepts again.
@@ -59,6 +62,14 @@ func (s *Server) RejectToken(token, code string) {
 		s.rejected = map[string]string{}
 	}
 	s.rejected[token] = code
+}
+
+// Override replaces method's answer while the server may be serving;
+// writing Overrides directly is safe only before the first call.
+func (s *Server) Override(method string, h func(http.ResponseWriter, *http.Request)) {
+	s.mu.Lock()
+	s.Overrides[method] = h
+	s.mu.Unlock()
 }
 
 // Hold makes calls to method wait until release is called.
@@ -154,6 +165,12 @@ func (s *Server) Calls(method string) int { s.mu.Lock(); defer s.mu.Unlock(); re
 func (s *Server) Acknowledgements() int   { s.mu.Lock(); defer s.mu.Unlock(); return s.acks }
 func (s *Server) Connected() bool         { s.mu.Lock(); defer s.mu.Unlock(); return s.conn != nil }
 
+// Sockets is how many Socket Mode connections were ever opened; Live is how
+// many are open now. Events go to the newest open one, as Slack sends each
+// event to one of an app's connections.
+func (s *Server) Sockets() int { s.mu.Lock(); defer s.mu.Unlock(); return s.sockets }
+func (s *Server) Live() int    { s.mu.Lock(); defer s.mu.Unlock(); return len(s.conns) }
+
 type transport struct {
 	target *url.URL
 	base   http.RoundTripper
@@ -199,6 +216,24 @@ func (s *Server) Disconnect() {
 		_ = c.CloseNow()
 	}
 }
+
+// DisconnectOldest closes the open connection opened first.
+func (s *Server) DisconnectOldest() {
+	s.mu.Lock()
+	var c *websocket.Conn
+	if len(s.conns) > 0 {
+		c = s.conns[0]
+	}
+	s.mu.Unlock()
+	if c != nil {
+		_ = c.CloseNow()
+	}
+}
+
+// SilentSocket makes apps.connections.open hand out sockets that never say
+// hello while on is true.
+func (s *Server) SilentSocket(on bool) { s.mu.Lock(); s.silent = on; s.mu.Unlock() }
+
 func (s *Server) AssertCredentials(t testing.TB) {
 	t.Helper()
 	s.mu.Lock()
@@ -224,6 +259,8 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request) {
 		}
 		s.mu.Lock()
 		s.conn = c
+		s.conns = append(s.conns, c)
+		s.sockets++
 		s.mu.Unlock()
 		s.writeMu.Lock()
 		// The hello names the app; ?app= lets tests simulate another app's
@@ -236,13 +273,24 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request) {
 		if app == "none" {
 			info = map[string]any{}
 		}
-		hello, _ := json.Marshal(map[string]any{"type": "hello", "num_connections": 1, "connection_info": info})
-		_ = c.Write(s.ctx, websocket.MessageText, hello)
+		// ?hello=none opens the socket but never says hello.
+		if r.URL.Query().Get("hello") != "none" {
+			hello, _ := json.Marshal(map[string]any{"type": "hello", "num_connections": 1, "connection_info": info})
+			_ = c.Write(s.ctx, websocket.MessageText, hello)
+		}
 		s.writeMu.Unlock()
 		defer func() {
 			s.mu.Lock()
-			if s.conn == c {
-				s.conn = nil
+			for i, open := range s.conns {
+				if open == c {
+					s.conns = append(s.conns[:i:i], s.conns[i+1:]...)
+					break
+				}
+			}
+			// The newest connection still open takes over.
+			s.conn = nil
+			if n := len(s.conns); n > 0 {
+				s.conn = s.conns[n-1]
 			}
 			s.mu.Unlock()
 			_ = c.CloseNow()
@@ -278,7 +326,10 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request) {
 	if gate != nil {
 		<-gate
 	}
-	if override := s.Overrides[method]; override != nil {
+	s.mu.Lock()
+	override := s.Overrides[method]
+	s.mu.Unlock()
+	if override != nil {
 		override(w, r)
 		return
 	}
@@ -363,13 +414,16 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		s.mu.Lock()
-		refused := s.refuseSocket
+		refused, silent := s.refuseSocket, s.silent
 		s.mu.Unlock()
 		if refused != "" {
 			_ = json.NewEncoder(w).Encode(map[string]any{"ok": false, "error": refused})
 			return
 		}
 		doc["url"] = "wss://socket.slack.com/socket"
+		if silent {
+			doc["url"] = "wss://socket.slack.com/socket?hello=none"
+		}
 	case "conversations.members":
 		doc["members"] = []any{"UOWNER", "UBOT"}
 	case "chat.postMessage", "chat.update", "reactions.add", "reactions.remove", "conversations.join":

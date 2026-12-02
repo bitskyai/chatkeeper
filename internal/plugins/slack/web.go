@@ -454,6 +454,11 @@ type Session struct {
 	stateDir string
 	// vault keeps waiting steps' workflow tokens, sealed (Env.Vault).
 	vault pluginapi.Vault
+	// stepsOnly: this session only receives workflow steps and their
+	// confirmation clicks (ListenActions); capture events are left alone.
+	stepsOnly bool
+	// ready is told when Slack's hello arrives (ListenActions).
+	ready func()
 }
 
 // rootCache maps a reacted message to its thread root, bounded in size.
