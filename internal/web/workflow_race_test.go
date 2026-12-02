@@ -65,7 +65,7 @@ func (f *workflowFixture) deleteNow() (map[string]any, error) {
 	if !ok {
 		return nil, errors.New("no workspace")
 	}
-	return f.a.deleteArchivedThread(context.Background(), entry, raceKey, "Built-in workflow", nil)
+	return f.a.deleteArchivedThread(context.Background(), entry, raceKey, "Built-in workflow", nil, nil)
 }
 
 // wait15 waits for ch or fails.

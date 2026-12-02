@@ -248,11 +248,28 @@ func archiveOwner(ws pluginapi.Workspace, req pluginapi.ActionRequest) error {
 	return nil
 }
 
-// reauthorize repeats, under the settings and the membership of this moment,
-// every check that admitted a read step. It returns the current
-// configuration. Asking the platform takes time, so the settings are read
-// once more after its answer.
-func (a *App) reauthorize(ctx context.Context, id string, req pluginapi.ActionRequest) (config.Entry, error) {
+// readmit repeats every check that admitted a step under step (the
+// configuration it was admitted under), with the settings, the membership
+// (asked of the platform now, never a remembered answer) and the owners of
+// this moment. It runs at every boundary after which content leaves or a
+// message is deleted. Asking the platform takes time, so the settings are
+// read once more after its answer. A read step gets back the current
+// configuration; a Delete step keeps step, whose deletion settings must
+// still hold unchanged.
+func (a *App) readmit(ctx context.Context, step config.Entry, req pluginapi.ActionRequest) (config.Entry, error) {
+	if req.Action == pluginapi.ActionDeleteThread {
+		if e := a.revalidateDeletion(step.Workspace); e != nil {
+			return step, e
+		}
+		if e := requireReadableNow(ctx, step.Workspace, req); e != nil {
+			if ctx.Err() != nil {
+				e = ctx.Err()
+			}
+			return step, e
+		}
+		return step, a.revalidateDeletion(step.Workspace)
+	}
+	id := step.Workspace.ID
 	cur, e := a.stepEntry(id)
 	if e != nil {
 		return cur, e
@@ -280,7 +297,7 @@ func (a *App) reauthorize(ctx context.Context, id string, req pluginapi.ActionRe
 //
 // Reading, waiting and building take time in which access can be revoked or
 // steps turned off, so nothing leaves here, on any path, without
-// reauthorize. The returned configuration is the one it was admitted under.
+// readmit. The returned configuration is the one it was admitted under.
 func (a *App) archiveThread(ctx context.Context, entry config.Entry, req pluginapi.ActionRequest) (export.Thread, config.Entry, error) {
 	id := entry.Workspace.ID
 	none := func(e error) (export.Thread, config.Entry, error) { return export.Thread{}, config.Entry{}, e }
@@ -299,7 +316,7 @@ func (a *App) archiveThread(ctx context.Context, entry config.Entry, req plugina
 		return none(e)
 	}
 	t, buildErr := export.Build(ctx, id, snap, entry.Plugin.Content(), a.archiveURL(id, req.Thread), time.Now())
-	if entry, e = a.reauthorize(ctx, id, req); e != nil {
+	if entry, e = a.readmit(ctx, entry, req); e != nil {
 		return none(e)
 	}
 	if buildErr != nil && fromCopy && ctx.Err() == nil {
@@ -341,7 +358,7 @@ func (a *App) readThread(ctx context.Context, entry config.Entry, req pluginapi.
 			return nil, false, errStepWaited
 		}
 		// Do not even read the thread again for someone no longer admitted.
-		if entry, e = a.reauthorize(ctx, id, req); e != nil {
+		if entry, e = a.readmit(ctx, entry, req); e != nil {
 			return nil, false, e
 		}
 	}
@@ -653,6 +670,11 @@ func (a *App) exportAction(ctx context.Context, entry config.Entry, req pluginap
 	if _, e := a.saveExport(entry.Workspace, t); e != nil {
 		slog.Warn("workflow export file not written", "workspace", t.Workspace)
 	}
+	// Writing the file takes time: the content leaves only for someone
+	// still admitted now.
+	if _, e := a.readmit(ctx, entry, req); e != nil {
+		return pluginapi.ActionResult{}, e
+	}
 	out := map[string]any{
 		"thread_json": "", "thread_markdown": "", "thread_text": "",
 		"title":         t.Title,
@@ -681,6 +703,7 @@ func (a *App) exportAction(ctx context.Context, entry config.Entry, req pluginap
 }
 
 func (a *App) deleteAction(ctx context.Context, entry config.Entry, req pluginapi.ActionRequest) (pluginapi.ActionResult, error) {
+	req.Action = pluginapi.ActionDeleteThread // readmit checks it as a Delete step
 	ws := entry.Workspace
 	k := req.Thread
 	if e := validThread(k); e != nil {
@@ -712,27 +735,26 @@ func (a *App) deleteAction(ctx context.Context, entry config.Entry, req pluginap
 	// deleteArchivedThread revalidates every deletion setting against entry
 	// right before deleting.
 	//
-	// Waiting and checking take time: membership, then every setting, is
-	// checked again right before anything is deleted or an answer given.
+	// Waiting, checking and rate limits take time: the step is admitted
+	// again right before every single delete request and before an answer
+	// is given.
 	again := func() error {
-		if e := requireReadableNow(ctx, ws, req); e != nil {
-			return e
-		}
-		return a.revalidateDeletion(ws)
+		_, e := a.readmit(ctx, entry, req)
+		return e
 	}
 	guarded := false
 	guard := func(*pluginapi.Snapshot) error {
 		guarded = true
 		return again()
 	}
-	outputs, e := a.deleteArchivedThread(ctx, entry, k, "Workflow step", guard)
+	outputs, e := a.deleteArchivedThread(ctx, entry, k, "Workflow step", guard, again)
 	// Another deletion is running: wait for it, then pass every gate anew.
 	// If it deleted this thread, that reports it as already cleaned.
 	for deadline := time.Now().Add(stepPatience); errors.Is(e, errCleanupBusy) && a.stepPause(ctx, deadline); {
 		if e = a.revalidateDeletion(ws); e != nil {
 			break
 		}
-		outputs, e = a.deleteArchivedThread(ctx, entry, k, "Workflow step", guard)
+		outputs, e = a.deleteArchivedThread(ctx, entry, k, "Workflow step", guard, again)
 	}
 	if !guarded {
 		// Nothing was deleted: the answer itself needs the same checks.
@@ -765,7 +787,10 @@ var errCleanupBusy = errors.New("another cleanup is running; run the workflow ag
 // also sets eligible (RFC 3339) when known. guard, when set, runs with
 // capture suspended right before anything is deleted, on the archived
 // snapshot the deletion is bound to; an error from it deletes nothing.
-func (a *App) deleteArchivedThread(ctx context.Context, entry config.Entry, k pluginapi.Key, label string, guard func(*pluginapi.Snapshot) error) (map[string]any, error) {
+// admit, when set, runs again right before every single delete request
+// (each message, each rate-limit retry); an error from it stops the
+// deletion there, and the messages not yet deleted stay.
+func (a *App) deleteArchivedThread(ctx context.Context, entry config.Entry, k pluginapi.Key, label string, guard func(*pluginapi.Snapshot) error, admit func() error) (map[string]any, error) {
 	ws := entry.Workspace
 	if !ws.Cleanup.Enabled {
 		return nil, errors.New("deleting is turned off for this workspace; turn Delete on in ChatKeeper Rules")
@@ -839,7 +864,18 @@ func (a *App) deleteArchivedThread(ctx context.Context, entry config.Entry, k pl
 		report.Reason = label + ": deletion credential invalid"
 		return nil, errors.New("the deletion credential is missing or invalid; open ChatKeeper and choose Paste your token")
 	}
-	report = cleanup.ApplyBoundThread(ctx, ws, store, driver, k, preview, func(progress cleanup.Report) {
+	var refused error
+	var perDelete func() error
+	if admit != nil {
+		perDelete = func() error {
+			if e := admit(); e != nil {
+				refused = e
+				return e
+			}
+			return nil
+		}
+	}
+	report = cleanup.ApplyBoundThread(ctx, ws, store, driver, k, preview, perDelete, func(progress cleanup.Report) {
 		b, _ := json.Marshal(progress)
 		_, _ = a.db.Exec("UPDATE cleanup_runs SET report=? WHERE id=?", string(b), runID)
 	})
@@ -847,6 +883,10 @@ func (a *App) deleteArchivedThread(ctx context.Context, entry config.Entry, k pl
 		_ = a.Manager.Search.Sync(a.ctx, ws.ID, k)
 	}
 	thread, found = reportThread(report, k)
+	if refused != nil {
+		report.Reason = label + ": stopped: " + errText(refused)
+		return nil, stoppedDeleting(refused, deletedCount(thread)-before)
+	}
 	if !found {
 		return nil, errors.New("cleanup did not report this thread: " + report.Reason)
 	}
@@ -859,6 +899,19 @@ func (a *App) deleteArchivedThread(ctx context.Context, entry config.Entry, k pl
 	outputs["status"] = thread.Status
 	outputs["deleted_count"] = deletedCount(thread) - before
 	return outputs, nil
+}
+
+// stoppedDeleting says, in a plain sentence, why a deletion stopped part way
+// and how far it got: the messages not yet deleted stay.
+func stoppedDeleting(why error, deleted int) error {
+	if deleted <= 0 {
+		return why
+	}
+	reason := errText(why)
+	if errors.Is(why, errWorkflowChanged) {
+		reason = "the workflow settings changed"
+	}
+	return fmt.Errorf("ChatKeeper stopped deleting because %s; %d message(s) were already deleted and the rest stay; run the workflow again", reason, deleted)
 }
 
 // errKept: nothing was deleted because not every message of the thread can
