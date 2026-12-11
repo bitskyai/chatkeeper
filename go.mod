@@ -3,7 +3,7 @@ module github.com/bitskyai/chatkeeper
 go 1.27.0
 
 require (
-	github.com/chromedp/cdproto v0.160.1
+	github.com/chromedp/cdproto v0.161.3
 	github.com/chromedp/chromedp v0.24.0
 	github.com/coder/websocket v1.8.15 // Pure-Go outbound Socket Mode transport; no platform SDK.
 	github.com/modelcontextprotocol/go-sdk v1.8.0
